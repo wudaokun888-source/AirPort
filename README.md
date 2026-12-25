@@ -1,6 +1,10 @@
-# AirPort（Windows 端）
+# AirPort
 
-AirPort 是一款面向 Windows 的免费 Clash 节点客户端。程序自动从公开订阅源抓取节点，经过解析去重、端口预筛、真实握手测延迟与下载测速后，仅保留实测可用的节点，生成可直接导入 Clash 客户端的订阅链接，并提供本地代理与自动切换能力。
+AirPort 是一款免费的 Clash 节点客户端，提供 Windows 端与 Android 端。程序自动从公开订阅源抓取节点，经过解析去重、端口预筛、真实握手测延迟与下载测速后，仅保留实测可用的节点，生成可直接导入 Clash 客户端的订阅链接，并提供本地代理与自动切换能力。
+
+## Windows 端
+
+程序自动从公开订阅源抓取节点，经过解析去重、端口预筛、真实握手测延迟与下载测速后，仅保留实测可用的节点，生成可直接导入 Clash 客户端的订阅链接，并提供本地代理与自动切换能力。
 
 ## 功能
 
@@ -36,6 +40,22 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 输出 `AirPort.exe`。运行时依赖 `%LOCALAPPDATA%` 下的数据目录与 Clash 内核可执行文件。
+
+## 安卓端
+
+安卓端源码位于 `android/`，包名 `com.airport.client`，内置 mihomo 内核，可直接在手机端完成抓取、测速、节点管理与本地代理，无需另装 Clash 客户端。
+
+- 抓取与测速流程与 Windows 端一致：并发抓取、端口预筛、真实握手测速，失效节点红色标记，获取完成后显示本次耗时。
+- 规则模式支持规则分流、全局代理（全部走代理）与直连。
+- 节点按国家/地区分类，选择地区后自动切换到该分类下最快节点。
+- 安装包见 Releases 页面。
+
+编译需 Android SDK 的 build-tools 与 platform，执行：
+
+```bash
+cd android
+./build.sh
+```
 
 ## 运行数据
 
