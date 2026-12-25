@@ -14,6 +14,16 @@ object Prefs {
     fun selectedNode(c: Context) = sp(c).getString("node", "") ?: ""
     fun setSelectedNode(c: Context, name: String) = sp(c).edit().putString("node", name).apply()
 
+    // ---- 保留节点数量（与电脑端一致）----
+    fun minNodes(c: Context) = sp(c).getInt("min_nodes", 30).coerceIn(30, 50)
+    fun setMinNodes(c: Context, v: Int) = sp(c).edit().putInt("min_nodes", v.coerceIn(30, 50)).apply()
+    fun maxNodes(c: Context): Int {
+        val mn = minNodes(c)
+        return sp(c).getInt("max_nodes", 50).coerceIn(mn, 50)
+    }
+    fun setMaxNodes(c: Context, v: Int) =
+        sp(c).edit().putInt("max_nodes", v.coerceIn(minNodes(c), 50)).apply()
+
     // ---- 外观 ----
     fun themeMode(c: Context) = sp(c).getInt("theme_mode", 0)
     fun setThemeMode(c: Context, v: Int) = sp(c).edit().putInt("theme_mode", v).apply()

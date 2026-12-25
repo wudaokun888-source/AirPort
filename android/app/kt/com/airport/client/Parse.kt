@@ -260,6 +260,24 @@ object Parse {
         return n
     }
 
+/** YAML 双引号字符串：值里出现冒号、井号、引号、空格时不加引号会把整份配置写坏 */
+    private fun q(v: String): String =
+        "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    /** ws 的 Host 头：只留第一段，去掉空白与引号，避免 mihomo 判定 headers[Host] invalid */
+    private fun cleanHost(v: String): String =
+        v.trim().split(",")[0].replace("\"", "").replace(" ", "").trim()
+
+    private fun wsBlock(path: String, host: String?): String {
+        val sb = StringBuilder()
+        sb.append("  ws-opts:\n    path: ").append(q(path.ifEmpty { "/" })).append("\n")
+        if (host != null) {
+            val h = cleanHost(host)
+            if (h.isNotEmpty()) sb.append("    headers:\n      Host: ").append(q(h)).append("\n")
+        }
+        return sb.toString()
+    }
+
     private fun vmess(b64: String): Node? {
         val dec = Base64.decode(b64.trim(), Base64.DEFAULT)
         val o = JSONObject(String(dec, Charsets.UTF_8))
@@ -270,23 +288,22 @@ object Parse {
         val n = base("vmess", add, port, ps)
         val net = o.optString("net", "tcp").ifEmpty { "tcp" }
         val sb = StringBuilder()
-        sb.append("- name: ").append(ps).append("\n")
+        sb.append("- name: ").append(q(ps)).append("\n")
         sb.append("  type: vmess\n")
         sb.append("  server: ").append(add).append("\n")
         sb.append("  port: ").append(port).append("\n")
-        sb.append("  uuid: ").append(o.optString("id")).append("\n")
+        sb.append("  uuid: ").append(q(o.optString("id"))).append("\n")
         sb.append("  alterId: ").append(o.optInt("aid", 0)).append("\n")
-        sb.append("  cipher: ").append(o.optString("scy", "auto").ifEmpty { "auto" }).append("\n")
+        sb.append("  cipher: ").append(q(o.optString("scy", "auto").ifEmpty { "auto" })).append("\n")
         sb.append("  network: ").append(net).append("\n")
         if (o.optString("tls") == "tls") sb.append("  tls: true\n")
         val host = o.optString("host")
-        if (host.isNotEmpty()) sb.append("  servername: ").append(host).append("\n")
+        if (host.isNotEmpty()) sb.append("  servername: ").append(q(host)).append("\n")
         val path = o.optString("path")
         if (net == "ws") {
-            sb.append("  ws-opts:\n    path: ").append(path.ifEmpty { "/" }).append("\n")
-            if (host.isNotEmpty()) sb.append("    headers:\n      Host: ").append(host).append("\n")
+            sb.append(wsBlock(path, host))
         } else if (net == "grpc") {
-            sb.append("  grpc-opts:\n    grpc-service-name: ").append(path).append("\n")
+            sb.append("  grpc-opts:\n    grpc-service-name: ").append(q(path)).append("\n")
         }
         n.block = sb.toString().trim()
         return n
@@ -308,28 +325,27 @@ object Parse {
         val name = nameFromFragment(s, sp.first)
         val n = base("vless", sp.first, port, name)
         val sb = StringBuilder()
-        sb.append("- name: ").append(name).append("\n")
+        sb.append("- name: ").append(q(name)).append("\n")
         sb.append("  type: vless\n")
         sb.append("  server: ").append(sp.first).append("\n")
         sb.append("  port: ").append(port).append("\n")
-        sb.append("  uuid: ").append(uuid).append("\n")
+        sb.append("  uuid: ").append(q(uuid)).append("\n")
         val security = p["security"] ?: "none"
         if (security == "tls" || security == "reality") {
             sb.append("  tls: true\n")
-            p["sni"]?.let { sb.append("  servername: ").append(it).append("\n") }
+            p["sni"]?.let { sb.append("  servername: ").append(q(it)).append("\n") }
             if (security == "reality") {
                 sb.append("  reality-opts:\n")
-                p["pbk"]?.let { sb.append("    public-key: ").append(it).append("\n") }
-                p["sid"]?.let { sb.append("    short-id: ").append(it).append("\n") }
+                p["pbk"]?.let { sb.append("    public-key: ").append(q(it)).append("\n") }
+                p["sid"]?.let { sb.append("    short-id: ").append(q(it)).append("\n") }
             }
         }
         val net = p["type"] ?: "tcp"
         sb.append("  network: ").append(net).append("\n")
         if (net == "ws") {
-            sb.append("  ws-opts:\n    path: ").append(p["path"] ?: "/").append("\n")
-            p["host"]?.let { sb.append("    headers:\n      Host: ").append(it).append("\n") }
+            sb.append(wsBlock(p["path"] ?: "/", p["host"]))
         } else if (net == "grpc") {
-            sb.append("  grpc-opts:\n    grpc-service-name: ").append(p["serviceName"] ?: "").append("\n")
+            sb.append("  grpc-opts:\n    grpc-service-name: ").append(q(p["serviceName"] ?: "")).append("\n")
         }
         n.block = sb.toString().trim()
         return n
@@ -351,17 +367,16 @@ object Parse {
         val name = nameFromFragment(s, sp.first)
         val n = base("trojan", sp.first, port, name)
         val sb = StringBuilder()
-        sb.append("- name: ").append(name).append("\n")
+        sb.append("- name: ").append(q(name)).append("\n")
         sb.append("  type: trojan\n")
         sb.append("  server: ").append(sp.first).append("\n")
         sb.append("  port: ").append(port).append("\n")
-        sb.append("  password: ").append(pass).append("\n")
-        p["sni"]?.let { sb.append("  sni: ").append(it).append("\n") }
+        sb.append("  password: ").append(q(pass)).append("\n")
+        p["sni"]?.let { sb.append("  sni: ").append(q(it)).append("\n") }
         if (p.containsKey("allowInsecure")) sb.append("  skip-cert-verify: true\n")
         val net = p["type"] ?: "tcp"
         if (net == "ws") {
-            sb.append("  network: ws\n  ws-opts:\n    path: ").append(p["path"] ?: "/").append("\n")
-            p["host"]?.let { sb.append("    headers:\n      Host: ").append(it).append("\n") }
+            sb.append("  network: ws\n").append(wsBlock(p["path"] ?: "/", p["host"]))
         }
         n.block = sb.toString().trim()
         return n
@@ -412,12 +427,12 @@ object Parse {
         if (name.isEmpty()) name = host
         val n = base("ss", host, port, name)
         val sb = StringBuilder()
-        sb.append("- name: ").append(name).append("\n")
+        sb.append("- name: ").append(q(name)).append("\n")
         sb.append("  type: ss\n")
         sb.append("  server: ").append(host).append("\n")
         sb.append("  port: ").append(port).append("\n")
-        sb.append("  cipher: ").append(method).append("\n")
-        sb.append("  password: ").append(pass).append("\n")
+        sb.append("  cipher: ").append(q(method)).append("\n")
+        sb.append("  password: ").append(q(pass)).append("\n")
         sb.append("  udp: true\n")
         n.block = sb.toString().trim()
         return n

@@ -34,21 +34,33 @@ class Kernel(val ctrlPort: Int, val secret: String) {
             val p = pb.start()
             proc = p
             Thread {
+                var n = 0
                 try {
                     BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8)).use { br ->
                         var line = br.readLine()
                         while (line != null) {
                             Log.w(TAG, line)
+                            // 内核自身的报错必须落到文件里，否则启动失败无从判断
+                            if (n++ < 200) dlog(ctx, "k " + line.take(240))
                             line = br.readLine()
                         }
                     }
                 } catch (ignored: Exception) {
                 }
-            }.start()
-            waitReady(9000)
+                try {
+                    dlog(ctx, "kernel exit " + p.waitFor())
+                } catch (ignored: Exception) {
+                }
+            }.apply { isDaemon = true }.start()
+            val ok = waitReady(20000)
+            // 起不来就必须把进程收掉：留着它会一直占着端口和内存，
+            // 之后再起测试内核会撞上端口冲突，越抓越起不来
+            if (!ok) stop()
+            ok
         } catch (e: Exception) {
             Log.e(TAG, "start fail", e)
             dlog(ctx, "start fail: " + e)
+            stop()
             false
         }
     }
@@ -85,11 +97,26 @@ class Kernel(val ctrlPort: Int, val secret: String) {
     }
 
     fun stop() {
+        val p = proc ?: return
+        proc = null
         try {
-            proc?.destroy()
+            p.destroy()
         } catch (ignored: Exception) {
         }
-        proc = null
+        // 只发 SIGTERM 不够：内核卡在网络栈上时不理会，进程会留着，
+        // 一秒内没退掉就强杀，保证端口真正释放
+        try {
+            if (!p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)) p.destroyForcibly()
+        } catch (ignored: Exception) {
+            try {
+                p.destroyForcibly()
+            } catch (ignored2: Exception) {
+            }
+        }
+        try {
+            p.inputStream.close()
+        } catch (ignored: Exception) {
+        }
     }
 
     fun select(group: String, name: String): Boolean {

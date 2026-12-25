@@ -25,7 +25,15 @@ object FetchHub {
     private var logFile: File? = null
 
     fun bind(ctx: Context) {
-        if (logFile == null) logFile = File(ctx.filesDir, "fetch.log")
+        if (logFile != null) return
+        // 优先写外部私有目录（/sdcard/Android/data/包名/files/fetch.log）：
+        // 这个路径电脑上 adb 能直接 pull，出问题不用连电脑也能定位；拿不到再退回内部目录
+        val ext = try {
+            ctx.getExternalFilesDir(null)
+        } catch (t: Throwable) {
+            null
+        }
+        logFile = if (ext != null) File(ext, "fetch.log") else File(ctx.filesDir, "fetch.log")
     }
 
     @Volatile

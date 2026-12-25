@@ -1,6 +1,7 @@
 package com.airport.client
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -71,8 +72,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private val rowDelay = HashMap<String, TextView>()
     private val rowBox = HashMap<String, View>()
 
-    private var bar: ProgressBar? = null
-    private var fetchBtn: TextView? = null
+    private var bar: FillButton? = null
+    private var fetchBtn: FillButton? = null
     private var headState: TextView? = null
     private var fetchGuide: View? = null
     private var guideHolder: LinearLayout? = null
@@ -1280,9 +1281,10 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             curStage = FetchHub.stage
         }
 
-        val btn = button("获取免费节点", ACCENT, Color.WHITE)
-        btn.textSize = 17f
-        btn.setPadding(dp(16f), dp(16f), dp(16f), dp(16f))
+        val btn = FillButton(this)
+        btn.label = "获取免费节点"
+        btn.accent = ACCENT
+        btn.textSizeSp = 17f
         btn.setOnClickListener {
             if (FetchHub.running || Fetch.running) {
                 toast("正在获取中…")
@@ -1295,37 +1297,21 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             curStage = "等待开始"
             logView?.text = ""
             bar?.progress = 0
-            fetchPct?.text = "0%"
+            bar?.busy = true
             fetchStage?.text = "等待开始"
             startFetchService()
             usageView?.text = usageLine()
             syncFetchBtn()
         }
         fetchBtn = btn
-        col.addView(btn)
+        col.addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56f)))
 
         val left = tv(usageLine(), 11, SUB)
         left.setPadding(0, dp(8f), 0, 0)
         usageView = left
         col.addView(left)
 
-        val prog = LinearLayout(this)
-        prog.orientation = LinearLayout.HORIZONTAL
-        prog.gravity = Gravity.CENTER_VERTICAL
-        prog.setPadding(0, dp(14f), 0, dp(4f))
-        val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-        pb.max = 100
-        pb.progress = curPct
-        pb.progressTintList = android.content.res.ColorStateList.valueOf(ACCENT)
-        pb.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(CARD2)
-        bar = pb
-        prog.addView(pb, LinearLayout.LayoutParams(0, dp(8f), 1f))
-        val pct = tv("$curPct%", 20, TXT, true)
-        pct.setPadding(dp(12f), 0, 0, 0)
-        fetchPct = pct
-        prog.addView(pct)
-        fetchProgRow = prog
-        col.addView(prog)
+        bar = btn
 
         val stageRow = LinearLayout(this)
         stageRow.orientation = LinearLayout.HORIZONTAL
@@ -1465,14 +1451,12 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private fun syncFetchBtn() {
         val on = FetchHub.running || Fetch.running
         val b = fetchBtn ?: return
-        b.isEnabled = !on
         b.isClickable = !on
-        b.text = if (on) "获取中…" else "获取免费节点"
-        b.background = bg(if (on) DISABLED else ACCENT, 12f)
-        b.setTextColor(if (on) DISABLED_TXT else Color.WHITE)
+        b.busy = on
+        b.progress = curPct
+        b.invalidate()
         fetchGuide?.visibility = if (on) View.GONE else View.VISIBLE
         fetchLogWrap?.visibility = if (on) View.VISIBLE else View.GONE
-        fetchProgRow?.visibility = if (on) View.VISIBLE else View.GONE
         fetchStageView?.visibility = if (on) View.VISIBLE else View.GONE
         val hs = headState ?: return
         if (on) {
@@ -1644,6 +1628,15 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
         ap.addView(themeRow)
         col.addView(gap(card(ap, 14f)))
+
+        // 节点数量：与电脑端一致，可设最低保留与最多保留条数
+        val np = LinearLayout(this)
+        np.orientation = LinearLayout.VERTICAL
+        np.addView(tv("节点数量", 15, TXT, true))
+        val npSum = tv(nodeCountSummary(), 11, SUB)
+        np.addView(npSum)
+        np.setOnClickListener { nodeCountDialog(npSum) }
+        col.addView(gap(card(np, 14f)))
 
         // 悬浮窗网速：单独二级页
         val fEntry = LinearLayout(this)
@@ -2547,6 +2540,105 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     // ---------------- 二级页：激活 ----------------
 
+    // ---------------- 节点数量 ----------------
+    private fun nodeCountSummary(): String =
+        "最低保留 " + Prefs.minNodes(this) + " 条 · 最多 " + Prefs.maxNodes(this) + " 条"
+
+    private fun nodeCountDialog(sum: TextView) {
+        // 白底圆角的弹窗 + 两个 iOS 滚轮：左边最低保留，右边最多保留
+        val dlg = android.app.Dialog(this)
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.background = bg(0xFFFFFFFF.toInt(), 20f)
+        root.setPadding(dp(18f), dp(18f), dp(18f), 0)
+
+        val title = tv("节点数量", 17, 0xFF101822.toInt(), true)
+        title.gravity = Gravity.CENTER
+        root.addView(title)
+
+        val tip = tv("每次获取后保留的可用节点数量", 11, 0xFF8A8F98.toInt())
+        tip.gravity = Gravity.CENTER
+        tip.setPadding(0, dp(6f), 0, dp(4f))
+        root.addView(tip)
+
+        val heads = LinearLayout(this)
+        heads.orientation = LinearLayout.HORIZONTAL
+        val hMin = tv("最低保留", 12, 0xFF8A8F98.toInt())
+        hMin.gravity = Gravity.CENTER
+        val hMax = tv("最多保留", 12, 0xFF8A8F98.toInt())
+        hMax.gravity = Gravity.CENTER
+        heads.addView(hMin, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        heads.addView(hMax, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(heads)
+
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val wMin = WheelPicker(this)
+        val wMax = WheelPicker(this)
+        for (w in arrayOf(wMin, wMax)) {
+            w.textColor = 0xFF101822.toInt()
+            w.lineColor = 0x1C000000
+        }
+        row.addView(wMin, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(wMax, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(row)
+
+        val units = LinearLayout(this)
+        units.orientation = LinearLayout.HORIZONTAL
+        val u1 = tv("条", 11, 0xFF8A8F98.toInt())
+        u1.gravity = Gravity.CENTER
+        val u2 = tv("条", 11, 0xFF8A8F98.toInt())
+        u2.gravity = Gravity.CENTER
+        units.addView(u1, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        units.addView(u2, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        units.setPadding(0, dp(2f), 0, dp(10f))
+        root.addView(units)
+
+        var mn = Prefs.minNodes(this)
+        var mx = Prefs.maxNodes(this)
+        wMin.setRange(30, 50, mn)
+        wMax.setRange(30, 50, mx)
+        wMin.onValue = { v ->
+            mn = v
+            if (mx < v) { mx = v; wMax.setValue(v) }
+        }
+        wMax.onValue = { v ->
+            mx = v
+            if (mn > v) { mn = v; wMin.setValue(v) }
+        }
+
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        val cancel = tv("取消", 16, ACCENT)
+        cancel.gravity = Gravity.CENTER
+        val save = tv("保存", 16, ACCENT, true)
+        save.gravity = Gravity.CENTER
+        val vline = View(this)
+        vline.setBackgroundColor(0xFFE9E9EE.toInt())
+        bar.addView(cancel, LinearLayout.LayoutParams(0, dp(52f), 1f))
+        bar.addView(vline, LinearLayout.LayoutParams(dp(0.6f), dp(30f)))
+        bar.addView(save, LinearLayout.LayoutParams(0, dp(52f), 1f))
+        root.addView(bar)
+
+        cancel.setOnClickListener { dlg.dismiss() }
+        save.setOnClickListener {
+            val a = mn.coerceIn(30, 50)
+            val b = mx.coerceIn(a, 50)
+            Prefs.setMinNodes(this, a)
+            Prefs.setMaxNodes(this, b)
+            sum.text = nodeCountSummary()
+            toast("已保存：最低 " + a + " 条，最多 " + b + " 条，下次获取生效")
+            dlg.dismiss()
+        }
+
+        dlg.setContentView(root)
+        dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        dlg.setCanceledOnTouchOutside(true)
+        dlg.show()
+        val w = (resources.displayMetrics.widthPixels * 0.86f).toInt()
+        dlg.window?.setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
     private fun floatSummary(): String {
         if (!Prefs.floatSpeed(this)) return "已关闭 · 启动代理后不显示"
         val names = arrayOf("白", "绿", "蓝", "黄", "红")
@@ -2998,8 +3090,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         ui.post {
             curPct = pct
             curStage = stage
+            bar?.busy = true
             bar?.progress = pct
-            fetchPct?.text = "$pct%"
             fetchStage?.text = stage
             syncFetchBtn()
         }
@@ -3024,7 +3116,6 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             curPct = 100
             curStage = "完成"
             bar?.progress = 100
-            fetchPct?.text = "100%"
             fetchStage?.text = "完成 · 共 ${nodes.size} 个节点"
             if (FetchHub.lastSeconds > 0) fetchTime?.text = "总用时 ${FetchHub.lastSeconds} 秒"
             // 说明卡上的节点数要跟着刷新，否则会一直显示上一批的数量

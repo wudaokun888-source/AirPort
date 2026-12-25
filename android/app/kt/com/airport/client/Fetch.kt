@@ -31,18 +31,44 @@ object Fetch {
         fun finish(ok: List<Node>, subUrl: String)
     }
 
-    private const val CAP = 4000          // 进入握手测延迟的候选上限
-    private const val TARGET = 20         // 保底目标：至少留够 20 条可用节点
+    private const val CAP = 12000         // 进入握手测延迟的候选上限
     private const val MIN_SPEED = 100.0   // 达标线（KB/s），达标的排在前面
-    private const val MEASURE = 200       // 进入真实测速的候选上限
-    private const val PASSED_CAP = 400    // 握手通过上限
-    private const val MAX_OUT = 60        // 单次最多输出的节点数
+    private const val MEASURE = 600       // 进入真实测速的候选上限
+    private const val PASSED_CAP = 900    // 握手通过上限
+    private const val BATCH = 400         // 单次内核里挂多少个节点：太多会让内核在解析阶段退出
+    private const val PRESCREEN_CONC = 512 // 端口预筛同时在飞的连接数（受单进程 fd 上限约束）
 
     @Volatile
     var running = false
         private set
 
     private val ui = Handler(Looper.getMainLooper())
+
+    // 抓取用的网络线程池：原来每个源每个镜像都新起一个裸线程，一次抓取能冒出上百个线程，
+    // 落败的镜像还会跑满超时；改成固定复用的小池子，赢家出现后直接断开其余连接
+    private val netPool = Executors.newCachedThreadPool()
+
+    // 本次任务起过的所有内核。任何一条异常路径都要能把它们收干净，
+    // 否则残留的内核会一直占着端口和内存，下一次抓取直接起不来
+    private val liveKernels = Collections.synchronizedList(ArrayList<Kernel>())
+
+    private fun newKernel(ctrlPort: Int): Kernel {
+        val k = Kernel(ctrlPort, "airport")
+        liveKernels.add(k)
+        return k
+    }
+
+    private fun stopAllKernels() {
+        synchronized(liveKernels) {
+            for (k in liveKernels) {
+                try {
+                    k.stop()
+                } catch (ignored: Throwable) {
+                }
+            }
+            liveKernels.clear()
+        }
+    }
 
     private fun sources(): List<String> {
         val n = Guard.sourceCount()
@@ -71,7 +97,18 @@ object Fetch {
         return out
     }
 
-    fun get(url: String, timeoutMs: Int): String? {
+    fun get(url: String, timeoutMs: Int): String? = get(url, timeoutMs, null, null)
+
+    /**
+     * [reg] 非空时把刚建好的连接登记进去，调用方在赢家出现后可以统一断开；
+     * [winner] 非空时读正文途中发现别人已经赢了就直接放弃，不做无用下载。
+     */
+    private fun get(
+        url: String,
+        timeoutMs: Int,
+        reg: MutableList<HttpURLConnection>?,
+        winner: AtomicReference<String?>?
+    ): String? {
         var c: HttpURLConnection? = null
         return try {
             c = URL(url).openConnection() as HttpURLConnection
@@ -79,12 +116,14 @@ object Fetch {
             c.readTimeout = timeoutMs
             c.instanceFollowRedirects = true
             c.setRequestProperty("User-Agent", "clash-verge/1.0")
+            if (reg != null) synchronized(reg) { reg.add(c) }
             if (c.responseCode / 100 != 2) return null
             val ins: InputStream = c.inputStream
             val bos = ByteArrayOutputStream()
             val buf = ByteArray(65536)
             var total = 0
             while (true) {
+                if (winner != null && winner.get() != null) return null
                 val n = ins.read(buf)
                 if (n <= 0) break
                 total += n
@@ -96,7 +135,7 @@ object Fetch {
         } catch (e: Exception) {
             null
         } finally {
-            c?.disconnect()
+            if (reg == null) c?.disconnect()
         }
     }
 
@@ -113,36 +152,120 @@ object Fetch {
         }
         val latch = CountDownLatch(1)
         val res = AtomicReference<String?>(null)
+        val conns = Collections.synchronizedList(ArrayList<HttpURLConnection>())
         for (u in list) {
-            Thread {
+            netPool.execute {
                 try {
-                    val b = get(u, 6000)
+                    val b = get(u, 6000, conns, res)
                     if (b != null && b.length > 80 && res.compareAndSet(null, b)) latch.countDown()
                 } catch (ignored: Throwable) {
                 }
-            }.start()
+            }
         }
         try {
             latch.await(8000, TimeUnit.MILLISECONDS)
         } catch (ignored: InterruptedException) {
         }
+        // 赢家已经定下：没用的那几路立即断开，不要再占着连接和带宽跑到超时
+        synchronized(conns) {
+            for (c in conns) {
+                try {
+                    c.disconnect()
+                } catch (ignored: Throwable) {
+                }
+            }
+            conns.clear()
+        }
         return res.get()
     }
 
-    fun tcpRtt(host: String, port: Int, timeoutMs: Int): Int {
-        val s = Socket()
-        return try {
-            val t0 = System.currentTimeMillis()
-            s.connect(InetSocketAddress(host, port), timeoutMs)
-            (System.currentTimeMillis() - t0).toInt()
-        } catch (e: Exception) {
-            -1
-        } finally {
-            try {
-                s.close()
-            } catch (ignored: Exception) {
+    /**
+     * 端口预筛：非阻塞建连 + Selector 轮询，全程只用调用它的这一个线程。
+     * 原来固定开 500 个线程各自阻塞 connect，光线程栈就要几百 MB，
+     * 手机上内存一紧，紧接着起测试内核就会失败；改成异步后内存占用与候选数无关。
+     * 同时在飞的连接数按 fd 上限控制在 PRESCREEN_CONC，超时的连接直接放弃。
+     */
+    private fun tcpPrescreen(list: List<Node>, timeoutMs: Int, cb: Cb): MutableList<Node> {
+        val ok = ArrayList<Node>(list.size / 8 + 16)
+        if (list.isEmpty()) return ok
+        val sel = java.nio.channels.Selector.open()
+        // key -> (节点, 开始时间)；超时与完成都从这里摘掉
+        val jobs = HashMap<java.nio.channels.SelectionKey, Pair<Node, Long>>()
+        var next = 0
+        var dropped = 0
+
+        fun launchMore() {
+            while (next < list.size && jobs.size < PRESCREEN_CONC) {
+                val n = list[next++]
+                try {
+                    val ch = java.nio.channels.SocketChannel.open()
+                    ch.configureBlocking(false)
+                    val key = ch.register(sel, java.nio.channels.SelectionKey.OP_CONNECT)
+                    jobs[key] = Pair(n, System.currentTimeMillis())
+                    if (!ch.connect(InetSocketAddress(n.server, n.port))) {
+                        // 立即完成的连接也要走一次 finishConnect 才算成功
+                    }
+                } catch (e: Exception) {
+                    dropped++
+                }
             }
         }
+
+        fun closeKey(key: java.nio.channels.SelectionKey) {
+            jobs.remove(key)
+            try {
+                key.cancel()
+                key.channel().close()
+            } catch (ignored: Throwable) {
+            }
+        }
+
+        launchMore()
+        val hardEnd = System.currentTimeMillis() + timeoutMs + 3000L
+        while (jobs.isNotEmpty() && System.currentTimeMillis() < hardEnd) {
+            sel.select(150)
+            val ready = sel.selectedKeys()
+            val it = ready.iterator()
+            while (it.hasNext()) {
+                val key = it.next()
+                it.remove()
+                val job = jobs[key] ?: continue
+                val ch = key.channel() as java.nio.channels.SocketChannel
+                val connected = try {
+                    if (key.isConnectable) ch.finishConnect() else ch.isConnected
+                } catch (e: Exception) {
+                    false
+                }
+                if (connected) {
+                    job.first.tcpMs = (System.currentTimeMillis() - job.second).toInt().coerceAtLeast(1)
+                    ok.add(job.first)
+                }
+                closeKey(key)
+            }
+            // 超时的连接：不再等，直接收掉，把名额让给后面的候选
+            val now = System.currentTimeMillis()
+            var expired: ArrayList<java.nio.channels.SelectionKey>? = null
+            for ((k, v) in jobs) {
+                if (now - v.second > timeoutMs) {
+                    if (expired == null) expired = ArrayList()
+                    expired.add(k)
+                }
+            }
+            if (expired != null) for (k in expired) closeKey(k)
+            launchMore()
+            val done = next - jobs.size
+            if (done % 400 < PRESCREEN_CONC) {
+                prog(cb, 22 + minOf(14, done * 14 / maxOf(1, list.size)), "端口预筛 $done/${list.size}")
+            }
+        }
+        // 兜底：循环结束时还没结果的（并发上限卡住的尾巴）全部收掉
+        for (k in ArrayList(jobs.keys)) closeKey(k)
+        try {
+            sel.close()
+        } catch (ignored: Throwable) {
+        }
+        if (dropped > 0) log(cb, "  预筛跳过非法地址 $dropped 个")
+        return ok
     }
 
     fun run(ctx: Context, cb: Cb) {
@@ -167,11 +290,16 @@ object Fetch {
             } catch (e: Exception) {
                 log(cb, "执行出错：$e")
             } finally {
+                // 无论正常结束还是中途抛错，内核都必须收干净
+                try {
+                    stopAllKernels()
+                } catch (ignored: Throwable) {
+                }
                 running = false
                 FetchHub.running = false
                 ui.post { cb.progress(100, "完成") }
             }
-        }.start()
+        }.apply { isDaemon = true }.start()
     }
 
     private fun log(cb: Cb, m: String) {
@@ -185,6 +313,8 @@ object Fetch {
     }
 
     private fun doRun(ctx: Context, cb: Cb, t0: Long) {
+        val target = Prefs.minNodes(ctx)     // 保底保留的可用节点数（设置里可改）
+        val maxOut = Prefs.maxNodes(ctx)     // 单次最多输出的节点数（设置里可改）
         val srcs = sources()
         prog(cb, 2, "抓取订阅源")
         log(cb, "[1/6] 抓取订阅源：共 ${srcs.size} 个公开源，全量并行")
@@ -231,26 +361,8 @@ object Fetch {
             Collections.shuffle(all)
             all = ArrayList(all.subList(0, 12000))
         }
-        log(cb, "[3/6] 端口预筛：${all.size} 个节点，400 线程并发，单点 1 秒")
-        val okList = Collections.synchronizedList(ArrayList<Node>())
-        val tp = Executors.newFixedThreadPool(400)
-        val idx = AtomicInteger()
-        for (n in all) {
-            tp.submit {
-                val rtt = tcpRtt(n.server, n.port, 1000)
-                if (rtt >= 0) {
-                    n.tcpMs = rtt
-                    okList.add(n)
-                }
-                val i = idx.incrementAndGet()
-                if (i % 400 == 0) prog(cb, 22 + minOf(14, i * 14 / maxOf(1, all.size)), "端口预筛 $i/${all.size}")
-            }
-        }
-        tp.shutdown()
-        tp.awaitTermination(180, TimeUnit.SECONDS)
-        // 线程池必须彻底回收再起测试内核，否则线程/内存紧张会让内核启动失败
-        tp.shutdownNow()
-        tp.awaitTermination(5, TimeUnit.SECONDS)
+        log(cb, "[3/6] 端口预筛：${all.size} 个节点，异步建连（不占线程）")
+        val okList = tcpPrescreen(all, 1800, cb)
         log(cb, "[3/6] 预筛完成：可达 ${okList.size} 个，用时 ${sec(t0)} 秒")
 
         var cand = okList.sortedBy { it.tcpMs }.toMutableList()
@@ -269,51 +381,108 @@ object Fetch {
 
         val home = File(ctx.filesDir, "test").apply { mkdirs() }
         val cfg = File(home, "test.yaml")
-        val main = Kernel(9095, "airport")
-
-        writeFile(cfg, Kernel.buildConfig(cand, "TEST", 7900, 9095, "airport"))
-        log(cb, "[4/6] 启动测试内核…")
-        if (!main.start(ctx, home, cfg.absolutePath)) {
-            log(cb, "[4/6] 测试内核启动失败，请检查内核文件")
-            FetchHub.lastSeconds = ((System.currentTimeMillis() - t0) / 1000).toInt()
-            cb.finish(ArrayList(), "")
-            return
-        }
 
         prog(cb, 38, "握手测延迟")
-        log(cb, "[4/6] 握手测延迟：${cand.size} 个候选，100 线程并发")
+        log(cb, "[4/6] 握手测延迟：${cand.size} 个候选，220 线程并发，分批建内核")
         val passed = Collections.synchronizedList(ArrayList<Node>())
-        val dp = Executors.newFixedThreadPool(100)
         val tested = AtomicInteger()
-        for (n in cand) {
-            dp.submit {
-                if (passed.size >= PASSED_CAP) return@submit
-                val d = main.delay(n.name, 3200)
-                n.delay = d
-                val t = tested.incrementAndGet()
-                if (d > 0) {
-                    n.alive = true
-                    passed.add(n)
-                }
-                if (t % 20 == 0) {
-                    log(cb, "  已测 $t/${cand.size}，通过 ${passed.size}")
-                    prog(cb, 38 + minOf(20, t * 20 / maxOf(1, cand.size)), "握手测延迟 $t/${cand.size}")
+
+        // 内核是按整份配置解析的：只要里面有一个节点写坏（字段非法），整批都起不来。
+        // 所以先按批二分出「能让内核起来的干净集合」，再用它测延迟，坏节点单独剔除。
+        var dropped = 0
+
+        fun probe(list: List<Node>): Boolean {
+            if (list.isEmpty()) return true
+            // 探测用独立端口，避免和真正的测试内核抢 9095
+            val k = newKernel(9096)
+            val pc = File(home, "probe.yaml")
+            writeFile(pc, Kernel.buildConfig(list, "TEST", 7901, 9096, "airport"))
+            val ok = k.start(ctx, home, pc.absolutePath)
+            k.stop()
+            try {
+                Thread.sleep(120)
+            } catch (ignored: InterruptedException) {
+            }
+            return ok
+        }
+
+        fun prune(list: List<Node>, out: MutableList<Node>, path: String) {
+            if (list.isEmpty()) return
+            if (probe(list)) {
+                out.addAll(list)
+                return
+            }
+            if (list.size == 1) {
+                dropped++
+                log(cb, "  剔除写坏配置的节点 $path")
+                return
+            }
+            val mid = list.size / 2
+            prune(list.subList(0, mid), out, "$path.")
+            prune(list.subList(mid, list.size), out, "$path.")
+        }
+
+        val queue = ArrayList(cand)
+        var cursor = 0
+        var skipStreak = 0
+        while (cursor < queue.size && passed.size < PASSED_CAP && skipStreak < 6) {
+            val end = minOf(queue.size, cursor + BATCH)
+            val part = ArrayList<Node>()
+            prune(ArrayList(queue.subList(cursor, end)), part, "")
+            cursor = end
+            if (part.isEmpty()) {
+                skipStreak++
+                continue
+            }
+            val k = newKernel(9095)
+            writeFile(cfg, Kernel.buildConfig(part, "TEST", 7900, 9095, "airport"))
+            if (!k.start(ctx, home, cfg.absolutePath)) {
+                k.stop()
+                skipStreak++
+                continue
+            }
+            skipStreak = 0
+            val dp = Executors.newFixedThreadPool(220)
+            for (n in part) {
+                dp.submit {
+                    if (passed.size >= PASSED_CAP) return@submit
+                    val d = k.delay(n.name, 8000)
+                    n.delay = d
+                    val t = tested.incrementAndGet()
+                    if (d > 0) {
+                        n.alive = true
+                        passed.add(n)
+                    }
+                    if (t % 20 == 0) {
+                        log(cb, "  已测 $t/${cand.size}，通过 ${passed.size}")
+                        prog(cb, 38 + minOf(20, t * 20 / maxOf(1, cand.size)), "握手测延迟 $t/${cand.size}")
+                    }
                 }
             }
+            dp.shutdown()
+            dp.awaitTermination(180, TimeUnit.SECONDS)
+            dp.shutdownNow()
+            k.stop()
         }
-        dp.shutdown()
-        dp.awaitTermination(180, TimeUnit.SECONDS)
-        log(cb, "[4/6] 延迟测完：通过 ${passed.size} 个，用时 ${sec(t0)} 秒")
+        log(cb, "[4/6] 延迟测完：通过 ${passed.size} 个，剔除坏配置 ${dropped} 个，用时 ${sec(t0)} 秒")
 
         var byDelay = passed.sortedBy { it.delay }
         if (byDelay.size > MEASURE) byDelay = byDelay.subList(0, MEASURE)
 
+        val main = newKernel(9095)
         val cfgs = ArrayList<Pair<Kernel, Int>>()
-        cfgs.add(Pair(main, 7900))
+        if (byDelay.isNotEmpty()) {
+            writeFile(cfg, Kernel.buildConfig(byDelay, "TEST", 7900, 9095, "airport"))
+            if (main.start(ctx, home, cfg.absolutePath)) {
+                cfgs.add(Pair(main, 7900))
+            } else {
+                log(cb, "[5/6] 测速主内核未启动，改用分路子内核")
+            }
+        }
         val started = Collections.synchronizedList(ArrayList<Pair<Kernel, Int>>())
         val laneThreads = ArrayList<Thread>()
         for (spec in listOf(Triple(9098, 7902, "lane1"), Triple(9101, 7904, "lane2"), Triple(9102, 7906, "lane3"), Triple(9103, 7908, "lane4"), Triple(9104, 7910, "lane5"))) {
-            val lk = Kernel(spec.first, "airport")
+            val lk = newKernel(spec.first)
             val lc = File(home, spec.third + ".yaml")
             writeFile(lc, Kernel.buildConfig(byDelay, "TEST", spec.second, spec.first, "airport"))
             val th = Thread {
@@ -330,7 +499,7 @@ object Fetch {
         val finalOk = Collections.synchronizedList(ArrayList<Node>())
         val slowOk = Collections.synchronizedList(ArrayList<Node>())
         val si = AtomicInteger()
-        val total = byDelay.size
+        val total = if (cfgs.isEmpty()) 0 else byDelay.size
         val doneCnt = AtomicInteger()
         val stopFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         for (pair in cfgs) {
@@ -338,7 +507,7 @@ object Fetch {
             val port = pair.second
             Thread {
                 while (true) {
-                    if (stopFlag.get() || finalOk.size >= MAX_OUT) break
+                    if (stopFlag.get() || finalOk.size >= maxOut) break
                     val i = si.getAndIncrement()
                     if (i >= total) break
                     val n = byDelay[i]
@@ -368,15 +537,15 @@ object Fetch {
                         }
                         log(cb, "  ${n.name} ${sp.toInt()} KB/s · ${n.delay} ms · 偏慢")
                     }
-                    if (finalOk.size >= MAX_OUT) stopFlag.set(true)
+                    if (finalOk.size >= maxOut) stopFlag.set(true)
                     val doneCount = doneCnt.incrementAndGet()
                     prog(cb, 60 + minOf(30, doneCount * 30 / maxOf(1, total)), "真实下载测速 $doneCount/$total")
                 }
             }.start()
         }
-        // 达标即停（finalOk 到 MAX_OUT）时会提前 break，这些线程不会再计数；
+        // 达标即停（finalOk 到上限）时会提前 break，这些线程不会再计数；
         // 不能死等计数到 total，必须同时看 stopFlag，并按截止时间兜底
-        val dl = System.currentTimeMillis() + 300_000L
+        val dl = System.currentTimeMillis() + 480_000L
         while (!stopFlag.get() && doneCnt.get() < total && System.currentTimeMillis() < dl) {
             try {
                 Thread.sleep(120)
@@ -389,20 +558,20 @@ object Fetch {
         // 保底：达标不足 20 个时，先用「真实传输过数据、只是偏慢」的节点按速度补足，
         // 仍不足再按延迟补握手通过但没排上测速的节点。补进来的都是真实可连的节点。
         val picked = ArrayList<Node>(okList1)
-        if (picked.size < TARGET) {
+        if (picked.size < target) {
             for (n in slowOk.sortedByDescending { it.speed }) {
-                if (picked.size >= TARGET) break
+                if (picked.size >= target) break
                 picked.add(n)
             }
         }
-        if (picked.size < TARGET) {
+        if (picked.size < target) {
             for (n in passed.sortedBy { it.delay }) {
-                if (picked.size >= TARGET) break
+                if (picked.size >= target) break
                 if (picked.none { it.name == n.name }) picked.add(n)
             }
         }
         var result: List<Node> = picked
-        if (result.size > MAX_OUT) result = result.subList(0, MAX_OUT)
+        if (result.size > maxOut) result = result.subList(0, maxOut)
 
         log(cb, "[5/6] 测速结束：达标 ${okList1.size} 个，补足后可用 ${result.size} 个，用时 ${sec(t0)} 秒")
         prog(cb, 92, "生成订阅")
