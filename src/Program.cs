@@ -369,27 +369,77 @@ namespace NodePilot
                 if (set.AutoProxy) swSys.Checked = true;
                 if (Environment.GetCommandLineArgs().Length > 1 && Environment.GetCommandLineArgs()[1] == "--uicheck")
                 {
+                    // 界面链路自检。之前这套代码在启动流程里被单实例闸门挡住：已经有实例在跑时，
+                    // --uicheck 直接 return 0 退出，一条日志都不写，看着像"通过"，其实什么都没测。
+                    // 现在：--uicheck 绕过单实例闸门（见 Main），并且自己写 uicheck.log、用退出码表示结果。
+                    bool pass = true;
+                    Action<string> ck = delegate(string line)
+                    {
+                        Core.Log("[uicheck] " + line);
+                        try { File.AppendAllText(Path.Combine(Core.DataDir, "uicheck.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + line + "\r\n"); }
+                        catch { }
+                    };
+                    try { File.WriteAllText(Path.Combine(Core.DataDir, "uicheck.log"), ""); } catch { }
+                    Func<bool> proxyAlive = delegate
+                    {
+                        try
+                        {
+                            HttpWebRequest r = (HttpWebRequest)WebRequest.Create("https://www.gstatic.com/generate_204");
+                            r.Proxy = new WebProxy("127.0.0.1:" + set.Port);
+                            r.Timeout = 6000;
+                            r.ReadWriteTimeout = 6000;
+                            using (HttpWebResponse resp = (HttpWebResponse)r.GetResponse())
+                            {
+                                return (int)resp.StatusCode == 204;
+                            }
+                        }
+                        catch { return false; }
+                    };
+
                     System.Windows.Forms.Timer st = new System.Windows.Forms.Timer();
                     st.Interval = 2500;
                     st.Tick += delegate(object s1, EventArgs e1)
                     {
                         st.Stop();
-                        Core.Log("[自检] 初始 autoSwitch=" + autoSwitch + " 列表开关=" + (swAutoList != null && swAutoList.Checked));
+                        ck("阶段1 初始 autoSwitch=" + autoSwitch + " 列表开关=" + (swAutoList != null && swAutoList.Checked));
                         ApplyAutoSelect();
-                        Core.Log("[自检] 自动选择后 autoSwitch=" + autoSwitch + " 列表开关=" + (swAutoList != null && swAutoList.Checked) + " 设置页开关=" + (swAuto != null && swAuto.Checked));
+                        ck("阶段2 自动选择后 autoSwitch=" + autoSwitch + " 列表开关=" + (swAutoList != null && swAutoList.Checked) + " 设置页开关=" + (swAuto != null && swAuto.Checked));
+                        if (!autoSwitch) pass = false;
                         PowerClick();
-                        Core.Log("[自检] 已调用启用代理");
+                        ck("阶段3 已调用启用代理");
                         System.Windows.Forms.Timer st2 = new System.Windows.Forms.Timer();
                         st2.Interval = 14000;
                         st2.Tick += delegate(object s2, EventArgs e2)
                         {
                             st2.Stop();
-                            Core.Log("[自检] 连接状态 kernelUp=" + kernelUp + " 当前节点=" + currentNode);
+                            bool alive = proxyAlive();
+                            ck("阶段4 kernelUp=" + kernelUp + " 当前节点=" + currentNode + " 代理 204=" + alive);
+                            if (!kernelUp || !alive) pass = false;
                             nodeList.SelectRow(1);
                             ManualSwitch();
-                            Core.Log("[自检] 双击节点后 autoSwitch=" + autoSwitch + " 列表开关=" + (swAutoList != null && swAutoList.Checked) + " 设置页开关=" + (swAuto != null && swAuto.Checked));
+                            ck("阶段5 切节点后 autoSwitch=" + autoSwitch + " 列表开关=" + (swAutoList != null && swAutoList.Checked) + " 设置页开关=" + (swAuto != null && swAuto.Checked));
                             PowerClick();
-                            Core.Log("[自检] 已调用停止代理");
+                            ck("阶段6 已调用停止代理");
+                            System.Windows.Forms.Timer st3 = new System.Windows.Forms.Timer();
+                            st3.Interval = 6000;
+                            st3.Tick += delegate(object s3, EventArgs e3)
+                            {
+                                st3.Stop();
+                                string srv;
+                                bool pointLocal = Core.SystemProxyPointsToLocal(out srv);
+                                bool kernelGone = true;
+                                try
+                                {
+                                    foreach (System.Diagnostics.Process pr in System.Diagnostics.Process.GetProcessesByName("mihomo")) kernelGone = false;
+                                }
+                                catch { }
+                                ck("阶段7 停止后 系统代理仍指向本机=" + pointLocal + " server=" + srv + " 内核已退出=" + kernelGone);
+                                if (pointLocal || !kernelGone) pass = false;
+                                ck("结论=" + (pass ? "通过" : "失败"));
+                                Core.LogFlush();
+                                Environment.Exit(pass ? 0 : 1);
+                            };
+                            st3.Start();
                         };
                         st2.Start();
                     };
@@ -2058,37 +2108,44 @@ namespace NodePilot
             try { Core.HealStaleSystemProxy(7897); } catch { }
 
             // 单实例：已经在托盘里运行时，再次双击 exe 直接把窗口叫出来
-            bool created;
-            System.Threading.Mutex one = new System.Threading.Mutex(true, "NodePilot_Single_71C4", out created);
-            if (!created)
+            // --uicheck 例外：它是无人值守的界面自检，必须能独立跑（否则会被已在运行的实例挡回去、
+            // 返回 0 却不写任何日志，等于假通过）。
+            bool guiCheck = args.Length > 0 && args[0] == "--uicheck";
+            System.Threading.Mutex one = null;
+            bool created = true;
+            if (!guiCheck)
             {
-                IntPtr h = FindWindow(null, "AirPort");
-                if (h != IntPtr.Zero)
+                one = new System.Threading.Mutex(true, "NodePilot_Single_71C4", out created);
+                if (!created)
                 {
-                    PostMessage(h, 0x8001, IntPtr.Zero, IntPtr.Zero);
-                    ShowWindow(h, 9);
-                    SetForegroundWindow(h);
-                }
-                return 0;
-            }
-
-            // 双保险：同目录已有实例在跑就直接唤回并退出，避免两个实例同时抓取互相踩内核
-            try
-            {
-                foreach (System.Diagnostics.Process pr in System.Diagnostics.Process.GetProcessesByName("AirPort"))
-                {
-                    if (pr.Id == System.Diagnostics.Process.GetCurrentProcess().Id) continue;
-                    IntPtr h2 = FindWindow(null, "AirPort");
-                    if (h2 != IntPtr.Zero)
+                    IntPtr h = FindWindow(null, "AirPort");
+                    if (h != IntPtr.Zero)
                     {
-                        PostMessage(h2, 0x8001, IntPtr.Zero, IntPtr.Zero);
-                        ShowWindow(h2, 9);
-                        SetForegroundWindow(h2);
+                        PostMessage(h, 0x8001, IntPtr.Zero, IntPtr.Zero);
+                        ShowWindow(h, 9);
+                        SetForegroundWindow(h);
                     }
                     return 0;
                 }
+
+                // 双保险：同目录已有实例在跑就直接唤回并退出，避免两个实例同时抓取互相踩内核
+                try
+                {
+                    foreach (System.Diagnostics.Process pr in System.Diagnostics.Process.GetProcessesByName("AirPort"))
+                    {
+                        if (pr.Id == System.Diagnostics.Process.GetCurrentProcess().Id) continue;
+                        IntPtr h2 = FindWindow(null, "AirPort");
+                        if (h2 != IntPtr.Zero)
+                        {
+                            PostMessage(h2, 0x8001, IntPtr.Zero, IntPtr.Zero);
+                            ShowWindow(h2, 9);
+                            SetForegroundWindow(h2);
+                        }
+                        return 0;
+                    }
+                }
+                catch { }
             }
-            catch { }
 
             Core.Log("==== 启动 NodePilot ====");
             Application.Run(new MainForm());

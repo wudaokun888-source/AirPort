@@ -150,7 +150,7 @@ namespace NodePilot
             FillCountries();
             UpdatePower();
 
-            lbAbout = Mk("AirPort 1.13（Clash 风格）\n数据目录 " + Core.DataDir + "\n内置 mihomo 内核，不依赖任何第三方客户端\n规则 国内直连 / 外网走代理 / 其余走节点\n系统代理在退出/崩溃时会自动还原，不会留下断网", 8.5f, false, Ui.Sub2);
+            lbAbout = Mk("AirPort 1.14（Clash 风格）\n数据目录 " + Core.DataDir + "\n内置 mihomo 内核，不依赖任何第三方客户端\n规则 国内直连 / 外网走代理 / 其余走节点\n系统代理在退出/崩溃时会自动还原，不会留下断网", 8.5f, false, Ui.Sub2);
             lbAbout.SetBounds(26, 402, 360, 96);
             cardSet.Controls.Add(lbAbout);
         }

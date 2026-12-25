@@ -10,9 +10,8 @@ $refs = @('System.dll','System.Core.dll','System.Windows.Forms.dll','System.Draw
         ForEach-Object { "/r:$fw\$_" }
 
 # MakeIcon.cs 是单独生成 app.ico 的小工具，自带 Main，不能一起编进主程序
-# MakeIcon.cs 自带 Main，是单独生成图标的工具，不编进主程序
 $src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs') |
-       ForEach-Object { Join-Path $here "src\$_" }
+       ForEach-Object { Join-Path $here $_ }
 
 $res = @()
 $gz = Join-Path $here 'mihomo.exe.gz'
@@ -24,3 +23,14 @@ $out = Join-Path $here 'AirPort.exe'
 if ($LASTEXITCODE -ne 0) { throw "编译失败" }
 $len = (Get-Item $out).Length
 Write-Host ("编译完成：{0}  {1:N0} 字节" -f $out, $len)
+
+# 可选：Authenticode 代码签名。设置 AIRPORT_CERT_PFX（pfx 路径）和 AIRPORT_CERT_PW（口令）后自动签名，
+# 没有就不签（产物仍是可用的，只是属性页里没有发布者）。
+if ($env:AIRPORT_CERT_PFX -and (Test-Path $env:AIRPORT_CERT_PFX)) {
+    $pw = ConvertTo-SecureString -String $env:AIRPORT_CERT_PW -Force -AsPlainText
+    $c = Get-PfxCertificate -FilePath $env:AIRPORT_CERT_PFX -Password $pw
+    $sig = Set-AuthenticodeSignature -FilePath $out -Certificate (Get-ChildItem Cert:\CurrentUser\My\$($c.Thumbprint)) -HashAlgorithm SHA256
+    Write-Host ("代码签名：{0}" -f $sig.Status)
+} else {
+    Write-Host "未设置 AIRPORT_CERT_PFX，跳过代码签名"
+}
