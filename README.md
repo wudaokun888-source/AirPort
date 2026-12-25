@@ -1,4 +1,4 @@
-# AirPort
+# AirPort（Windows + Android）
 
 AirPort 是一款免费的 Clash 节点客户端，提供 Windows 端与 Android 端。程序自动从公开订阅源抓取节点，经过解析去重、端口预筛、真实握手测延迟与下载测速后，仅保留实测可用的节点，生成可直接导入 Clash 客户端的订阅链接，并提供本地代理与自动切换能力。
 
