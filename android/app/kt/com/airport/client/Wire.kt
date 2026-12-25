@@ -1,0 +1,161 @@
+package com.airport.client
+
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import android.util.Base64
+
+/**
+ * 离线留言通道：借 ntfy.sh 公共实例做中转，不需要自己的服务器。
+ * 上行 topic 由固定盐派生，下行 topic 由「设备码 + 盐」派生，双方都算得出、外人猜不到。
+ * 正文用 HMAC 派生的密钥流做异或再 Base64，避免别人翻 topic 直接看到激活码。
+ */
+object Wire {
+
+    /** 上行（客户→作者）：ntfy.sh 允许安卓直连发布 */
+    private const val UP_HOST = "https://ntfy.sh"
+    /** 下行（作者→客户）：浏览器可以跨域发布的环境，网页商家端才能回消息 */
+    private const val DN_HOST = "https://ntfy.envs.net"
+    private const val SKEY = "AirPort-2026-Kaidy-Lac"
+    private const val UP_SALT = "apx-up-2026"
+
+    const val KIND_PAY = "pay"
+    const val KIND_CHAT = "chat"
+    const val KIND_CODE = "code"
+    /** 作者撤销本机会员授权 */
+    const val KIND_REVOKE = "revoke"
+    /** 作者恢复/重新开通本机会员授权 */
+    const val KIND_RESTORE = "restore"
+
+    data class Msg(val id: String, val time: Long, val kind: String, val device: String, val text: String, val model: String)
+
+    fun hex(b: ByteArray): String {
+        val sb = StringBuilder()
+        for (x in b) sb.append(String.format("%02x", x))
+        return sb.toString()
+    }
+
+    private fun sha256(s: String): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
+
+    fun upTopic(): String = "apx" + hex(sha256(UP_SALT + "|" + SKEY)).substring(0, 14)
+
+    fun dnTopic(device: String): String = "apx" + hex(sha256("dn|" + device.uppercase() + "|" + SKEY)).substring(0, 14)
+
+    private fun mac(msg: String): ByteArray {
+        val m = Mac.getInstance("HmacSHA256")
+        m.init(SecretKeySpec(SKEY.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return m.doFinal(msg.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun mask(device: String, data: ByteArray): ByteArray {
+        val key = mac("mask|" + device.uppercase())
+        val out = ByteArray(data.size)
+        for (i in data.indices) out[i] = (data[i].toInt() xor key[i % key.size].toInt()).toByte()
+        return out
+    }
+
+    fun seal(device: String, text: String): String =
+        Base64.encodeToString(mask(device, text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+
+    fun open(device: String, b64: String): String = try {
+        String(mask(device, Base64.decode(b64, Base64.NO_WRAP)), Charsets.UTF_8)
+    } catch (e: Exception) {
+        b64
+    }
+
+    private fun http(method: String, url: String, body: ByteArray?, timeout: Int): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.requestMethod = method
+        c.connectTimeout = timeout
+        c.readTimeout = timeout
+        c.setRequestProperty("User-Agent", "AirPort/1.1")
+        if (body != null) {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+            c.outputStream.use { it.write(body) }
+        }
+        val code = c.responseCode
+        val stream = if (code in 200..299) c.inputStream else c.errorStream
+        val txt = stream?.bufferedReader()?.readText() ?: ""
+        c.disconnect()
+        if (code !in 200..299) throw RuntimeException("HTTP $code")
+        return txt
+    }
+
+    /** 发一条消息到上行 topic（客户 → 作者） */
+    fun sendToSeller(device: String, kind: String, text: String, model: String = ""): Boolean = try {
+        val body = JSONObject()
+            .put("k", kind)
+            .put("d", device)
+            .put("m", text)
+            .put("n", model)
+            .put("t", System.currentTimeMillis())
+            .toString()
+        // 明文设备码前缀：商家端据此知道用什么密钥解，正文仍是密文
+        val sealed = device.uppercase() + "|" + seal(device, body)
+        val c = URL("$UP_HOST/" + upTopic()).openConnection() as HttpURLConnection
+        c.requestMethod = "POST"
+        c.connectTimeout = 12000
+        c.readTimeout = 12000
+        c.doOutput = true
+        c.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+        c.setRequestProperty("Title", if (kind == KIND_PAY) "AirPort Payment" else "AirPort Message")
+        c.setRequestProperty("Priority", "high")
+        c.setRequestProperty("Tags", if (kind == KIND_PAY) "moneybag" else "speech_balloon")
+        c.setRequestProperty("Cache", "yes")
+        c.outputStream.use { it.write(sealed.toByteArray(Charsets.UTF_8)) }
+        val ok = c.responseCode in 200..299
+        c.inputStream?.close()
+        c.disconnect()
+        ok
+    } catch (e: Exception) {
+        false
+    }
+
+    /** 拉取作者回复（作者 → 客户），sinceSec 为服务器时间秒 */
+    fun fetchFromSeller(device: String, sinceSec: Long): Pair<List<Msg>, Long> {
+        var last = sinceSec
+        val out = ArrayList<Msg>()
+        try {
+            val txt = http("GET", "$DN_HOST/" + dnTopic(device) + "/json?poll=1&since=" + sinceSec, null, 12000)
+            for (line in txt.split("\n")) {
+                val s = line.trim()
+                if (s.isEmpty()) continue
+                val o = try {
+                    JSONObject(s)
+                } catch (e: Exception) {
+                    continue
+                }
+                if (o.optString("event") != "message") continue
+                val time = o.optLong("time", 0L)
+                if (time > last) last = time
+                val raw = o.optString("message", "")
+                if (raw.isEmpty()) continue
+                val plain = open(device, raw)
+                val jo = try {
+                    JSONObject(plain)
+                } catch (e: Exception) {
+                    JSONObject().put("k", KIND_CHAT).put("m", plain).put("d", device).put("n", "")
+                }
+                out.add(
+                    Msg(
+                        o.optString("id", time.toString()),
+                        time,
+                        jo.optString("k", KIND_CHAT),
+                        jo.optString("d", device),
+                        jo.optString("m", ""),
+                        jo.optString("n", "")
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            // 网络不通时静默，页面稍后再试
+        }
+        return Pair(out, last)
+    }
+}

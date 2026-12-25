@@ -1,0 +1,3001 @@
+package com.airport.client
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.TextWatcher
+import android.net.Uri
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.util.Locale
+
+class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
+
+    private var content: LinearLayout? = null
+    private var navItems: Array<TextView> = arrayOf()
+    private var page = 0
+    private var chatOpen = false
+    private var chatList: LinearLayout? = null
+    private var chatSince: Long = 0L
+    private val chatMsgs = ArrayList<Wire.Msg>()
+    private var subOpen = false
+    private var inFloatPage = false
+
+    private var floatPreview: LinearLayout? = null
+    private var previewText: TextView? = null
+    private var previewDot: View? = null
+    private var ovState: TextView? = null
+    private var ovNode: TextView? = null
+    private var ovMeta: TextView? = null
+    private var ovSpeed: TextView? = null
+    private var ovDur: TextView? = null
+    private var ovDown: TextView? = null
+    private var ovUp: TextView? = null
+    private var ovInfo: TextView? = null
+    private var ovSummary: TextView? = null
+    private var btnToggle: TextView? = null
+    private var regionHost: LinearLayout? = null
+
+    private var nodeList: LinearLayout? = null
+    private var nodeHead: TextView? = null
+    private var testBtn: TextView? = null
+    private var testBar: ProgressBar? = null
+    private var testPct: TextView? = null
+    private var testStage: TextView? = null
+    private var progBox: View? = null
+    private val rowSpeed = HashMap<String, TextView>()
+    private val rowDelay = HashMap<String, TextView>()
+    private val rowBox = HashMap<String, View>()
+
+    private var bar: ProgressBar? = null
+    private var fetchBtn: TextView? = null
+    private var headState: TextView? = null
+    private var fetchGuide: View? = null
+    private var guideHolder: LinearLayout? = null
+    private var fetchLogWrap: View? = null
+    private var fetchProgRow: View? = null
+    private var fetchStageView: View? = null
+    private var fetchPct: TextView? = null
+    private var fetchStage: TextView? = null
+    private var logView: TextView? = null
+    private var logScroll: ScrollView? = null
+    private var curPct = 0
+    private var curStage = "等待开始"
+    private var fetchTime: TextView? = null
+
+    /** 获取页右上角的计时：跑着显示已用秒数，结束后停在总用时 */
+    private val fetchTick = object : Runnable {
+        override fun run() {
+            val v = fetchTime ?: return
+            if (!v.isAttachedToWindow) {
+                fetchTime = null
+                return
+            }
+            if (FetchHub.running) {
+                val st = FetchHub.startedAt
+                val s = if (st > 0) ((System.currentTimeMillis() - st) / 1000).toInt() else 0
+                v.text = "已用 $s 秒"
+                ui.postDelayed(this, 1000)
+            } else if (FetchHub.lastSeconds > 0) {
+                v.text = "总用时 ${FetchHub.lastSeconds} 秒"
+            } else {
+                v.text = ""
+            }
+        }
+    }
+
+    private var subLink: EditText? = null
+    private var usageView: TextView? = null
+
+    private var nodes: MutableList<Node> = ArrayList()
+    private val ui = Handler(Looper.getMainLooper())
+    private var bannerView: TextView? = null
+    private var bannerHide: Runnable? = null
+
+    private var sortSpeed = true
+    private var regionSig = ""
+    private var hl = ""
+    private var groupBy = false
+    private val speedDone = HashSet<String>()
+    private val delayDone = HashSet<String>()
+
+    // ---------------- 主题色 ----------------
+    private val BG: Int get() = if (Theme.dark) 0xFF0B0E13.toInt() else 0xFFF2F4F7.toInt()
+    private val CARD: Int get() = if (Theme.dark) 0xFF151A22.toInt() else 0xFFFFFFFF.toInt()
+    private val CARD2: Int get() = if (Theme.dark) 0xFF1B212B.toInt() else 0xFFE9EEF5.toInt()
+    private val TXT: Int get() = if (Theme.dark) 0xFFF2F4F8.toInt() else 0xFF101822.toInt()
+    private val SUB: Int get() = if (Theme.dark) 0xFF7C8798.toInt() else 0xFF6B7787.toInt()
+    private val ACCENT: Int get() = 0xFF2F7BFF.toInt()
+    private val GREEN: Int get() = if (Theme.dark) 0xFF30D158.toInt() else 0xFF1FA84D.toInt()
+    private val RED: Int get() = if (Theme.dark) 0xFFFF453A.toInt() else 0xFFE0362C.toInt()
+    private val LINE: Int get() = if (Theme.dark) 0xFF232A36.toInt() else 0xFFDCE3EC.toInt()
+    private val NAVBG: Int get() = if (Theme.dark) 0xFF0E1219.toInt() else 0xFFFFFFFF.toInt()
+    private val LOGBG: Int get() = if (Theme.dark) 0xFF0F141B.toInt() else 0xFFF7F9FC.toInt()
+    private val DISABLED: Int get() = if (Theme.dark) 0xFF2A313C.toInt() else 0xFFD7DEE8.toInt()
+    private val DISABLED_TXT: Int get() = if (Theme.dark) 0xFF7C8798.toInt() else 0xFF98A2B3.toInt()
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        Theme.apply(this)
+        try {
+            window.statusBarColor = BG
+            window.navigationBarColor = BG
+            if (!Theme.dark) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        } catch (ignored: Exception) {
+        }
+        FetchHub.attach(this)
+        SpeedTest.attach(this)
+        nodes = Nodes.load(this)
+        Thread {
+            try {
+                Rules.ensure(this)
+            } catch (ignored: Throwable) {
+            }
+        }.start()
+        buildUi()
+        refreshOverview()
+        renderNodes()
+        startTicker()
+        checkRevoke()
+        if (Prefs.floatSpeed(this) && AirportService.active && !NetFloat.showing()) {
+            if (NetFloat.canFloat(this)) NetFloat.show(this) else Prefs.setFloatSpeed(this, false)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2001)
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkRevoke()
+        if (AirportService.active) {
+            if (Prefs.floatSpeed(this) && NetFloat.canFloat(this) && !NetFloat.showing()) NetFloat.show(this)
+        } else if (NetFloat.showing() && !inFloatPage) {
+            NetFloat.hide()
+        }
+    }
+
+    /** 商家端「撤销会员」指令：把本机会员清零 */
+    private fun applyRevoke(ts: Long) {
+        if (ts > 0L && ts <= Prefs.revokeSeen(this)) return
+        val wasPro = Prefs.isPro(this)
+        Prefs.setProUntil(this, 0L)
+        if (ts > 0L) {
+            Prefs.setRevokeSeen(this, ts)
+            // 记死撤销时间：激活码从此对本机永久失效，重装后只要联网也会重新落黑
+            Prefs.setRevokedAt(this, ts)
+        }
+        if (!wasPro) return
+        toast("会员授权已被作者撤销，激活码已失效")
+        try {
+            refreshOverview()
+            if (!subOpen) switchPage(page)
+        } catch (ignored: Throwable) {
+        }
+    }
+
+    /** 作者恢复开通：解除撤销标记，可顺手带上新激活码直接开通 */
+    private fun applyRestore(ts: Long, text: String) {
+        if (ts > 0L && ts <= Prefs.revokeSeen(this)) return
+        if (ts > 0L) Prefs.setRevokeSeen(this, ts)
+        Prefs.setRevokedAt(this, 0L)
+        val c = text.trim()
+        // 作者恢复时会带上本机激活码，直接重开会员
+        val until = if (c.length >= 8) Pay.verify(Prefs.deviceCode(this), c) else 0L
+        if (until > 0L) {
+            Prefs.setProUntil(this, until)
+            toast("作者已恢复本机会员授权")
+        } else {
+            toast("作者已解除撤销，可重新输入激活码")
+        }
+        try {
+            refreshOverview()
+            if (!subOpen) switchPage(page)
+        } catch (ignored: Throwable) {
+        }
+    }
+
+    private val rvBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** 静默拉一次下行消息，只看有没有撤销指令（聊天页之外也能生效） */
+    private fun checkRevoke() {
+        if (rvBusy.getAndSet(true)) return
+        val dev = Prefs.deviceCode(this)
+        Thread {
+            try {
+                val since = Prefs.rvSince(this)
+                val (msgs, last) = Wire.fetchFromSeller(dev, since)
+                if (last > since) Prefs.setRvSince(this, last)
+                val evs = msgs.filter { it.kind == Wire.KIND_REVOKE || it.kind == Wire.KIND_RESTORE }
+                    .sortedBy { it.time }
+                if (evs.isNotEmpty()) ui.post {
+                    for (e in evs) {
+                        if (e.kind == Wire.KIND_REVOKE) applyRevoke(e.time) else applyRestore(e.time, e.text)
+                    }
+                }
+            } catch (ignored: Throwable) {
+            } finally {
+                rvBusy.set(false)
+            }
+        }.start()
+    }
+
+    override fun onDestroy() {
+        FetchHub.detach(this)
+        SpeedTest.detach(this)
+        super.onDestroy()
+    }
+
+    override fun onBackPressed() {
+        if (subOpen) {
+            subOpen = false
+            switchPage(3)
+            return
+        }
+        super.onBackPressed()
+    }
+
+    // ---------------- 绘制工具 ----------------
+
+    private fun dp(v: Float): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun bg(color: Int, radius: Float): GradientDrawable {
+        val g = GradientDrawable()
+        g.setColor(color)
+        g.cornerRadius = dp(radius).toFloat()
+        return g
+    }
+
+    private fun bgStroke(color: Int, radius: Float, stroke: Int, w: Float): GradientDrawable {
+        val g = bg(color, radius)
+        g.setStroke(dp(w), stroke)
+        return g
+    }
+
+    private fun tv(text: String, size: Int, color: Int, bold: Boolean = false): TextView {
+        val t = TextView(this)
+        t.text = text
+        t.textSize = size.toFloat()
+        t.setTextColor(color)
+        if (bold) t.setTypeface(null, 1)
+        return t
+    }
+
+    private fun lp(w: Int, h: Int): LinearLayout.LayoutParams = LinearLayout.LayoutParams(w, h)
+
+    private fun button(text: String, bgColor: Int, textColor: Int): TextView {
+        val t = tv(text, 16, textColor, true)
+        t.gravity = Gravity.CENTER
+        t.includeFontPadding = false
+        t.background = bg(bgColor, 12f)
+        t.setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
+        return t
+    }
+
+    private fun smallBtn(text: String, bgColor: Int, textColor: Int): TextView {
+        val t = tv(text, 12, textColor, true)
+        t.gravity = Gravity.CENTER
+        t.background = bg(bgColor, 10f)
+        t.setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
+        return t
+    }
+
+    private fun card(inner: View, pad: Float): View {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.background = bg(CARD, 16f)
+        val p = dp(pad)
+        box.setPadding(p, p, p, p)
+        box.addView(inner)
+        return box
+    }
+
+    private fun scroll(inner: View): ScrollView {
+        val s = ScrollView(this)
+        s.isVerticalScrollBarEnabled = false
+        s.addView(inner)
+        return s
+    }
+
+    private fun gap(v: View, top: Float = 10f): View {
+        val p = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        p.topMargin = dp(top)
+        v.layoutParams = p
+        return v
+    }
+
+    private fun edit(hint: String, multiline: Boolean = false): EditText {
+        val e = EditText(this)
+        e.hint = hint
+        e.textSize = 13f
+        e.setTextColor(TXT)
+        e.setHintTextColor(SUB)
+        e.background = bgStroke(CARD2, 10f, LINE, 1f)
+        e.setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+        e.inputType = if (multiline)
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        else InputType.TYPE_CLASS_TEXT
+        if (multiline) e.minLines = 3
+        return e
+    }
+
+    // ---------------- 主框架 ----------------
+
+    private fun buildUi() {
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(BG)
+        root.fitsSystemWindows = true
+
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.setPadding(dp(18f), dp(14f), dp(18f), dp(6f))
+        head.addView(tv("AirPort", 22, TXT, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        // 右上角「获取中 xx%」胶囊：点一下回到获取页看进度
+        val hs = tv("", 12, Color.WHITE, true)
+        hs.gravity = Gravity.CENTER
+        hs.setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
+        hs.visibility = View.GONE
+        hs.background = bg(ACCENT, 9f)
+        hs.setOnClickListener {
+            if (page != 2) switchPage(2)
+        }
+        headState = hs
+        val hsLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        hsLp.rightMargin = dp(10f)
+        head.addView(hs, hsLp)
+        val verName = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
+        val verTv = tv(verName, 12, SUB)
+        var verTaps = 0
+        var verLast = 0L
+        verTv.setOnClickListener {
+            val now = System.currentTimeMillis()
+            if (now - verLast > 1200) verTaps = 0
+            verLast = now
+            verTaps++
+            if (verTaps >= 7) {
+                verTaps = 0
+                Prefs.resetFreeUsed(this)
+                Prefs.setFreeExpired(this, false)
+                usageView?.text = usageLine()
+                toast("今日试用次数已重置")
+            }
+        }
+        head.addView(verTv)
+        root.addView(head)
+
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        root.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        content = c
+
+        val navWrap = LinearLayout(this)
+        navWrap.orientation = LinearLayout.VERTICAL
+        navWrap.setBackgroundColor(NAVBG)
+        navWrap.setPadding(dp(8f), dp(6f), dp(8f), dp(8f))
+        val nav = LinearLayout(this)
+        nav.orientation = LinearLayout.HORIZONTAL
+        nav.background = bg(if (Theme.dark) 0xFF161C26.toInt() else 0xFFEFF1F6.toInt(), 16f)
+        nav.setPadding(dp(4f), dp(4f), dp(4f), dp(4f))
+        navWrap.addView(nav, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val tabs = arrayOf("概览", "节点", "获取", "设置")
+        navItems = Array(tabs.size) { i ->
+            val t = tv(tabs[i], 15, SUB, true)
+            t.gravity = Gravity.CENTER
+            t.setPadding(0, dp(11f), 0, dp(11f))
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            lp.leftMargin = dp(3f)
+            lp.rightMargin = dp(3f)
+            t.setOnClickListener { switchPage(i) }
+            nav.addView(t, lp)
+            t
+        }
+        root.addView(navWrap)
+        setContentView(root)
+        switchPage(if (lastPage in 0..3) lastPage else 0)
+    }
+
+    /** 底部 tab 上色：选中项蓝色色块 + 白字，未选中透明 + 灰字 */
+    private fun paintTabs(sel: Int) {
+        navItems.forEachIndexed { k, t ->
+            val on = k == sel
+            t.setTextColor(if (on) Color.WHITE else SUB)
+            t.setTypeface(null, if (on) 1 else 0)
+            t.background = if (on) bg(ACCENT, 13f) else null
+            t.isSelected = on
+        }
+    }
+
+    private fun switchPage(i: Int) {
+        if (inFloatPage) {
+            inFloatPage = false
+            NetFloat.previewEnd()
+        }
+        page = i
+        lastPage = i
+        subOpen = false
+        paintTabs(i)
+        clearRows()
+        val c = content ?: return
+        c.removeAllViews()
+        when (i) {
+            0 -> {
+                c.addView(pageOverview())
+                refreshOverview()
+            }
+
+            1 -> {
+                c.addView(pageNodes())
+                renderNodes()
+            }
+
+            2 -> c.addView(pageFetch())
+            else -> c.addView(pageSettings())
+        }
+        syncFetchBtn()
+    }
+
+    private fun clearRows() {
+        rowSpeed.clear()
+        rowDelay.clear()
+        rowBox.clear()
+        ovState = null
+        ovNode = null
+        ovMeta = null
+        ovSpeed = null
+        ovDur = null
+        ovDown = null
+        ovUp = null
+        ovInfo = null
+        ovSummary = null
+        btnToggle = null
+        regionHost = null
+        nodeList = null
+        nodeHead = null
+        testBtn = null
+        testBar = null
+        testPct = null
+        testStage = null
+        progBox = null
+        bar = null
+        fetchBtn = null
+        fetchPct = null
+        fetchStage = null
+        logView = null
+        logScroll = null
+        subLink = null
+        regionSig = ""
+    }
+
+    private fun openSub(title: String, body: View) {
+        subOpen = true
+        paintTabs(-1)
+        val c = content ?: return
+        c.removeAllViews()
+        c.addView(subHead(title))
+        c.addView(scroll(body), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
+    /** 二级页：body 自己管滚动（聊天页用，输入框要钉在底部） */
+    private fun openSubFixed(title: String, body: View) {
+        subOpen = true
+        paintTabs(-1)
+        val c = content ?: return
+        c.removeAllViews()
+        c.addView(subHead(title))
+        c.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
+    private fun subHead(title: String): View {
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.setPadding(dp(16f), dp(12f), dp(16f), dp(10f))
+        val back = tv("‹ 返回", 15, ACCENT, true)
+        back.setPadding(0, dp(6f), dp(16f), dp(6f))
+        back.setOnClickListener {
+            subOpen = false
+            switchPage(3)
+        }
+        head.addView(back)
+        head.addView(tv(title, 17, TXT, true))
+        return head
+    }
+
+    private fun hideKb() {
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            val v = currentFocus ?: return
+            imm.hideSoftInputFromWindow(v.windowToken, 0)
+        } catch (ignored: Exception) {
+        }
+    }
+
+    // ---------------- 概览 ----------------
+
+    private fun pageOverview(): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16f), dp(6f), dp(16f), dp(16f))
+
+        val hero = LinearLayout(this)
+        hero.orientation = LinearLayout.VERTICAL
+        hero.background = bg(CARD, 18f)
+        hero.setPadding(dp(18f), dp(18f), dp(18f), dp(18f))
+
+        val st = tv("○ 未连接", 13, SUB)
+        val nm = tv("—", 26, TXT, true)
+        nm.setPadding(0, dp(8f), 0, dp(2f))
+        val meta = tv("点击下方按钮开始代理", 13, SUB)
+        hero.addView(st)
+        hero.addView(nm)
+        hero.addView(meta)
+        ovState = st
+        ovNode = nm
+        ovMeta = meta
+        col.addView(hero)
+
+        val sp = tv("↓ 0 KB/s   ↑ 0 KB/s", 15, TXT, true)
+        sp.setPadding(0, dp(16f), 0, dp(4f))
+        ovSpeed = sp
+        col.addView(sp)
+
+        val statCard = LinearLayout(this)
+        statCard.orientation = LinearLayout.VERTICAL
+        statCard.background = bg(CARD, 14f)
+        statCard.setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
+        val srow = LinearLayout(this)
+        srow.orientation = LinearLayout.HORIZONTAL
+        ovDur = statCell(srow, "连接时长")
+        ovDown = statCell(srow, "累计下行")
+        ovUp = statCell(srow, "累计上行")
+        statCard.addView(srow)
+        val info = tv("SOCKS5 198.18.0.1:7891 · MTU 8500", 11, SUB)
+        info.setPadding(0, dp(12f), 0, 0)
+        ovInfo = info
+        statCard.addView(info)
+        col.addView(gap(statCard, 10f))
+
+        val toggle = button("启动代理", ACCENT, Color.WHITE)
+        toggle.textSize = 18f
+        toggle.setPadding(dp(16f), dp(16f), dp(16f), dp(16f))
+        toggle.setOnClickListener { toggleProxy() }
+        btnToggle = toggle
+        col.addView(gap(toggle, 12f))
+
+        val headRow = LinearLayout(this)
+        headRow.orientation = LinearLayout.HORIZONTAL
+        headRow.gravity = Gravity.CENTER_VERTICAL
+        headRow.addView(tv("按地区选择节点", 13, SUB), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val sortBtn = smallBtn("速度优先", CARD2, TXT)
+        sortBtn.setOnClickListener {
+            sortSpeed = !sortSpeed
+            sortBtn.text = if (sortSpeed) "速度优先" else "延迟优先"
+            fillRegions()
+        }
+        headRow.addView(sortBtn)
+        col.addView(gap(headRow, 18f))
+
+        val host = LinearLayout(this)
+        host.orientation = LinearLayout.VERTICAL
+        regionHost = host
+        col.addView(gap(host, 8f))
+
+        val sum = tv("", 11, SUB)
+        sum.setPadding(dp(2f), dp(14f), dp(2f), 0)
+        ovSummary = sum
+        col.addView(sum)
+        fillRegions()
+        return scroll(col)
+    }
+
+    private fun statCell(parent: LinearLayout, label: String): TextView {
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        val v = tv("—", 16, TXT, true)
+        val l = tv(label, 11, SUB)
+        l.setPadding(0, dp(3f), 0, 0)
+        c.addView(v)
+        c.addView(l)
+        parent.addView(c, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        return v
+    }
+
+    /** 首页地区列表：竖向排列，可切换速度/延迟排序 */
+    private fun fillRegions() {
+        val host = regionHost ?: return
+        val curName = if (AirportService.active && AirportService.currentName.isNotEmpty()) AirportService.currentName else Prefs.selectedNode(this)
+        val sig = nodes.joinToString("|") { it.name + ":" + it.speed.toInt() + ":" + it.delay } +
+                "#" + curName + "#" + sortSpeed + "#" + AirportService.active
+        if (sig == regionSig && host.childCount > 0) return
+        regionSig = sig
+        host.removeAllViews()
+
+        val best = LinkedHashMap<String, Node>()
+        for (n in nodes) {
+            val c = if (n.country.isEmpty()) "XX" else n.country
+            val cur = best[c]
+            if (cur == null) best[c] = n
+            else if (sortSpeed) {
+                if (n.speed > cur.speed) best[c] = n
+            } else {
+                if ((n.delay in 1..99999) && (cur.delay <= 0 || n.delay < cur.delay)) best[c] = n
+            }
+        }
+        if (best.isEmpty()) {
+            host.addView(tv("还没有节点，去「获取」页拉取", 12, SUB))
+            ovSummary?.text = "还没有节点数据"
+            return
+        }
+        val list = ArrayList(best.entries)
+        if (sortSpeed) list.sortByDescending { it.value.speed }
+        else list.sortBy { if (it.value.delay > 0) it.value.delay else 99999 }
+
+        host.addView(autoNodeRow())
+        host.addView(gap(LinearLayout(this), 6f))
+        for ((k, n) in list) {
+            val sel = n.name == curName
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(12f), dp(11f), dp(12f), dp(11f))
+            row.background = if (sel)
+                bgStroke(CARD2, 12f, if (AirportService.active) GREEN else ACCENT, 1.5f)
+            else bg(CARD, 12f)
+
+            val tag = tv(Parse.cnName(k), 13, if (sel) (if (AirportService.active) GREEN else ACCENT) else TXT, true)
+            tag.width = dp(46f)
+            row.addView(tag)
+
+            val mid = LinearLayout(this)
+            mid.orientation = LinearLayout.VERTICAL
+            mid.addView(tv(if (sel) "${dispName(n)} · 使用中" else dispName(n), 13, if (sel) ACCENT else TXT))
+            mid.addView(tv(n.type, 10, SUB))
+            row.addView(mid, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            val right = LinearLayout(this)
+            right.orientation = LinearLayout.VERTICAL
+            val spv = tv(
+                if (SpeedTest.running && n.speed <= 0) "…" else "${n.speed.toInt()} KB/s",
+                12, if (n.speed >= 100) GREEN else SUB, true
+            )
+            spv.gravity = Gravity.END
+            val dlv = tv(if (n.delay > 0) "${n.delay} ms" else "—", 10, SUB)
+            dlv.gravity = Gravity.END
+            right.addView(spv)
+            right.addView(dlv)
+            row.addView(right)
+
+            val rp = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            rp.bottomMargin = dp(6f)
+            row.setOnClickListener { pickNode(n) }
+            host.addView(row, rp)
+        }
+
+        val top = list.maxByOrNull { it.value.speed }
+        ovSummary?.text =
+            "共 ${nodes.size} 个节点 · ${best.size} 个地区 · 最快 ${top?.value?.speed?.toInt() ?: 0} KB/s"
+    }
+
+    private fun toggleProxy() {
+        if (AirportService.startingUp) return
+        if (AirportService.active) {
+            sendAction(AirportService.ACTION_STOP)
+            ui.postDelayed({ refreshOverview() }, 900)
+            return
+        }
+        if (nodes.isEmpty()) {
+            toast("还没有节点，先去「获取」拉取")
+            switchPage(2)
+            return
+        }
+        val prep = VpnService.prepare(this)
+        if (prep != null) startActivityForResult(prep, REQ_VPN)
+        else sendAction(AirportService.ACTION_START)
+    }
+
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+        if (req == REQ_VPN) {
+            if (res == RESULT_OK) sendAction(AirportService.ACTION_START)
+            else toast("未授权 VPN 权限")
+        }
+        if (req == REQ_OVERLAY) {
+            if (NetFloat.canFloat(this)) {
+                Prefs.setFloatSpeed(this, true)
+                if (AirportService.active) {
+                    NetFloat.show(this)
+                    toast("悬浮窗已开启，可拖动位置")
+                } else {
+                    toast("已开启，启动代理后自动显示")
+                }
+            } else {
+                Prefs.setFloatSpeed(this, false)
+                toast("未授予「显示在其他应用上层」权限")
+            }
+            if (page == 3) switchPage(3)
+        }
+    }
+
+    private fun sendAction(action: String) {
+        val i = Intent(this, AirportService::class.java)
+        i.action = action
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+        ui.postDelayed({ refreshOverview() }, 1000)
+    }
+
+    private fun refreshOverview() {
+        val st = ovState ?: return
+        val err = AirportService.consumeError()
+        if (err.isNotEmpty() && !AirportService.active) toast(err)
+        val on = AirportService.active
+        val busy = AirportService.startingUp
+        st.text = when {
+            on -> "● 已连接 · " + upTime() + " · 198.18.0.1:7891"
+            busy -> "● 正在建立连接…"
+            else -> "○ 未连接"
+        }
+        st.setTextColor(
+            when {
+                on -> GREEN
+                busy -> ACCENT
+                else -> SUB
+            }
+        )
+        var cur = if (AirportService.active) AirportService.currentName else ""
+        if (cur.isEmpty()) cur = Prefs.selectedNode(this)
+        if (cur.isEmpty()) cur = if (nodes.isEmpty()) "—" else nodes[0].name
+        var d = if (AirportService.active) AirportService.currentDelay else -1
+        var found: Node? = null
+        for (n in nodes) if (n.name == cur) found = n
+        if (found != null) d = found.delay
+        ovNode?.text = if (found != null) dispName(found) else cur
+        val country = found?.country ?: ""
+        ovMeta?.text =
+            if (country.isNotEmpty()) "${Parse.cnName(country)} · 延迟 ${if (d > 0) "$d ms" else "—"}" else "点击下方按钮开始代理"
+        btnToggle?.text = when {
+            on -> "停止代理"
+            busy -> "正在连接…"
+            else -> "启动代理"
+        }
+        btnToggle?.background = bg(
+            when {
+                on -> RED
+                busy -> CARD2
+                else -> ACCENT
+            }, 12f
+        )
+        btnToggle?.setTextColor(if (busy && !on) SUB else Color.WHITE)
+        ovDur?.text = if (on) upTime() else "—"
+        ovDown?.text = if (on) fmtBytes(AirportService.totalDown) else "0 B"
+        ovUp?.text = if (on) fmtBytes(AirportService.totalUp) else "0 B"
+        ovInfo?.text = "SOCKS5 198.18.0.1:7891 · MTU 8500 · 分流 " +
+                if (Prefs.smartRoute(this)) "智能" else "全局"
+        fillRegions()
+        if (Prefs.freeExpired(this)) {
+            Prefs.setFreeExpired(this, false)
+            toast("免费版单次 30 分钟已到，代理已自动断开")
+            ui.postDelayed({ openMember() }, 800)
+        }
+    }
+
+    private fun fmtBytes(b: Long): String {
+        if (b >= 1073741824L) return String.format(Locale.ROOT, "%.2f GB", b / 1073741824.0)
+        if (b >= 1048576L) return String.format(Locale.ROOT, "%.1f MB", b / 1048576.0)
+        if (b >= 1024L) return String.format(Locale.ROOT, "%.0f KB", b / 1024.0)
+        return "$b B"
+    }
+
+    private fun fmtSpeed(kb: Double): String =
+        if (kb >= 1024) String.format(Locale.ROOT, "%.1f MB/s", kb / 1024)
+        else String.format(Locale.ROOT, "%.0f KB/s", kb)
+
+    private fun speedLine(): String {
+        if (!AirportService.active) return "↓ 0 KB/s   ↑ 0 KB/s"
+        return "↓ " + fmtSpeed(AirportService.downSpeed) + "   ↑ " + fmtSpeed(AirportService.upSpeed)
+    }
+
+    private fun upTime(): String {
+        val t = AirportService.connectedAt
+        if (t <= 0L) return "00:00"
+        val sec = ((System.currentTimeMillis() - t) / 1000).coerceAtLeast(0)
+        val h = sec / 3600
+        val mnt = (sec % 3600) / 60
+        val sc = sec % 60
+        return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, mnt, sc)
+        else String.format(Locale.ROOT, "%02d:%02d", mnt, sc)
+    }
+
+    private var tickN = 0
+
+    private fun startTicker() {
+        ui.postDelayed(object : Runnable {
+            override fun run() {
+                tickN++
+                if (tickN % 40 == 0) checkRevoke()
+                if (page == 0 && !subOpen) {
+                    ovSpeed?.text = speedLine()
+                    refreshOverview()
+                }
+                ui.postDelayed(this, 1500)
+            }
+        }, 800)
+    }
+
+    // ---------------- 节点 ----------------
+
+    private fun pageNodes(): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(14f), dp(4f), dp(14f), dp(8f))
+
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val hd = tv("可用节点 ${nodes.size}", 13, SUB)
+        nodeHead = hd
+        head.addView(hd, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val sort = smallBtn(if (sortSpeed) "速度↓" else "延迟↑", CARD2, TXT)
+        sort.setOnClickListener {
+            sortSpeed = !sortSpeed
+            sort.text = if (sortSpeed) "速度↓" else "延迟↑"
+            sortNow()
+        }
+        head.addView(sort)
+        val grp = smallBtn(if (groupBy) "分组✓" else "分组", if (groupBy) ACCENT else CARD2, if (groupBy) Color.WHITE else TXT)
+        grp.setOnClickListener {
+            groupBy = !groupBy
+            grp.text = if (groupBy) "分组✓" else "分组"
+            grp.background = bg(if (groupBy) ACCENT else CARD2, 10f)
+            grp.setTextColor(if (groupBy) Color.WHITE else TXT)
+            renderNodes()
+        }
+        val glp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        glp.leftMargin = dp(6f)
+        head.addView(grp, glp)
+        val tb = smallBtn(if (SpeedTest.running) "测速中…" else "测速", ACCENT, Color.WHITE)
+        tb.setPadding(dp(14f), dp(7f), dp(14f), dp(7f))
+        tb.setOnClickListener { startSpeedTest() }
+        testBtn = tb
+        val tlp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        tlp.leftMargin = dp(8f)
+        head.addView(tb, tlp)
+        val hlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        hlp.bottomMargin = dp(10f)
+        col.addView(head, hlp)
+
+        val prog = LinearLayout(this)
+        prog.orientation = LinearLayout.VERTICAL
+        prog.setPadding(0, dp(10f), 0, 0)
+        val prow = LinearLayout(this)
+        prow.orientation = LinearLayout.HORIZONTAL
+        prow.gravity = Gravity.CENTER_VERTICAL
+        val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        pb.max = 100
+        pb.progress = SpeedTest.pct
+        pb.progressTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+        pb.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(CARD2)
+        testBar = pb
+        prow.addView(pb, LinearLayout.LayoutParams(0, dp(6f), 1f))
+        val pct = tv(if (SpeedTest.running) "${SpeedTest.pct}%" else "", 12, ACCENT, true)
+        pct.setPadding(dp(10f), 0, 0, 0)
+        testPct = pct
+        prow.addView(pct)
+        prog.addView(prow)
+        val stage = tv(if (SpeedTest.running) SpeedTest.stage else "", 11, SUB)
+        stage.setPadding(0, dp(6f), 0, 0)
+        testStage = stage
+        prog.addView(stage)
+        prog.visibility = if (SpeedTest.running) View.VISIBLE else View.GONE
+        progBox = prog
+        col.addView(prog)
+
+        val sc = ScrollView(this)
+        sc.isVerticalScrollBarEnabled = false
+        val list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        list.setPadding(0, dp(2f), 0, dp(6f))
+        nodeList = list
+        sc.addView(list)
+        col.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        return col
+    }
+
+    private fun sortNow() {
+        if (sortSpeed) nodes.sortByDescending { it.speed }
+        else nodes.sortBy { if (it.delay > 0) it.delay else 99999 }
+        renderNodes()
+    }
+
+    private fun countryOf(n: Node): String = if (n.country.isEmpty()) "未知地区" else Parse.cnName(n.country)
+
+    /** 节点展示名：把 KR-03 这类代号换成 韩国-03 */
+    private fun dispName(n: Node): String {
+        val tag = n.name
+        val code = n.country
+        if (code.isEmpty() || tag.isEmpty()) return tag
+        val cn = Parse.cnName(code)
+        if (cn.isEmpty() || cn == code) return tag
+        return if (tag.startsWith(code)) cn + tag.substring(code.length) else "$cn-$tag"
+    }
+
+    private fun speedLabel(n: Node): String {
+        val tested = speedDone.contains(n.name)
+        return when {
+            tested && n.delay <= 0 -> "超时"
+            tested -> "${n.speed.toInt()} KB/s"
+            SpeedTest.running -> "…"
+            n.speed >= 1 -> "${n.speed.toInt()} KB/s"
+            else -> "—"
+        }
+    }
+
+    private fun speedColorOf(n: Node): Int {
+        val tested = speedDone.contains(n.name)
+        return when {
+            tested && n.delay <= 0 -> RED
+            tested && n.speed < 1 -> RED
+            n.speed >= 100 -> GREEN
+            else -> SUB
+        }
+    }
+
+    private fun delayLabel(n: Node): String {
+        if (n.delay in 1..99999) return "${n.delay} ms"
+        val known = delayDone.contains(n.name) || speedDone.contains(n.name)
+        return if (known) "超时" else "…"
+    }
+
+    private fun groupTitle(name: String, count: Int, best: Double): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(2f), dp(12f), dp(2f), dp(6f))
+        row.addView(tv("$name · $count 个", 12, SUB, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (best > 0) row.addView(tv("最快 ${best.toInt()} KB/s", 11, SUB))
+        return row
+    }
+
+    private fun renderNodes() {
+        val list = nodeList ?: return
+        rowSpeed.clear()
+        rowDelay.clear()
+        rowBox.clear()
+        list.removeAllViews()
+        nodeHead?.text = "可用节点 ${nodes.size}"
+        val curName = when {
+            AirportService.active && AirportService.currentName.isNotEmpty() -> AirportService.currentName
+            else -> Prefs.selectedNode(this)
+        }
+
+        val addRow = fun(n: Node) {
+            val isCur = n.name == curName
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(12f), dp(11f), dp(12f), dp(11f))
+            row.background = if (isCur)
+                bgStroke(CARD2, 12f, if (AirportService.active) GREEN else ACCENT, 1.5f)
+            else bg(CARD, 12f)
+
+            val left = LinearLayout(this)
+            left.orientation = LinearLayout.VERTICAL
+            val title = (if (isCur) "● " else "") + dispName(n)
+            left.addView(
+                tv(
+                    title, 15,
+                    if (isCur) (if (AirportService.active) GREEN else ACCENT) else TXT, true
+                )
+            )
+            left.addView(tv("${n.type} · ${n.server}", 11, SUB))
+            row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            val right = LinearLayout(this)
+            right.orientation = LinearLayout.VERTICAL
+            right.gravity = Gravity.END
+            val spv = tv(speedLabel(n), 13, speedColorOf(n), true)
+            spv.gravity = Gravity.END
+            val dlv = tv(delayLabel(n), 11, if (delayLabel(n) == "超时") RED else SUB)
+            dlv.gravity = Gravity.END
+            right.addView(spv)
+            right.addView(dlv)
+            row.addView(right)
+
+            rowSpeed[n.name] = spv
+            rowDelay[n.name] = dlv
+            rowBox[n.name] = row
+
+            val rp = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            rp.bottomMargin = dp(8f)
+            row.setOnClickListener { pickNode(n) }
+            list.addView(row, rp)
+        }
+
+        val autoRow = autoNodeRow()
+        list.addView(autoRow)
+        val autoGap = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8f))
+        list.addView(LinearLayout(this), autoGap)
+        if (groupBy) {
+            val groups = nodes.groupBy { countryOf(it) }.toList()
+                .sortedByDescending { e -> e.second.maxOfOrNull { it.speed } ?: 0.0 }
+            for ((c, arr) in groups) {
+                list.addView(groupTitle(c, arr.size, arr.maxOfOrNull { it.speed } ?: 0.0))
+                for (n in arr) addRow(n)
+            }
+        } else {
+            for (n in nodes) addRow(n)
+        }
+
+        if (nodes.isEmpty()) {
+            val t = tv("还没有节点，去「获取」页点击获取免费节点", 13, SUB)
+            t.setPadding(dp(4f), dp(20f), dp(4f), dp(20f))
+            list.addView(t)
+        }
+        if (SpeedTest.running) applyTestState()
+    }
+
+    /** 自动选择行：概览页与节点页共用 */
+    private fun autoNodeRow(): View {
+        val sel = Prefs.autoPick(this)
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+        row.background = if (sel) bgStroke(CARD2, 12f, if (AirportService.active) GREEN else ACCENT, 1.5f)
+        else bg(CARD, 12f)
+        val ico = tv("⚡", 16, if (sel) ACCENT else SUB, true)
+        ico.setPadding(0, 0, dp(8f), 0)
+        row.addView(ico)
+        val mid = LinearLayout(this)
+        mid.orientation = LinearLayout.VERTICAL
+        mid.addView(tv(if (sel) "自动选择 · 使用中" else "自动选择", 13, if (sel) ACCENT else TXT, true))
+        mid.addView(tv("按实测速度自动挑最快的可用节点", 10, SUB))
+        row.addView(mid, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (sel) row.addView(tv("✓", 16, ACCENT, true))
+        row.setOnClickListener { pickAuto() }
+        return row
+    }
+
+    private fun pickAuto() {
+        Prefs.setAutoPick(this, true)
+        Prefs.setSelectedNode(this, "")
+        val best = nodes.filter { it.speed > 0 }.maxByOrNull { it.speed }
+            ?: nodes.filter { it.delay > 0 }.minByOrNull { it.delay }
+        if (AirportService.active && best != null) {
+            val i = Intent(this, AirportService::class.java)
+            i.action = AirportService.ACTION_SWITCH
+            i.putExtra("name", best.name)
+            try {
+                startService(i)
+            } catch (ignored: Exception) {
+            }
+            toast("自动选择已开，已切到 " + dispName(best))
+        } else {
+            toast("自动选择已开：启动代理时自动用最快节点")
+        }
+        renderNodes()
+        refreshOverview()
+    }
+
+    /** 选节点：已连接则热切换，未连接只记录选择 */
+    private fun pickNode(n: Node) {
+        Prefs.setAutoPick(this, false)
+        Prefs.setSelectedNode(this, n.name)
+        if (AirportService.active) {
+            val i = Intent(this, AirportService::class.java)
+            i.action = AirportService.ACTION_SWITCH
+            i.putExtra("name", n.name)
+            try {
+                startService(i)
+            } catch (ignored: Exception) {
+            }
+            toast("正在切换到 ${dispName(n)}")
+            renderNodes()
+            ui.postDelayed({
+                refreshOverview()
+                renderNodes()
+            }, 900)
+        } else {
+            toast("已选择 ${dispName(n)}，回概览页启动代理")
+            renderNodes()
+            refreshOverview()
+        }
+    }
+
+    // ---------------- 测速 ----------------
+
+    private fun startSpeedTest() {
+        if (SpeedTest.running) {
+            toast("正在测速中…")
+            return
+        }
+        if (nodes.isEmpty()) {
+            toast("还没有节点")
+            return
+        }
+        try {
+            val i = Intent(this, SpeedTestService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+            testBtn?.text = "测速中…"
+            testBtn?.background = bg(DISABLED, 10f)
+            testBtn?.setTextColor(DISABLED_TXT)
+            progBox?.visibility = View.VISIBLE
+        } catch (e: Exception) {
+            toast("测速启动失败：$e")
+        }
+    }
+
+    private fun applyTestState() {
+        val c = SpeedTest.current
+        if (c.isEmpty()) return
+        hl = c
+        rowSpeed[c]?.text = "测速中…"
+        rowSpeed[c]?.setTextColor(ACCENT)
+        rowBox[c]?.background = bgStroke(CARD2, 12f, ACCENT, 1.5f)
+    }
+
+    override fun onTestStart(total: Int) {
+        ui.post {
+            speedDone.clear()
+            delayDone.clear()
+            for (n in nodes) {
+                n.speed = 0.0
+            }
+            regionSig = ""
+            fillRegions()
+            renderNodes()
+            progBox?.visibility = View.VISIBLE
+            testBar?.progress = 0
+            testPct?.text = "0%"
+            testStage?.text = "共 $total 个节点，先测延迟…"
+            for (k in rowSpeed.keys) {
+                rowSpeed[k]?.text = "…"
+                rowSpeed[k]?.setTextColor(SUB)
+                rowDelay[k]?.text = "…"
+                rowDelay[k]?.setTextColor(SUB)
+            }
+        }
+    }
+
+    override fun onTesting(name: String, index: Int, total: Int) {
+        ui.post {
+            testStage?.text = "测速 $index/$total · " + (nodes.firstOrNull { it.name == name }?.let { dispName(it) } ?: name)
+            // 测速期间：已测完的按测速顺序留在上面，正在测的接在它们后面依次往下排
+            val lv = nodeList
+            if (lv != null) {
+                val row = rowBox[name]
+                if (row != null && row.parent === lv) {
+                    val lp = row.layoutParams
+                    lv.removeView(row)
+                    val idx = (1 + speedDone.size).coerceAtMost(lv.childCount)
+                    lv.addView(row, idx, lp)
+                }
+            }
+            if (hl.isNotEmpty() && hl != name) {
+                val old = nodes.firstOrNull { it.name == hl }
+                rowBox[hl]?.background = bg(CARD, 12f)
+                if (old != null) {
+                    rowSpeed[hl]?.text = speedLabel(old)
+                    rowSpeed[hl]?.setTextColor(speedColorOf(old))
+                    rowDelay[hl]?.text = delayLabel(old)
+                    rowDelay[hl]?.setTextColor(if (delayLabel(old) == "超时") RED else SUB)
+                }
+            }
+            hl = name
+            rowSpeed[name]?.text = "测速中…"
+            rowSpeed[name]?.setTextColor(ACCENT)
+            rowBox[name]?.background = bgStroke(CARD2, 12f, ACCENT, 1.5f)
+        }
+    }
+
+    override fun onTestResult(n: Node, speedPhase: Boolean) {
+        ui.post {
+            val idx = nodes.indexOfFirst { it.name == n.name }
+            if (idx >= 0) nodes[idx] = n
+            if (!speedPhase) {
+                delayDone.add(n.name)
+                rowDelay[n.name]?.text = delayLabel(n)
+                rowDelay[n.name]?.setTextColor(if (n.delay <= 0) RED else SUB)
+            } else {
+                speedDone.add(n.name)
+                rowSpeed[n.name]?.text = speedLabel(n)
+                rowSpeed[n.name]?.setTextColor(speedColorOf(n))
+                rowDelay[n.name]?.text = delayLabel(n)
+                rowDelay[n.name]?.setTextColor(if (n.delay <= 0) RED else SUB)
+            }
+            regionSig = ""
+            fillRegions()
+        }
+    }
+
+    override fun onTestProgress(pct: Int, stage: String) {
+        ui.post {
+            testBar?.progress = pct
+            testPct?.text = "$pct%"
+            testStage?.text = Regex("\\b([A-Z]{2})-(\\d+)").replace(stage) { m ->
+                val cn = Parse.cnName(m.groupValues[1])
+                if (cn.isEmpty()) m.value else cn + "-" + m.groupValues[2]
+            }
+        }
+    }
+
+    override fun onTestDone(list: List<Node>) {
+        ui.post {
+            hl = ""
+            if (list.isNotEmpty()) nodes = ArrayList(list)
+            for (n in nodes) if (!speedDone.contains(n.name)) speedDone.add(n.name)
+            sortNow()
+            regionSig = ""
+            fillRegions()
+            progBox?.visibility = View.GONE
+            testBtn?.text = "测速"
+            testBtn?.background = bg(ACCENT, 10f)
+            testBtn?.setTextColor(Color.WHITE)
+            refreshOverview()
+            toast("测速完成，共 ${nodes.size} 个节点")
+        }
+    }
+
+    // ---------------- 获取 ----------------
+
+    private fun pageFetch(): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16f), dp(6f), dp(16f), dp(8f))
+
+        if (FetchHub.running) {
+            curPct = FetchHub.pct
+            curStage = FetchHub.stage
+        }
+
+        val btn = button("获取免费节点", ACCENT, Color.WHITE)
+        btn.textSize = 17f
+        btn.setPadding(dp(16f), dp(16f), dp(16f), dp(16f))
+        btn.setOnClickListener {
+            if (FetchHub.running || Fetch.running) {
+                toast("正在获取中…")
+                return@setOnClickListener
+            }
+            if (!canFetch(true)) return@setOnClickListener
+            // 扣次数放到真正开始抓取时（Fetch.run），避免服务没起来也白白用掉一次
+            FetchHub.reset()
+            curPct = 0
+            curStage = "等待开始"
+            logView?.text = ""
+            bar?.progress = 0
+            fetchPct?.text = "0%"
+            fetchStage?.text = "等待开始"
+            startFetchService()
+            usageView?.text = usageLine()
+            syncFetchBtn()
+        }
+        fetchBtn = btn
+        col.addView(btn)
+
+        val left = tv(usageLine(), 11, SUB)
+        left.setPadding(0, dp(8f), 0, 0)
+        usageView = left
+        col.addView(left)
+
+        val prog = LinearLayout(this)
+        prog.orientation = LinearLayout.HORIZONTAL
+        prog.gravity = Gravity.CENTER_VERTICAL
+        prog.setPadding(0, dp(14f), 0, dp(4f))
+        val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        pb.max = 100
+        pb.progress = curPct
+        pb.progressTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+        pb.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(CARD2)
+        bar = pb
+        prog.addView(pb, LinearLayout.LayoutParams(0, dp(8f), 1f))
+        val pct = tv("$curPct%", 20, TXT, true)
+        pct.setPadding(dp(12f), 0, 0, 0)
+        fetchPct = pct
+        prog.addView(pct)
+        fetchProgRow = prog
+        col.addView(prog)
+
+        val stageRow = LinearLayout(this)
+        stageRow.orientation = LinearLayout.HORIZONTAL
+        stageRow.gravity = Gravity.CENTER_VERTICAL
+        val stage = tv(curStage, 12, SUB)
+        stageRow.addView(stage, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val ftv = tv(
+            if (FetchHub.running && FetchHub.startedAt > 0)
+                "已用 ${((System.currentTimeMillis() - FetchHub.startedAt) / 1000).toInt()} 秒"
+            else if (FetchHub.lastSeconds > 0) "总用时 ${FetchHub.lastSeconds} 秒" else "",
+            12, ACCENT, true
+        )
+        fetchTime = ftv
+        stageRow.addView(ftv)
+        fetchStage = stage
+        fetchStageView = stage
+        col.addView(stageRow)
+        ui.removeCallbacks(fetchTick)
+        ui.post(fetchTick)
+
+        // 内容区：获取中显示进度日志，空闲时显示使用说明
+        val content = LinearLayout(this)
+        content.orientation = LinearLayout.VERTICAL
+
+        val sc = ScrollView(this)
+        sc.setBackgroundColor(BG)
+        val lv = tv("", 11, SUB)
+        lv.setPadding(dp(10f), dp(10f), dp(10f), dp(10f))
+        lv.background = bg(LOGBG, 10f)
+        lv.setTextIsSelectable(true)
+        val initLog = FetchHub.logs().joinToString("\n")
+        lv.text = if (initLog.isEmpty()) "进度日志会显示在这里：几点几分、做到哪一步、耗时多久" else initLog
+        sc.addView(lv)
+        logView = lv
+        logScroll = sc
+        sc.post { sc.fullScroll(View.FOCUS_DOWN) }
+        content.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        val guideSc = ScrollView(this)
+        guideSc.setBackgroundColor(BG)
+        val guideCol = LinearLayout(this)
+        guideCol.orientation = LinearLayout.VERTICAL
+        guideCol.setPadding(0, dp(8f), 0, dp(6f))
+        guideHolder = guideCol
+        buildGuide(guideCol)
+        guideSc.addView(guideCol)
+        content.addView(guideSc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        fetchGuide = guideSc
+        fetchLogWrap = sc
+
+        col.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        syncFetchBtn()
+        return col
+    }
+
+    /** 获取页空闲时显示的说明卡（获取中隐藏，完成后重新出现） */
+    private fun buildGuide(c: LinearLayout) {
+        val n = nodes.size
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.background = bg(CARD, 16f)
+        card.setPadding(dp(16f), dp(14f), dp(16f), dp(16f))
+
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val t1 = tv("使用说明", 15, TXT, true)
+        head.addView(t1, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val chip = tv(if (n > 0) "已有 $n 个节点" else "暂无节点", 11, if (n > 0) GREEN else SUB)
+        chip.background = bg(CARD2, 8f)
+        chip.setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+        head.addView(chip)
+        card.addView(head)
+
+        val intro = tv("AirPort 只做一件事：把公开渠道里还能用的免费节点挑出来，测完真实速度排给你。", 12, SUB)
+        intro.setPadding(0, dp(8f), 0, dp(4f))
+        card.addView(intro)
+
+        fun item(no: String, title: String, desc: String) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.VERTICAL
+            row.setPadding(0, dp(10f), 0, 0)
+            val t = tv(no + "  " + title, 13, TXT, true)
+            row.addView(t)
+            val d = tv(desc, 12, SUB)
+            d.setPadding(0, dp(3f), 0, 0)
+            row.addView(d)
+            card.addView(row)
+        }
+
+        item("1", "获取节点", "点上方按钮，自动抓取公开订阅并逐个真实握手测速，只留下能连通的。获取中可以随意切页面，不会中断。")
+        item("2", "连接节点", "「节点」页点任意一行即可切换；顶部可切换按速度 / 延迟排序，也可以按国家分组、单独测速。")
+        item("3", "开启代理", "回到「概览」打开大开关才真正接管流量，第一次会弹系统 VPN 授权，点允许即可。")
+        item("4", "分流规则", "设置里开启「国内直连」后，国内 App 和网站不走代理，只有国外流量才绕出去；也可以手动排除指定 App。")
+        item("5", "多设备用", "设置里可复制订阅地址，导入 Clash / Shadowrocket，电脑和别的设备也能用同一批节点。")
+        item("6", "会员", "免费版每天可获取 2 次节点、单次代理最长 30 分钟；9.9 元买断后不限次数不限时长，保留全部历史节点。")
+        c.addView(gap(card, 6f))
+
+        val tipCard = LinearLayout(this)
+        tipCard.orientation = LinearLayout.VERTICAL
+        tipCard.background = bg(CARD, 16f)
+        tipCard.setPadding(dp(16f), dp(12f), dp(16f), dp(14f))
+        tipCard.addView(tv("小提示", 13, TXT, true))
+        val tips = tv(
+            "· 免费节点来自公开渠道，随时可能失效，重新获取即可换一批\n" +
+                    "· 节点变慢或掉线时，先点「测速」，不行再重新获取\n" +
+                    "· 银行、支付、重要账号建议直连，不要走免费节点",
+            12, SUB
+        )
+        tips.setPadding(0, dp(6f), 0, 0)
+        tipCard.addView(tips)
+        c.addView(gap(tipCard, 8f))
+
+        val about = tv("AirPort · 免费节点自动筛选工具　作者 凯迪小拉克", 11, SUB)
+        about.gravity = Gravity.CENTER
+        c.addView(gap(about, 10f))
+    }
+
+    private fun usageLine(): String {
+        return if (Prefs.isPro(this)) {
+            "终身会员 · 无限获取"
+        } else {
+            val left = 2 - Prefs.freeUsed(this)
+            "免费版每日 2 次 · 单次 30 分钟 · 今日已用 ${Prefs.freeUsed(this)}/2 次" +
+                    if (left > 0) "，今日剩余 $left 次" else "，明天恢复，或开通会员"
+        }
+    }
+
+    /** 是否可以发起获取；次数用完直接进会员页 */
+    private fun canFetch(showWall: Boolean): Boolean {
+        if (Prefs.isPro(this)) return true
+        if (Prefs.freeUsed(this) < 2) return true
+        if (showWall) openMember()
+        return false
+    }
+
+    private fun syncFetchBtn() {
+        val on = FetchHub.running || Fetch.running
+        val b = fetchBtn ?: return
+        b.isEnabled = !on
+        b.isClickable = !on
+        b.text = if (on) "获取中…" else "获取免费节点"
+        b.background = bg(if (on) DISABLED else ACCENT, 12f)
+        b.setTextColor(if (on) DISABLED_TXT else Color.WHITE)
+        fetchGuide?.visibility = if (on) View.GONE else View.VISIBLE
+        fetchLogWrap?.visibility = if (on) View.VISIBLE else View.GONE
+        fetchProgRow?.visibility = if (on) View.VISIBLE else View.GONE
+        fetchStageView?.visibility = if (on) View.VISIBLE else View.GONE
+        val hs = headState ?: return
+        if (on) {
+            hs.text = "获取中 $curPct% ›"
+            hs.visibility = View.VISIBLE
+        } else {
+            hs.visibility = View.GONE
+        }
+    }
+
+    private fun startFetchService() {
+        val i = Intent(this, FetchService::class.java)
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+        } catch (e: Exception) {
+            toast("启动获取失败：$e")
+        }
+    }
+
+    private fun appendLog(s: String) {
+        val v = logView ?: return
+        if (v.text.isNotEmpty() && !v.text.endsWith("\n")) v.append("\n")
+        v.append("$s\n")
+        logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    // ---------------- 设置 ----------------
+
+    private fun buildFloatPreview(): View {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.background = bg(0xFF23282F.toInt(), 14f)
+        box.gravity = Gravity.CENTER
+        box.setPadding(dp(12f), dp(20f), dp(12f), dp(20f))
+
+        val pill = LinearLayout(this)
+        pill.orientation = LinearLayout.HORIZONTAL
+        pill.gravity = Gravity.CENTER_VERTICAL
+
+        val dot = View(this)
+        pill.addView(dot, LinearLayout.LayoutParams(dp(5f), dp(5f)))
+
+        val t = TextView(this)
+        t.text = "↓ 1.2M  ↑ 86K"
+        t.includeFontPadding = false
+        pill.addView(t)
+
+        // 胶囊按内容自适应宽度，并水平居中，模拟真实悬浮条
+        box.gravity = Gravity.CENTER
+        box.addView(
+            pill,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        val tip = tv("预览：真实桌面上的样子", 10, 0xFF9AA6B6.toInt())
+        tip.setPadding(0, dp(10f), 0, 0)
+        box.addView(tip)
+
+        floatPreview = pill
+        previewDot = dot
+        previewText = t
+        applyPreview()
+        return box
+    }
+
+    private fun applyPreview() {
+        val pill = floatPreview ?: return
+        val sc = Prefs.floatScale(this).coerceIn(70, 200) / 100f
+        val a = (Prefs.floatAlpha(this).coerceIn(15, 100) * 2.55f).toInt()
+        val shape = GradientDrawable()
+        shape.shape = GradientDrawable.RECTANGLE
+        shape.cornerRadius = dp(100f).toFloat()
+        shape.setColor((a shl 24) or 0x0B0F14)
+        pill.background = shape
+        pill.setPadding(dp(9f * sc), dp(4f * sc), dp(9f * sc), dp(4f * sc))
+        val col = NetFloat.COLORS[Prefs.floatColor(this).coerceIn(0, NetFloat.COLORS.size - 1)]
+        previewText?.let {
+            it.setTextColor(col)
+            it.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f * sc)
+        }
+        previewDot?.let {
+            val d = dp(5f * sc)
+            val lpp = LinearLayout.LayoutParams(d, d)
+            lpp.rightMargin = dp(5f * sc)
+            it.layoutParams = lpp
+            val ds = GradientDrawable()
+            ds.shape = GradientDrawable.OVAL
+            ds.setColor(col)
+            it.background = ds
+        }
+    }
+
+    private fun pageSettings(): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16f), dp(6f), dp(16f), dp(16f))
+
+        val pro = Prefs.isPro(this)
+        val m = LinearLayout(this)
+        m.orientation = LinearLayout.VERTICAL
+        val mHead = LinearLayout(this)
+        mHead.orientation = LinearLayout.HORIZONTAL
+        mHead.gravity = Gravity.CENTER_VERTICAL
+        val mt = LinearLayout(this)
+        mt.orientation = LinearLayout.VERTICAL
+        mt.addView(tv(if (pro) "会员已开通" else "升级终身会员", 18, TXT, true))
+        mt.addView(
+            tv(
+                if (pro) "永久有效 · 无限次获取节点"
+                else "一次付费，永久使用 · 不用按月续费",
+                12, SUB
+            )
+        )
+        mHead.addView(mt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (!pro) {
+            val price = tv("¥9.9", 24, ACCENT, true)
+            price.gravity = Gravity.CENTER_VERTICAL
+            mHead.addView(price)
+        }
+        m.addView(mHead)
+
+        val perks = if (pro) arrayOf(
+            "不限次数获取节点，自动筛掉失效线路",
+            "节点源每日维护，失效自动剔除补充",
+            "悬浮窗网速、手机订阅等全部功能已解锁"
+        ) else arrayOf(
+            "不限次数、不限时长使用（免费版每日 2 次 · 单次 30 分钟）",
+            "节点源每日维护，失效线路自动剔除补充",
+            "解锁悬浮窗网速、手机订阅导出等全部功能",
+            "永久有效 · 换机可用同一设备码找作者迁移"
+        )
+        for (t in perks) {
+            val row = tv("✓  " + t, 12, if (pro) GREEN else TXT)
+            row.setPadding(0, dp(9f), 0, 0)
+            m.addView(row)
+        }
+
+        val mgo = button(if (pro) "查看会员权益" else "立即开通 · ¥9.9", ACCENT, Color.WHITE)
+        mgo.textSize = 16f
+        mgo.gravity = Gravity.CENTER
+        mgo.includeFontPadding = false
+        mgo.setPadding(dp(16f), 0, dp(16f), 0)
+        val mlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52f))
+        mlp.topMargin = dp(14f)
+        mgo.layoutParams = mlp
+        mgo.setOnClickListener { openMember() }
+        m.addView(mgo)
+        col.addView(card(m, 16f))
+
+        val ap = LinearLayout(this)
+        ap.orientation = LinearLayout.VERTICAL
+        ap.addView(tv("外观", 15, TXT, true))
+        ap.addView(tv("深色、浅色或跟随系统", 11, SUB))
+        val themeRow = LinearLayout(this)
+        themeRow.orientation = LinearLayout.HORIZONTAL
+        themeRow.setPadding(0, dp(10f), 0, 0)
+        for (mo in intArrayOf(0, 1, 2)) {
+            val on = Prefs.themeMode(this) == mo
+            val chip = tv(Theme.label(mo), 12, if (on) Color.WHITE else TXT, on)
+            chip.gravity = Gravity.CENTER
+            chip.background = if (on) bg(ACCENT, 10f) else bgStroke(CARD2, 10f, LINE, 1f)
+            chip.setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+            chip.setOnClickListener {
+                Prefs.setThemeMode(this, mo)
+                recreate()
+            }
+            val p = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            p.rightMargin = dp(8f)
+            themeRow.addView(chip, p)
+        }
+        ap.addView(themeRow)
+        col.addView(gap(card(ap, 14f)))
+
+        // 悬浮窗网速：单独二级页
+        val fEntry = LinearLayout(this)
+        fEntry.orientation = LinearLayout.HORIZONTAL
+        fEntry.gravity = Gravity.CENTER_VERTICAL
+        val fel = LinearLayout(this)
+        fel.orientation = LinearLayout.VERTICAL
+        fel.addView(tv("悬浮窗网速", 15, TXT, true))
+        val fSum = tv(floatSummary(), 11, SUB)
+        fel.addView(fSum)
+        fEntry.addView(fel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        fEntry.addView(tv("›", 22, SUB, true))
+        fEntry.setOnClickListener { openFloatPage() }
+        col.addView(gap(card(fEntry, 14f)))
+
+        val rp = LinearLayout(this)
+        rp.orientation = LinearLayout.VERTICAL
+        val rt = LinearLayout(this)
+        rt.orientation = LinearLayout.VERTICAL
+        rt.addView(tv("分流规则", 15, TXT, true))
+        val rDesc = tv(if (Prefs.smartRoute(this)) "国内网站/App 直连，国外走代理" else "所有流量都走代理节点（局域网除外）", 11, SUB)
+        rt.addView(rDesc)
+        rp.addView(rt)
+        val seg = LinearLayout(this)
+        seg.orientation = LinearLayout.HORIZONTAL
+        val segSmart = tv("智能分流", 13, SUB, true)
+        val segGlobal = tv("全部走代理", 13, SUB, true)
+        for (sb in arrayOf(segSmart, segGlobal)) {
+            sb.gravity = Gravity.CENTER
+            sb.setPadding(dp(6f), dp(11f), dp(6f), dp(11f))
+            val slp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            slp.setMargins(dp(0f), dp(10f), dp(6f), 0)
+            seg.addView(sb, slp)
+        }
+        val repaintSeg = {
+            val smart = Prefs.smartRoute(this)
+            segSmart.background = bg(if (smart) ACCENT else CARD2, 12f)
+            segSmart.setTextColor(if (smart) Color.WHITE else SUB)
+            segGlobal.background = bg(if (smart) CARD2 else ACCENT, 12f)
+            segGlobal.setTextColor(if (smart) SUB else Color.WHITE)
+            rDesc.text = if (smart) "国内网站/App 直连，国外走代理" else "所有流量都走代理节点（局域网除外）"
+        }
+        repaintSeg()
+        segSmart.setOnClickListener {
+            Prefs.setRouteMode(this, "smart")
+            repaintSeg()
+            resetConn()
+        }
+        segGlobal.setOnClickListener {
+            Prefs.setRouteMode(this, "global")
+            repaintSeg()
+            resetConn()
+        }
+        rp.addView(seg)
+        val ruleBtn = button("自定义排除 / 规则详情", CARD2, TXT)
+        ruleBtn.textSize = 13f
+        ruleBtn.setOnClickListener { openRules() }
+        rp.addView(gap(ruleBtn))
+        val appBtn = button("排除的应用：" + appSummary(), CARD2, TXT)
+        appBtn.textSize = 13f
+        appBtn.setOnClickListener { openApps() }
+        rp.addView(gap(appBtn, 8f))
+        col.addView(gap(card(rp, 14f)))
+
+        val c1 = LinearLayout(this)
+        c1.orientation = LinearLayout.HORIZONTAL
+        c1.gravity = Gravity.CENTER_VERTICAL
+        val txt = LinearLayout(this)
+        txt.orientation = LinearLayout.VERTICAL
+        txt.addView(tv("自动切换最快节点", 15, TXT, true))
+        txt.addView(tv("延迟恶化时切换，60 秒冷却", 11, SUB))
+        c1.addView(txt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val isOn = Prefs.autoSwitch(this)
+        val asw = tv(if (isOn) "开" else "关", 14, if (isOn) GREEN else SUB, true)
+        asw.background = bg(CARD2, 10f)
+        asw.setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
+        asw.setOnClickListener {
+            val v = !Prefs.autoSwitch(this)
+            Prefs.setAutoSwitch(this, v)
+            asw.text = if (v) "开" else "关"
+            asw.setTextColor(if (v) GREEN else SUB)
+        }
+        c1.addView(asw)
+        col.addView(gap(card(c1, 14f)))
+
+        val c3 = LinearLayout(this)
+        c3.orientation = LinearLayout.VERTICAL
+        val subHead = LinearLayout(this)
+        subHead.orientation = LinearLayout.HORIZONTAL
+        subHead.gravity = Gravity.CENTER_VERTICAL
+        val subTitle = LinearLayout(this)
+        subTitle.orientation = LinearLayout.VERTICAL
+        subTitle.addView(tv("手机订阅", 15, TXT, true))
+        subTitle.addView(
+            tv(
+                if (!pro) "会员功能 · 升级后可生成并复制导入地址"
+                else "生成可被其他客户端导入的订阅地址",
+                11, if (!pro) ACCENT else SUB
+            )
+        )
+        subHead.addView(subTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        c3.addView(subHead)
+
+        val copy = button(if (pro) "生成订阅地址" else "升级会员后可用", CARD2, if (pro) TXT else SUB)
+        copy.textSize = 13f
+        copy.setOnClickListener {
+            if (!Prefs.isPro(this)) {
+                toast("手机订阅是会员功能，升级后可用")
+                openMember()
+            } else buildSub(copy)
+        }
+        c3.addView(gap(copy))
+
+        val link = edit("生成后这里显示订阅地址")
+        link.setText(if (pro) Prefs.subUrl(this) else maskUrl(Prefs.subUrl(this)))
+        if (!pro) {
+            link.isEnabled = false
+            link.isLongClickable = false
+            link.setTextIsSelectable(false)
+            link.setOnClickListener {
+                toast("手机订阅是会员功能，升级后可用")
+                openMember()
+            }
+        }
+        subLink = link
+        c3.addView(gap(link, 8f))
+
+        val cpBtn = button(if (pro) "复制地址" else "复制地址（会员）", CARD2, if (pro) TXT else SUB)
+        cpBtn.textSize = 13f
+        cpBtn.setOnClickListener {
+            if (!Prefs.isPro(this)) {
+                toast("手机订阅是会员功能，升级后可用")
+                openMember()
+                return@setOnClickListener
+            }
+            val s2 = subLink?.text?.toString() ?: ""
+            if (s2.isEmpty()) toast("先点上面按钮生成") else {
+                copy(s2)
+                toast("已复制")
+            }
+        }
+        c3.addView(gap(cpBtn, 8f))
+        col.addView(gap(card(c3, 14f)))
+
+        val c4 = LinearLayout(this)
+        c4.orientation = LinearLayout.VERTICAL
+        c4.addView(tv("权限与后台", 15, TXT, true))
+        c4.addView(tv("允许后台常驻，锁屏或切走后节点获取与代理不中断", 11, SUB))
+        val permBtn = button(permSummary(), CARD2, TXT)
+        permBtn.textSize = 13f
+        permBtn.setOnClickListener {
+            requestRuntimePerms()
+            permBtn.text = permSummary()
+        }
+        c4.addView(gap(permBtn))
+        val bgBtn = button("允许后台常驻（电池白名单）", CARD2, TXT)
+        bgBtn.textSize = 13f
+        bgBtn.setOnClickListener { askBattery() }
+        c4.addView(gap(bgBtn, 8f))
+        val miBtn = button("MIUI 自启动 / 省电策略设置", CARD2, TXT)
+        miBtn.textSize = 13f
+        miBtn.setOnClickListener { openMiui() }
+        c4.addView(gap(miBtn, 8f))
+        col.addView(gap(card(c4, 14f)))
+
+        val vn = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (t: Throwable) {
+            ""
+        }
+        val about = tv("AirPort " + vn + " · 免费节点自动获取、分流与智能切换\n节点来自公开订阅源，仅用于学习与网络调试", 11, SUB)
+        about.setPadding(0, dp(18f), 0, 0)
+        col.addView(about)
+        return scroll(col)
+    }
+
+    /** 非会员展示：网址中间打码 */
+    private fun maskUrl(u: String): String {
+        if (u.isEmpty()) return "会员专属地址 · 升级后可生成"
+        val core = u.replace("https://", "").replace("http://", "")
+        if (core.length <= 14) return core.take(4) + "••••••"
+        return "https://" + core.take(11) + "••••••••" + core.takeLast(4)
+    }
+
+    private fun appSummary(): String {
+        val n = Prefs.excludeApps(this).size
+        return if (n == 0) "未设置" else "$n 个"
+    }
+
+    private fun resetConn() {
+        if (AirportService.active) {
+            sendAction(AirportService.ACTION_STOP)
+            ui.postDelayed({ sendAction(AirportService.ACTION_START) }, 900)
+        }
+    }
+
+    // ---------------- 二级页：规则 ----------------
+
+    private fun openRules() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16f), dp(4f), dp(16f), dp(20f))
+
+        col.addView(tv("规则库", 14, TXT, true))
+        val st = tv(geoText(), 11, SUB)
+        st.setPadding(0, dp(6f), 0, 0)
+        col.addView(st)
+        val dl = button("下载 / 更新规则库", CARD2, TXT)
+        dl.textSize = 13f
+        dl.setOnClickListener {
+            dl.text = "正在下载…"
+            dl.isEnabled = false
+            Thread {
+                val err = Rules.download(this)
+                ui.post {
+                    dl.text = "下载 / 更新规则库"
+                    dl.isEnabled = true
+                    st.text = geoText()
+                    toast(if (err.isEmpty()) "规则库已更新，重连后生效" else err)
+                }
+            }.start()
+        }
+        col.addView(gap(dl))
+
+        col.addView(gap(tv("自定义排除（每行一个，域名或 IP 段）", 14, TXT, true), 18f))
+        col.addView(tv("例如 qq.com / 192.168.1.0/24，这些目标始终直连", 11, SUB))
+        val box = edit("每行一个", true)
+        box.setText(Prefs.excludeDomains(this))
+        col.addView(gap(box, 8f))
+        val save = button("保存排除规则", ACCENT, Color.WHITE)
+        save.textSize = 13f
+        save.setOnClickListener {
+            Prefs.setExcludeDomains(this, box.text.toString())
+            toast("已保存，重连后生效")
+            resetConn()
+        }
+        col.addView(gap(save))
+
+        col.addView(gap(tv("当前生效规则（${Rules.build(this).size} 条）", 14, TXT, true), 18f))
+        val preview = tv(Rules.build(this).take(14).joinToString("\n") + "\n…", 10, SUB)
+        preview.background = bg(LOGBG, 10f)
+        preview.setPadding(dp(10f), dp(10f), dp(10f), dp(10f))
+        col.addView(gap(preview, 8f))
+        openSub("分流规则", col)
+    }
+
+    private fun geoText(): String {
+        val geo = if (Rules.geoReady(this)) "已就绪" else "未下载"
+        val site = if (Rules.geositeReady(this)) "已就绪" else "未下载"
+        return "GeoIP：$geo · GeoSite：$site（未下载时用内置国内域名清单）"
+    }
+
+    // ---------------- 二级页：排除应用 ----------------
+
+    private fun openApps() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16f), dp(2f), dp(16f), dp(8f))
+
+        val picked = Prefs.excludeApps(this)
+        val pm = packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = try {
+            pm.queryIntentActivities(intent, 0)
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val entries = resolved.map { it.activityInfo.packageName }.distinct()
+            .filter { it != packageName }
+            .mapNotNull { p ->
+                try {
+                    val ai = pm.getApplicationInfo(p, 0)
+                    Triple(p, pm.getApplicationLabel(ai).toString(), ai)
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            .sortedBy { it.second.lowercase(Locale.ROOT) }
+
+        val headRow = LinearLayout(this)
+        headRow.orientation = LinearLayout.HORIZONTAL
+        headRow.gravity = Gravity.CENTER_VERTICAL
+        val countTv = tv("已选 ${picked.size} 个应用", 13, ACCENT, true)
+        headRow.addView(countTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val clearTv = tv("清空", 12, SUB)
+        clearTv.setPadding(dp(10f), dp(4f), dp(2f), dp(4f))
+        headRow.addView(clearTv)
+        col.addView(headRow)
+
+        val hint = tv("勾选的 App 只走本地直连，不经过代理；修改后重新连接代理生效", 11, SUB)
+        hint.setPadding(0, dp(4f), 0, dp(10f))
+        col.addView(hint)
+
+        val search = edit("搜索应用名或包名")
+        search.inputType = InputType.TYPE_CLASS_TEXT
+        col.addView(gap(search, 10f))
+
+        val list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        val sc = ScrollView(this)
+        sc.isVerticalScrollBarEnabled = false
+        sc.addView(list)
+        col.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        fun restyle(selected: Boolean, row: LinearLayout) {
+            row.background = if (selected) bgStroke(CARD, 12f, ACCENT, 1.4f) else bgStroke(CARD, 12f, LINE, 1f)
+        }
+
+        fun render(kw: String) {
+            list.removeAllViews()
+            var shown = 0
+            for ((p, label, ai) in entries) {
+                if (kw.isNotEmpty() &&
+                    !label.lowercase(Locale.ROOT).contains(kw) &&
+                    !p.lowercase(Locale.ROOT).contains(kw)
+                ) continue
+                shown++
+                val row = LinearLayout(this)
+                row.orientation = LinearLayout.HORIZONTAL
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+                restyle(picked.contains(p), row)
+
+                val icon = ImageView(this)
+                try {
+                    icon.setImageDrawable(ai.loadIcon(pm))
+                } catch (e: Exception) {
+                }
+                icon.scaleType = ImageView.ScaleType.FIT_CENTER
+                row.addView(icon, LinearLayout.LayoutParams(dp(34f), dp(34f)))
+
+                val mid = LinearLayout(this)
+                mid.orientation = LinearLayout.VERTICAL
+                val mp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                mp.leftMargin = dp(12f)
+                mid.addView(tv(label, 14, TXT, true))
+                mid.addView(tv(p, 10, SUB))
+                row.addView(mid, mp)
+
+                val cb = CheckBox(this)
+                cb.isChecked = picked.contains(p)
+                cb.buttonTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+                cb.setOnCheckedChangeListener { _, checked ->
+                    if (checked) picked.add(p) else picked.remove(p)
+                    Prefs.setExcludeApps(this, picked)
+                    countTv.text = "已选 ${picked.size} 个应用"
+                    restyle(checked, row)
+                }
+                row.addView(cb)
+
+                row.setOnClickListener {
+                    cb.isChecked = !cb.isChecked
+                }
+
+                val rp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                rp.bottomMargin = dp(8f)
+                list.addView(row, rp)
+            }
+            if (shown == 0) {
+                val empty = tv(if (entries.isEmpty()) "没有读取到已安装应用，请检查权限" else "没有匹配的应用", 13, SUB)
+                empty.setPadding(dp(6f), dp(24f), dp(6f), dp(24f))
+                list.addView(empty)
+            }
+        }
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                render(s?.toString()?.trim()?.lowercase(Locale.ROOT) ?: "")
+            }
+        })
+
+        clearTv.setOnClickListener {
+            picked.clear()
+            Prefs.setExcludeApps(this, picked)
+            countTv.text = "已选 0 个应用"
+            render(search.text.toString().trim().lowercase(Locale.ROOT))
+        }
+
+        render("")
+        openSub("排除的应用", col)
+    }
+
+    // ---------------- 二级页：会员 ----------------
+
+    private fun qrFile(): java.io.File = java.io.File(filesDir, "pay_qr.png")
+
+    private fun loadQr(): android.graphics.Bitmap? {
+        // 内置码优先；旧版本用户自己存过的 pay_qr.png 直接清掉，避免乱码/错码
+        val legacy = qrFile()
+        if (legacy.exists()) legacy.delete()
+        return qrFromAsset()
+    }
+
+    /** 内置在 APK 里的收款码（assets/pay_qr.png，打包时生成） */
+    private fun qrFromAsset(): android.graphics.Bitmap? = try {
+        assets.open("pay_qr.png").use { android.graphics.BitmapFactory.decodeStream(it) }
+    } catch (e: Exception) {
+        null
+    }
+
+    // ---------------- 二级页：会员（购买闭环） ----------------
+
+    private fun openMember() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16f), dp(4f), dp(16f), dp(20f))
+
+        val pro = Prefs.isPro(this)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.background = if (pro) bgStroke(CARD, 16f, GREEN, 1.2f) else bgStroke(CARD, 16f, ACCENT, 1.2f)
+        box.setPadding(dp(18f), dp(18f), dp(18f), dp(18f))
+        box.addView(tv(if (pro) "终身会员 · 已开通" else "升级终身会员", 19, TXT, true))
+        val priceTv = tv(if (pro) "永久有效，感谢支持" else "¥9.9 一次买断 · 不限次数", 14, if (pro) GREEN else ACCENT, true)
+        priceTv.setPadding(0, dp(6f), 0, 0)
+        box.addView(priceTv)
+        val descTv = tv(
+            if (pro) "已解锁无限次获取节点、订阅地址与全部功能"
+            else "免费版每天 2 次、单次 30 分钟（今日剩余 " + (2 - Prefs.freeUsed(this)).coerceAtLeast(0) +
+                    " 次），开通后不限次数、不限时长、永久可用",
+            11, SUB
+        )
+        descTv.setPadding(0, dp(6f), 0, 0)
+        box.addView(descTv)
+        col.addView(box)
+
+        val benefits = tv(
+            "· 无限次获取节点，保留全部历史记录\n" +
+                    "· 节点源每日维护，失效线路自动剔除补充\n" +
+                    "· 生成可导入其他客户端的订阅地址\n" +
+                    "· 桌面网速悬浮条、手机订阅等全部功能\n" +
+                    "· 终身授权，一次付费不再续费，换机可迁移",
+            12, SUB
+        )
+        benefits.setPadding(dp(4f), dp(16f), dp(4f), 0)
+        col.addView(benefits)
+
+        if (!pro) {
+            val buy = button("立即开通终身会员 · ¥9.9", ACCENT, Color.WHITE)
+            buy.textSize = 17f
+            buy.gravity = Gravity.CENTER
+            buy.includeFontPadding = false
+            buy.setPadding(dp(16f), 0, dp(16f), 0)
+            val blp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54f))
+            blp.topMargin = dp(22f)
+            buy.layoutParams = blp
+            buy.setOnClickListener { openPay() }
+            col.addView(buy)
+
+            val code = Prefs.deviceCode(this)
+            val codeView = tv(code, 20, TXT, true)
+            codeView.background = bg(CARD2, 12f)
+            codeView.setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+            codeView.gravity = Gravity.CENTER
+            codeView.setOnClickListener {
+                copy(code)
+                toast("设备码已复制")
+            }
+            col.addView(gap(tv("本机设备码（点按复制）", 12, SUB), 20f))
+            col.addView(gap(codeView, 8f))
+
+            val act = button("已有激活码 · 去激活", CARD2, TXT)
+            act.textSize = 14f
+            act.setOnClickListener { openActivate() }
+            col.addView(gap(act, 10f))
+        } else {
+            val ok = button("已激活，返回", CARD2, TXT)
+            ok.textSize = 14f
+            ok.setOnClickListener { switchPage(3) }
+            col.addView(gap(ok, 22f))
+        }
+
+        col.addView(gap(tv("常见问题", 13, TXT, true), 20f))
+        col.addView(
+            tv(
+                "· 付款后多久开通？付款时备注设备码，作者看到后一般几分钟内回复激活码\n" +
+                        "· 激活码与本机设备码绑定，被撤销后永久失效，换机或重装系统需要重新获取\n" +
+                        "· 已开通的用户可直接输入激活码再次校验，不影响使用",
+                11, SUB
+            )
+        )
+        openSub("会员", col)
+    }
+
+    // ---------------- 二级页：支付 ----------------
+
+    private fun openPay() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16f), dp(4f), dp(16f), dp(20f))
+
+        val amount = tv("¥9.9", 28, TXT, true)
+        amount.gravity = Gravity.CENTER
+        col.addView(amount)
+        val tip = tv("终身会员 · 一次买断 · 永久有效", 12, SUB)
+        tip.gravity = Gravity.CENTER
+        col.addView(gap(tip, 6f))
+
+        // 白色二维码卡片（二维码必须白底，深色模式下也保持白卡）
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.gravity = Gravity.CENTER
+        card.background = bg(Color.WHITE, 20f)
+        card.setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+        val bmp = loadQr()
+        if (bmp != null) {
+            val iv = ImageView(this)
+            iv.setImageBitmap(bmp)
+            iv.scaleType = ImageView.ScaleType.FIT_CENTER
+            card.addView(iv, LinearLayout.LayoutParams(dp(186f), dp(186f)))
+            val lab = tv("微信扫码支付 ¥9.9", 12, Color.parseColor("#1A1A1A"))
+            lab.gravity = Gravity.CENTER
+            lab.setPadding(0, dp(10f), 0, 0)
+            card.addView(lab)
+        } else {
+            val ph = tv("收款码加载失败，点下方「联系作者」", 12, Color.parseColor("#666666"))
+            ph.gravity = Gravity.CENTER
+            ph.setPadding(dp(40f), dp(70f), dp(40f), dp(70f))
+            card.addView(ph)
+        }
+        col.addView(gap(card, 12f))
+
+        if (bmp != null) {
+            val payBtn = button("一键付款 · 存码并打开微信", 0xFF1F9E52.toInt(), Color.WHITE)
+            payBtn.textSize = 16f
+            payBtn.setOnClickListener { wxScanWithQr() }
+            col.addView(gap(payBtn, 10f))
+            val hint = tv("微信：+ → 扫一扫 → 右上角「相册」→ 选第 1 张 → 付 9.9", 11, SUB)
+            hint.gravity = Gravity.CENTER
+            col.addView(gap(hint, 6f))
+        }
+
+        // 设备码
+        val devHead = tv("本机设备码", 13, TXT, true)
+        col.addView(gap(devHead, 22f))
+        val code = Prefs.deviceCode(this)
+        val codeView = tv(code, 22, ACCENT, true)
+        codeView.background = bg(CARD2, 12f)
+        codeView.setPadding(dp(14f), dp(14f), dp(14f), dp(14f))
+        codeView.gravity = Gravity.CENTER
+        codeView.setOnClickListener {
+            copy(code)
+            toast("设备码已复制")
+        }
+        col.addView(gap(codeView, 10f))
+
+        val txnHead = tv("微信支付交易单号（必填）", 13, TXT, true)
+        col.addView(gap(txnHead, 18f))
+        val txn = EditText(this)
+        txn.hint = "粘贴微信支付账单里的交易单号"
+        txn.setTextSize(14f)
+        txn.setTextColor(TXT)
+        txn.setHintTextColor(if (Theme.dark) 0xFF909BAA.toInt() else 0xFF8A94A6.toInt())
+        txn.isSingleLine = true
+        txn.minHeight = dp(54f)
+        txn.background = bgStroke(CARD, 14f, LINE, 1.5f)
+        txn.setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
+        txn.setOnFocusChangeListener { v, has ->
+            v.background = bgStroke(CARD, 14f, if (has) ACCENT else LINE, if (has) 2f else 1.5f)
+        }
+        txn.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(cs: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(cs: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(cs: android.text.Editable?) {
+                if (cs != null && cs.toString().replace(" ", "").trim().length >= 10)
+                    txn.background = bgStroke(CARD, 14f, LINE, 1.5f)
+            }
+        })
+        col.addView(gap(txn, 10f))
+
+        val notify = button("我已付款 · 通知作者", ACCENT, Color.WHITE)
+        notify.textSize = 15f
+        notify.setOnClickListener {
+            val tx = txn.text.toString().replace(" ", "").trim()
+            if (tx.length < 10) {
+                txn.background = bgStroke(CARD, 14f, RED, 2f)
+                txn.requestFocus()
+                if (tx.isEmpty()) toast("请先填写微信支付交易单号（钱包-账单-这笔订单详情里可复制）")
+                else toast("交易单号位数不对，请检查后重新粘贴")
+                return@setOnClickListener
+            }
+            notify.isEnabled = false
+            notify.text = "正在通知作者…"
+            val dev = Prefs.deviceCode(this)
+            val model = Build.MANUFACTURER + " " + Build.MODEL
+            val payMsg = "微信支付交易号：" + tx + " 我已付款（9.9 元），请发激活码"
+            Thread {
+                val ok = Wire.sendToSeller(dev, Wire.KIND_PAY, payMsg, model)
+                ui.post {
+                    notify.isEnabled = true
+                    notify.text = "我已付款 · 通知作者"
+                    toast(if (ok) "已通知作者，等作者回复激活码" else "网络不通，请稍后重试")
+                    if (ok) {
+                        appendChatMsg(
+                            Wire.Msg(
+                                "me" + System.currentTimeMillis(), System.currentTimeMillis(),
+                                Wire.KIND_PAY, dev, payMsg, model
+                            )
+                        )
+                        openChat()
+                    }
+                }
+            }.start()
+        }
+        col.addView(gap(notify, 8f))
+
+        val chatBtn = button("联系作者（在线对话）", CARD2, TXT)
+        chatBtn.textSize = 14f
+        chatBtn.setOnClickListener { openChat() }
+        col.addView(gap(chatBtn, 8f))
+
+        val gotoAct = button("已有激活码 · 去激活", CARD2, TXT)
+        gotoAct.textSize = 14f
+        gotoAct.setOnClickListener { openActivate() }
+        col.addView(gap(gotoAct, 22f))
+
+        col.addView(
+            tv(
+                "交易单号是核对到账的凭证，必须填写才能通知作者；收到激活码后在「去激活」里填入即可解锁。",
+                11, SUB
+            )
+        )
+        openSub("开通会员", col)
+    }
+
+    /** 一键付款：把内置收款码存进相册，再打开微信（微信里从相册选图扫码） */
+    private fun wxScanWithQr() {
+        val bmp = loadQr()
+        val saved = if (bmp != null) saveQrToGallery(bmp) else false
+        val pkg = "com.tencent.mm"
+        val installed = try {
+            packageManager.getPackageInfo(pkg, 0); true
+        } catch (e: Exception) {
+            false
+        }
+        if (!installed) {
+            toast("没检测到微信，请用别的手机扫屏幕上这枚码")
+            return
+        }
+        // 直接用包名拉起微信主界面：weixin:// 这类 scheme 在部分机型会被系统拦掉或静默无效
+        val opened = try {
+            val li = packageManager.getLaunchIntentForPackage(pkg)
+            if (li != null) {
+                li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(li)
+                true
+            } else false
+        } catch (e: Exception) {
+            false
+        }
+        if (saved && opened) toast("已存相册：微信右上角 + → 扫一扫 → 相册 → 选第 1 张")
+        else if (saved) toast("已存相册，请手动打开微信 → 扫一扫 → 相册")
+        else if (opened) toast("请在微信右上角 + → 扫一扫 → 相册，选刚才保存的码")
+        else toast("打开微信失败，请手动打开微信扫码")
+    }
+
+    /** 把收款码存进系统相册，方便微信「扫一扫 → 相册」直接选 */
+    private fun saveQrToGallery(bmp: android.graphics.Bitmap): Boolean {
+        return try {
+            val name = "AirPort收款码_" + System.currentTimeMillis() + ".png"
+            val values = android.content.ContentValues()
+            values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+            values.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AirPort")
+                values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (uri == null) {
+                toast("保存失败：无法写入相册")
+                false
+            } else {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.clear()
+                    values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                    contentResolver.update(uri, values, null, null)
+                }
+                true
+            }
+        } catch (e: Exception) {
+            toast("保存失败：" + e.message)
+            false
+        }
+    }
+
+    // ---------------- 二级页：和作者对话 ----------------
+
+    private fun chatStoreKey() = "hist_" + Prefs.deviceCode(this)
+
+    private fun loadChatHist() {
+        chatMsgs.clear()
+        val raw = getSharedPreferences("chat", Context.MODE_PRIVATE).getString(chatStoreKey(), "") ?: ""
+        if (raw.isEmpty()) return
+        try {
+            val arr = org.json.JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                chatMsgs.add(
+                    Wire.Msg(
+                        o.optString("id"), o.optLong("t"), o.optString("k"),
+                        o.optString("d"), o.optString("m"), o.optString("n")
+                    )
+                )
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun appendChatMsg(m: Wire.Msg) {
+        val raw = getSharedPreferences("chat", Context.MODE_PRIVATE).getString(chatStoreKey(), "") ?: ""
+        val arr = try {
+            if (raw.isEmpty()) org.json.JSONArray() else org.json.JSONArray(raw)
+        } catch (e: Exception) {
+            org.json.JSONArray()
+        }
+        arr.put(
+            org.json.JSONObject().put("id", m.id).put("t", m.time)
+                .put("k", m.kind).put("d", m.device).put("m", m.text).put("n", m.model)
+        )
+        getSharedPreferences("chat", Context.MODE_PRIVATE).edit().putString(chatStoreKey(), arr.toString()).apply()
+    }
+
+    private fun saveChatHist() {
+        val arr = org.json.JSONArray()
+        for (m in chatMsgs) {
+            arr.put(
+                org.json.JSONObject().put("id", m.id).put("t", m.time)
+                    .put("k", m.kind).put("d", m.device).put("m", m.text).put("n", m.model)
+            )
+        }
+        getSharedPreferences("chat", Context.MODE_PRIVATE).edit().putString(chatStoreKey(), arr.toString()).apply()
+    }
+
+    private fun bubble(m: Wire.Msg): View {
+        val revoked = m.kind == Wire.KIND_REVOKE
+        val mine = m.kind != Wire.KIND_CODE && !revoked
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.VERTICAL
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.background = when {
+            revoked -> bgStroke(CARD, 14f, RED, 1.2f)
+            mine -> bg(ACCENT, 14f)
+            else -> bgStroke(CARD, 14f, LINE, 1f)
+        }
+        box.setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+        if (revoked) {
+            val lab = tv("会员已撤销", 10, RED, true)
+            box.addView(lab)
+        }
+        val t = tv(m.text, 13, if (mine) Color.WHITE else TXT)
+        box.addView(t)
+        if (m.kind == Wire.KIND_CODE) {
+            val hint = tv("点按复制激活码", 10, SUB)
+            hint.setPadding(0, dp(4f), 0, 0)
+            box.addView(hint)
+            box.setOnClickListener {
+                copy(m.text)
+                toast("激活码已复制")
+            }
+        }
+        row.gravity = if (mine) Gravity.END else Gravity.START
+        row.addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
+        wrap.setPadding(0, dp(4f), 0, dp(4f))
+        wrap.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        return wrap
+    }
+
+    private fun renderChat() {
+        val list = chatList ?: return
+        list.removeAllViews()
+        if (chatMsgs.isEmpty()) {
+            val e = tv("还没有对话，发一句试试。作者回复会显示在这里。", 12, SUB)
+            e.setPadding(dp(4f), dp(20f), dp(4f), 0)
+            list.addView(e)
+            return
+        }
+        for (m in chatMsgs.sortedBy { it.time }) list.addView(bubble(m))
+        scrollChatBottom()
+    }
+
+    private fun addChat(m: Wire.Msg) {
+        if (chatMsgs.any { it.id == m.id }) return
+        if (m.kind == Wire.KIND_REVOKE) applyRevoke(m.time)
+        if (m.kind == Wire.KIND_RESTORE) applyRestore(m.time, m.text)
+        chatMsgs.add(m)
+        saveChatHist()
+        renderChat()
+    }
+
+    private fun pollChat(loop: Boolean) {
+        val dev = Prefs.deviceCode(this)
+        Thread {
+            val (msgs, last) = Wire.fetchFromSeller(dev, chatSince)
+            ui.post {
+                if (msgs.isNotEmpty()) {
+                    chatSince = last
+                    msgs.forEach { addChat(it) }
+                } else if (last > chatSince) chatSince = last
+                if (loop && chatOpen) ui.postDelayed({ pollChat(true) }, 5000)
+            }
+        }.start()
+    }
+
+    private fun openChat() {
+        loadChatHist()
+        chatOpen = true
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16f), dp(2f), dp(16f), dp(8f))
+
+        val top = LinearLayout(this)
+        top.orientation = LinearLayout.VERTICAL
+        top.setPadding(0, dp(2f), 0, dp(8f))
+        top.addView(tv("作者回复会推到这里，激活码可直接点按复制", 11, SUB))
+        col.addView(top)
+
+        val list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        list.setPadding(0, dp(4f), 0, dp(6f))
+        chatList = list
+        val sc = ScrollView(this)
+        sc.isVerticalScrollBarEnabled = false
+        sc.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) hideKb()
+            false
+        }
+        sc.addView(list)
+        sc.setBackgroundColor(Color.TRANSPARENT)
+        col.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // 输入区：钉在底部，键盘弹出时随窗口上移，始终可见
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(0, dp(6f), 0, dp(2f))
+
+        val input = edit("说点什么…")
+        input.setSingleLine(true)
+        input.imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        fun doSend() {
+            val text = input.text.toString().trim()
+            if (text.isEmpty()) return
+            input.setText("")
+            val dev = Prefs.deviceCode(this)
+            val model = Build.MANUFACTURER + " " + Build.MODEL
+            val me = Wire.Msg(
+                "me" + System.currentTimeMillis(), System.currentTimeMillis(),
+                Wire.KIND_CHAT, dev, text, model
+            )
+            addChat(me)
+            Thread {
+                val ok = Wire.sendToSeller(dev, Wire.KIND_CHAT, text, model)
+                ui.post { if (!ok) toast("发送失败，检查网络后重试") }
+            }.start()
+        }
+
+        input.setOnEditorActionListener { _, actionId, event ->
+            val enter = event != null && event.keyCode == android.view.KeyEvent.KEYCODE_ENTER &&
+                    event.action == android.view.KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE || enter) {
+                doSend()
+                // 回车 / 输入法「发送」键：发完就收键盘，方便看刚才发的消息
+                hideKb()
+                true
+            } else false
+        }
+
+        val send = button("发送", ACCENT, Color.WHITE)
+        send.textSize = 15f
+        send.setOnClickListener {
+            // 点按钮发送：保留键盘，方便连着说几句
+            doSend()
+            input.requestFocus()
+        }
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.leftMargin = dp(8f)
+        row.addView(send, lp)
+        col.addView(row)
+
+        top.setOnClickListener { hideKb() }
+        renderChat()
+        pollChat(true)
+        openSubFixed("联系作者", col)
+        ui.postDelayed({ scrollChatBottom() }, 120)
+    }
+
+    private fun scrollChatBottom() {
+        val sc = (chatList?.parent as? ScrollView) ?: return
+        sc.post { sc.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    // ---------------- 二级页：激活 ----------------
+
+    private fun floatSummary(): String {
+        if (!Prefs.floatSpeed(this)) return "已关闭 · 启动代理后不显示"
+        val names = arrayOf("白", "绿", "蓝", "黄", "红")
+        val cn = names[Prefs.floatColor(this).coerceIn(0, 4)]
+        return "已开启 · 透明度 " + Prefs.floatAlpha(this) + "% · 大小 " + Prefs.floatScale(this) + "% · " + cn + "色"
+    }
+
+    private fun openFloatPage() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(14f), dp(6f), dp(14f), dp(24f))
+        val fp = LinearLayout(this)
+        fp.orientation = LinearLayout.HORIZONTAL
+        fp.gravity = Gravity.CENTER_VERTICAL
+        val ft = LinearLayout(this)
+        ft.orientation = LinearLayout.VERTICAL
+        ft.addView(tv("悬浮窗显示网速", 15, TXT, true))
+        ft.addView(tv("启动代理后显示桌面小条：上下行速度，可拖动", 11, SUB))
+        fp.addView(ft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val fOn = Prefs.floatSpeed(this)
+        val fsw = IosSwitch(this)
+        fsw.checked = fOn
+        fsw.onToggle = { on ->
+            if (!on) {
+                Prefs.setFloatSpeed(this, false)
+                NetFloat.hide()
+                openFloatPage()
+            } else if (!NetFloat.canFloat(this)) {
+                fsw.checked = false
+                toast("请允许「显示在其他应用上层」")
+                try {
+                    startActivityForResult(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")),
+                        REQ_OVERLAY
+                    )
+                } catch (e: Exception) {
+                    toast("请到系统设置里手动开启悬浮窗权限")
+                }
+            } else {
+                Prefs.setFloatSpeed(this, true)
+                if (AirportService.active) {
+                    NetFloat.show(this)
+                    toast("悬浮窗已开启，可拖动位置")
+                } else {
+                    toast("已开启，启动代理后自动显示")
+                }
+                openFloatPage()
+            }
+        }
+        fp.addView(fsw)
+        col.addView(gap(fp, 12f))
+
+        // 悬浮条样式：透明度 + 文字颜色（跟着开关一起用）
+        val st = LinearLayout(this)
+        st.orientation = LinearLayout.VERTICAL
+        st.addView(tv("悬浮条样式", 15, TXT, true))
+        st.addView(tv("进入本页时屏幕上已显示真实悬浮条，可直接调透明度、大小和字色看效果；退出本页自动收起，代理运行中则一直显示", 11, SUB))
+
+        val aHead = LinearLayout(this)
+        aHead.orientation = LinearLayout.HORIZONTAL
+        aHead.gravity = Gravity.CENTER_VERTICAL
+        aHead.addView(tv("透明度", 12, SUB), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val aVal = tv(Prefs.floatAlpha(this).toString() + "%", 12, ACCENT, true)
+        aHead.addView(aVal)
+        st.addView(gap(aHead, 6f))
+
+        val sb = android.widget.SeekBar(this)
+        sb.max = 70
+        sb.progress = (Prefs.floatAlpha(this) - 30).coerceIn(0, 70)
+        sb.progressTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+        sb.thumbTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+        sb.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                val v = 30 + progress
+                aVal.text = v.toString() + "%"
+                Prefs.setFloatAlpha(this@MainActivity, v)
+                NetFloat.restyle()
+                NetFloat.previewTouch(this@MainActivity)
+            }
+
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+        })
+        st.addView(sb)
+
+        st.addView(gap(tv("大小", 12, SUB), 14f))
+        val sHead = LinearLayout(this)
+        sHead.orientation = LinearLayout.HORIZONTAL
+        sHead.gravity = Gravity.CENTER_VERTICAL
+        sHead.addView(tv("拖动调整悬浮条大小", 11, SUB), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val sVal = tv(Prefs.floatScale(this).toString() + "%", 12, ACCENT, true)
+        sHead.addView(sVal)
+        st.addView(sHead)
+
+        val sb2 = android.widget.SeekBar(this)
+        sb2.max = 13
+        sb2.progress = ((Prefs.floatScale(this) - 70) / 10).coerceIn(0, 13)
+        sb2.progressTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+        sb2.thumbTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+        sb2.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                val v = 70 + progress * 10
+                sVal.text = v.toString() + "%"
+                Prefs.setFloatScale(this@MainActivity, v)
+                NetFloat.restyle()
+                NetFloat.previewTouch(this@MainActivity)
+            }
+
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+        })
+        st.addView(sb2)
+
+        st.addView(gap(tv("文字颜色", 12, SUB), 12f))
+        val cRow = LinearLayout(this)
+        cRow.orientation = LinearLayout.HORIZONTAL
+        val names = arrayOf("白", "绿", "蓝", "黄", "红")
+        for (i in names.indices) {
+            val on = Prefs.floatColor(this) == i
+            val col = NetFloat.COLORS[i]
+            val chip = tv(names[i], 12, if (on) col else SUB, on)
+            chip.gravity = Gravity.CENTER
+            chip.background = if (on) bgStroke(CARD2, 10f, col, 1.5f) else bgStroke(CARD2, 10f, LINE, 1f)
+            chip.setPadding(dp(8f), dp(8f), dp(8f), dp(8f))
+            chip.setOnClickListener {
+                Prefs.setFloatColor(this, i)
+                NetFloat.restyle()
+                NetFloat.previewTouch(this)
+                openFloatPage()
+            }
+            val lp2 = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            lp2.rightMargin = dp(8f)
+            cRow.addView(chip, lp2)
+        }
+        st.addView(cRow)
+        col.addView(gap(st, 12f))
+        openSub("悬浮窗网速", col)
+        inFloatPage = true
+        if (Prefs.floatSpeed(this)) NetFloat.previewShow(this) else NetFloat.hide()
+    }
+
+    private fun openActivate() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16f), dp(4f), dp(16f), dp(20f))
+        val pro = Prefs.isPro(this)
+
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.background = bgStroke(CARD, 16f, if (pro) GREEN else LINE, 1.2f)
+        box.setPadding(dp(16f), dp(16f), dp(16f), dp(16f))
+        box.addView(tv(if (pro) "当前已开通终身会员" else "输入激活码", 16, TXT, true))
+        box.addView(tv(if (pro) "如需换机，输入新的激活码可重新绑定" else "激活码与下方设备码一一对应", 11, SUB))
+
+        // 输入框直接放在标题下面，做得醒目一些：大字号、居中、描边带聚焦高亮
+        val codeInput = EditText(this)
+        codeInput.hint = "XXXX-XXXX-XXXX-XXXX"
+        codeInput.textSize = 17f
+        codeInput.setTextColor(TXT)
+        codeInput.setHintTextColor(SUB)
+        codeInput.gravity = Gravity.CENTER
+        codeInput.setSingleLine(true)
+        codeInput.letterSpacing = 0.08f
+        codeInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        codeInput.minHeight = dp(58f)
+        codeInput.background = bgStroke(CARD2, 12f, LINE, 1.6f)
+        codeInput.setPadding(dp(14f), dp(14f), dp(14f), dp(14f))
+        codeInput.setOnFocusChangeListener { _, has ->
+            codeInput.background = if (has) bgStroke(CARD2, 12f, ACCENT, 2f) else bgStroke(CARD2, 12f, LINE, 1.6f)
+        }
+        val inpLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        inpLp.topMargin = dp(12f)
+        box.addView(codeInput, inpLp)
+        col.addView(box)
+
+        col.addView(gap(tv("本机设备码", 13, TXT, true), 18f))
+        val code = Prefs.deviceCode(this)
+        val codeView = tv(code, 20, ACCENT, true)
+        codeView.background = bg(CARD2, 12f)
+        codeView.setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+        codeView.gravity = Gravity.CENTER
+        codeView.setOnClickListener {
+            copy(code)
+            toast("设备码已复制")
+        }
+        col.addView(gap(codeView, 14f))
+
+
+        val act = button("激活会员", ACCENT, Color.WHITE)
+        act.textSize = 15f
+        act.setOnClickListener {
+            val c = codeInput.text.toString().trim()
+            if (c.isEmpty()) {
+                toast("请输入激活码")
+                return@setOnClickListener
+            }
+            val until = Pay.verify(code, c)
+            if (until <= 0L) {
+                toast("激活码无效，请核对设备码是否一致")
+                return@setOnClickListener
+            }
+            if (until <= System.currentTimeMillis()) {
+                toast("激活码已过期")
+                return@setOnClickListener
+            }
+            // 被作者收回的设备：激活码永久失效，必须由作者先恢复
+            if (Prefs.revokedAt(this) > 0L) {
+                toast("该设备的授权已被作者收回，激活码已失效")
+                return@setOnClickListener
+            }
+            act.isEnabled = false
+            act.text = "校验中…"
+            Thread {
+                var blocked = 0L
+                try {
+                    // 联网复核撤销状态，防止清数据重装后重新激活
+                    val (msgs, _) = Wire.fetchFromSeller(code, 0)
+                    val ev = msgs.filter { it.kind == Wire.KIND_REVOKE || it.kind == Wire.KIND_RESTORE }
+                        .maxByOrNull { it.time }
+                    if (ev != null && ev.kind == Wire.KIND_REVOKE) blocked = ev.time
+                } catch (ignored: Throwable) {
+                }
+                ui.post {
+                    act.isEnabled = true
+                    act.text = "激活会员"
+                    if (blocked > 0L) {
+                        Prefs.setRevokedAt(this, blocked)
+                        Prefs.setRevokeSeen(this, blocked)
+                        Prefs.setProUntil(this, 0L)
+                        toast("激活码已被作者收回，无法激活")
+                        refreshOverview()
+                        return@post
+                    }
+                    Prefs.setRevokedAt(this, 0L)
+                    Prefs.setProUntil(this, until)
+                    toast("激活成功，已开通终身会员")
+                    openMember()
+                }
+            }.start()
+        }
+        col.addView(gap(act, 12f))
+
+        val help = tv("激活码是 16 位字母数字，中间带短横线，复制粘贴即可", 11, SUB)
+        col.addView(gap(help, 4f))
+        openSub("激活会员", col)
+    }
+
+    // ---------------- 权限 ----------------
+
+    private fun permSummary(): String {
+        val n = if (hasNotif()) "通知 已允许" else "通知 未允许"
+        val b = if (isIgnoringBattery()) "后台 白名单" else "后台 受限"
+        return "系统权限：$n · $b（点此申请）"
+    }
+
+    private fun hasNotif(): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return true
+        return checkSelfPermission("android.permission.POST_NOTIFICATIONS") == 0
+    }
+
+    private fun isIgnoringBattery(): Boolean {
+        return try {
+            val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+            pm.isIgnoringBatteryOptimizations(packageName)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun requestRuntimePerms() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 && !hasNotif()) {
+                requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2001)
+            } else {
+                toast("通知权限已就绪")
+            }
+        } catch (ignored: Exception) {
+        }
+        ui.postDelayed({ askBattery() }, 700)
+    }
+
+    private fun askBattery() {
+        if (isIgnoringBattery()) {
+            toast("已在电池优化白名单")
+            return
+        }
+        try {
+            val i = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            i.data = android.net.Uri.parse("package:$packageName")
+            startActivity(i)
+        } catch (ignored: Exception) {
+            try {
+                startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (e2: Exception) {
+                toast("请到系统设置中允许后台运行")
+            }
+        }
+    }
+
+    private fun openMiui() {
+        val cands = arrayOf(
+            "com.miui.securitycenter/com.miui.permcenter.autostart.AutoStartManagementActivity",
+            "com.miui.securitycenter/com.miui.powercenter.PowerSettings",
+            "com.miui.securitycenter/.MainActivity"
+        )
+        for (c in cands) {
+            try {
+                val i = Intent()
+                i.setClassName(c.substringBefore("/"), c.substringAfter("/"))
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+                return
+            } catch (ignored: Exception) {
+            }
+        }
+        try {
+            startActivity(
+                Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:$packageName")
+                )
+            )
+        } catch (ignored: Exception) {
+            toast("请手动在系统设置中允许自启动")
+        }
+    }
+
+    private fun buildSub(btn: TextView) {
+        if (nodes.isEmpty()) {
+            toast("还没有节点")
+            return
+        }
+        btn.text = "正在生成…"
+        Thread {
+            val yaml = Sub.build(nodes)
+            val f = Sub.save(filesDir, yaml)
+            val url = Sub.upload(f)
+            ui.post {
+                btn.text = "生成订阅地址"
+                if (url.startsWith("http")) {
+                    Prefs.setSubUrl(this, url)
+                    subLink?.setText(url)
+                    copy(url)
+                    toast("已生成并复制，72 小时有效")
+                } else {
+                    copy(yaml)
+                    toast("上传失败，已把订阅内容复制到剪贴板")
+                }
+            }
+        }.start()
+    }
+
+    private fun copy(s: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("airport", s))
+    }
+
+    /** 顶部浮条提示：放在状态栏下方，不挡底部操作区 */
+    private fun toast(s: String) {
+        try {
+            val decor = window?.decorView as? android.view.ViewGroup ?: return
+            var v = bannerView
+            if (v == null) {
+                val t = TextView(this)
+                t.setTextSize(13f)
+                t.setTextColor(Color.WHITE)
+                t.maxWidth = dp(320f)
+                t.setPadding(dp(16f), dp(11f), dp(16f), dp(11f))
+                t.background = bg(0xF01F2733.toInt(), 16f)
+                val lp = android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                lp.topMargin = statusBarHeight() + dp(10f)
+                t.layoutParams = lp
+                t.visibility = View.GONE
+                decor.addView(t)
+                bannerView = t
+                v = t
+            }
+            v.text = s
+            bannerHide?.let { ui.removeCallbacks(it) }
+            v.visibility = View.VISIBLE
+            v.alpha = 0f
+            v.animate().alpha(1f).setDuration(160).start()
+            val h = Runnable {
+                v.animate().alpha(0f).setDuration(200).withEndAction {
+                    v.visibility = View.GONE
+                }.start()
+            }
+            bannerHide = h
+            ui.postDelayed(h, 2600)
+        } catch (e: Exception) {
+            Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun statusBarHeight(): Int = try {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        if (id > 0) resources.getDimensionPixelSize(id) else dp(28f)
+    } catch (e: Exception) {
+        dp(28f)
+    }
+
+    // ---------------- 获取回调 ----------------
+
+    override fun onLog(line: String) {
+        ui.post { appendLog(line) }
+    }
+
+    override fun onProgress(pct: Int, stage: String) {
+        ui.post {
+            curPct = pct
+            curStage = stage
+            bar?.progress = pct
+            fetchPct?.text = "$pct%"
+            fetchStage?.text = stage
+            syncFetchBtn()
+        }
+    }
+
+    override fun onNode(n: Node) {
+        ui.post {
+            if (nodes.none { it.name == n.name }) nodes.add(n)
+            if (page == 1) renderNodes()
+            nodeHead?.text = "可用节点 ${nodes.size}"
+        }
+    }
+
+    override fun onDone(ok: List<Node>) {
+        ui.post {
+            // 合并后的完整列表已在服务里保存，这里重新读，保证历史节点不丢
+            val merged = Nodes.load(this)
+            if (merged.isNotEmpty()) nodes = merged
+            renderNodes()
+            refreshOverview()
+            appendLog("完成，共 ${nodes.size} 个节点（含历史）")
+            curPct = 100
+            curStage = "完成"
+            bar?.progress = 100
+            fetchPct?.text = "100%"
+            fetchStage?.text = "完成 · 共 ${nodes.size} 个节点"
+            if (FetchHub.lastSeconds > 0) fetchTime?.text = "总用时 ${FetchHub.lastSeconds} 秒"
+            // 说明卡上的节点数要跟着刷新，否则会一直显示上一批的数量
+            guideHolder?.let { gh -> gh.removeAllViews(); buildGuide(gh) }
+            ui.postDelayed({ syncFetchBtn() }, 300)
+        }
+    }
+
+    companion object {
+        private const val REQ_VPN = 1001
+        private const val REQ_OVERLAY = 1002
+        private var lastPage = 0
+    }
+}

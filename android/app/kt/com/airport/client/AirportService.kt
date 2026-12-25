@@ -1,0 +1,456 @@
+package com.airport.client
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import java.io.File
+
+class AirportService : VpnService() {
+
+    private var tun: ParcelFileDescriptor? = null
+    private var kernel: Kernel? = null
+    private var monitor: Thread? = null
+    private var cfgPath: String? = null
+
+    @Volatile
+    private var stopping = false
+
+    @Volatile
+    private var starting = false
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent != null && ACTION_STOP == intent.action) {
+            shuttingDown()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent != null && ACTION_SWITCH == intent.action) {
+            // 已连接状态下即时切换节点，不重建 VPN
+            val nm = intent.getStringExtra("name") ?: ""
+            if (nm.isNotEmpty()) {
+                Prefs.setSelectedNode(this, nm)
+                if (active && kernel != null) {
+                    Thread {
+                        try {
+                            if (kernel?.select("PROXY", nm) == true) {
+                                currentName = nm
+                                currentDelay = -1
+                                notifyForeground(nm + " · 已切换")
+                            }
+                        } catch (ignored: Throwable) {
+                        }
+                    }.start()
+                }
+            }
+            return START_STICKY
+        }
+        // 主线程只做前台化，避免 establish / waitReady 阻塞导致 ANR
+        notifyForeground("正在启动…")
+        if (active || starting) return START_STICKY
+        starting = true
+        startingUp = true
+        Thread {
+            try {
+                startVpn()
+            } catch (t: Throwable) {
+                lastError = "启动异常：$t"
+                Log.e("AirPort", "start fail", t)
+                try {
+                    shuttingDown()
+                } catch (ignored: Exception) {
+                }
+                stopSelf()
+            } finally {
+                starting = false
+                startingUp = false
+            }
+        }.start()
+        return START_STICKY
+    }
+
+    private fun slog(msg: String) {
+        try {
+            val lf = File(getExternalFilesDir(null) ?: filesDir, "service.log")
+            if (lf.length() > 256 * 1024) lf.delete()
+            lf.appendText(
+                java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date()) + " " + msg + "\n"
+            )
+        } catch (ignored: Exception) {
+        }
+    }
+
+    private var channelReady = false
+
+    private fun notifyForeground(text: String) {
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (!channelReady && Build.VERSION.SDK_INT >= 26) {
+            val ch = NotificationChannel(CHANNEL, "AirPort 连接状态", NotificationManager.IMPORTANCE_LOW)
+            ch.setShowBadge(false)
+            nm.createNotificationChannel(ch)
+            channelReady = true
+        }
+        val pi = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+        )
+        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
+        b.setContentTitle("AirPort 已连接")
+            .setContentText(text)
+            .setSmallIcon(R.drawable.notif)
+            .setOngoing(true)
+            .setContentIntent(pi)
+        startForeground(NOTIFY_ID, b.build())
+    }
+
+    private fun startVpn() {
+        if (active) return
+        lastError = ""
+        try {
+            notifyForeground("正在启动…")
+            val nodes = Nodes.load(this@AirportService)
+            if (nodes.isEmpty()) {
+                lastError = "还没有可用节点，请先获取"
+                notifyForeground(lastError)
+                stopSelf()
+                return
+            }
+            val want = Prefs.selectedNode(this)
+            var pick = nodes[0]
+            if (Prefs.autoPick(this@AirportService) || want.isEmpty()) {
+                val fastest = nodes.filter { it.speed > 0 }.maxByOrNull { it.speed }
+                val lowest = nodes.filter { it.delay > 0 }.minByOrNull { it.delay }
+                pick = fastest ?: lowest ?: nodes[0]
+                slog("auto pick=" + pick.name)
+            } else {
+                for (n in nodes) if (n.name == want) {
+                    pick = n
+                    break
+                }
+            }
+
+            val dir = File(filesDir, "run").apply { mkdirs() }
+            val cfg = File(dir, "run.yaml")
+            Rules.ensure(this@AirportService)
+            val ruleList = Rules.build(this@AirportService)
+            slog("rules=" + ruleList.size + " geo=" + Rules.geoReady(this@AirportService))
+            cfg.writeText(
+                Kernel.buildConfig(nodes, "PROXY", 7891, 9091, "airport", ruleList),
+                Charsets.UTF_8
+            )
+
+            cfgPath = cfg.absolutePath
+            slog("config written, start kernel")
+            val k = Kernel(9091, "airport")
+            if (!k.start(this, dir, cfg.absolutePath)) {
+                lastError = "内核启动失败"
+                notifyForeground(lastError)
+                stopSelf()
+                return
+            }
+            kernel = k
+            // 切换失败时内核会留在组内第一个节点，界面必须反映真实节点
+            if (!k.selectVerified("PROXY", pick.name)) {
+                val real = k.current("PROXY")
+                slog("select " + pick.name + " failed, real=" + real)
+                if (real != null && real.isNotEmpty()) pick = nodes.firstOrNull { it.name == real } ?: pick
+            }
+            currentName = pick.name
+            currentDelay = pick.delay
+
+            val builder = Builder()
+            builder.setSession("AirPort")
+            builder.setMtu(8500)
+            builder.addAddress("198.18.0.1", 30)
+            builder.addRoute("0.0.0.0", 0)
+            builder.addDnsServer("223.5.5.5")
+            builder.addDnsServer("119.29.29.29")
+            try {
+                builder.addDisallowedApplication(packageName)
+            } catch (ignored: Exception) {
+            }
+            // 自定义排除的应用：这些 App 的流量不经过 VPN
+            for (pkg in Prefs.excludeApps(this@AirportService)) {
+                try {
+                    builder.addDisallowedApplication(pkg)
+                } catch (ignored: Exception) {
+                }
+            }
+            slog("kernel ready, establish vpn")
+            tun = builder.establish()
+            slog("establish result=" + (tun != null))
+            if (tun == null) {
+                lastError = "VPN 建立被拒绝"
+                k.stop()
+                notifyForeground(lastError)
+                stopSelf()
+                return
+            }
+
+            try {
+                File(getExternalFilesDir(null) ?: filesDir, "hev.log").takeIf { it.length() > 512 * 1024 }?.delete()
+            } catch (ignored: Throwable) {
+            }
+            val tcfg = File(dir, "tunnel.yaml")
+            tcfg.writeText(
+                "tunnel:\n  mtu: 8500\n  ipv4: 198.18.0.1\n" +
+                        "socks5:\n  port: 7891\n  address: 127.0.0.1\n  udp: 'udp'\n" +
+                        "misc:\n  task-stack-size: 20480\n  tcp-buffer-size: 128\n  log-level: error\n  log-file: " +
+                        File(getExternalFilesDir(null) ?: filesDir, "hev.log").absolutePath + "\n", Charsets.UTF_8
+            )
+
+            // hev 的 TProxyStartService 内部是阻塞式主循环，必须放到独立线程，靠 TProxyIsRunning 判断是否起来
+            val tfd = tun!!.fd
+            val tpath = tcfg.absolutePath
+            var ok = false
+            Thread {
+                try {
+                    val r = Tunnel.TProxyStartService(tpath, tfd)
+                    slog("tproxy thread exit=" + r)
+                } catch (t: Throwable) {
+                    slog("tproxy thread error: " + t)
+                }
+            }.start()
+            for (i in 0 until 50) {
+                Thread.sleep(100)
+                try {
+                    if (Tunnel.TProxyIsRunning()) {
+                        ok = true
+                        break
+                    }
+                } catch (t: Throwable) {
+                    slog("isRunning error: " + t)
+                    break
+                }
+            }
+            slog("tproxy running=" + ok)
+            if (!ok) {
+                lastError = "隧道启动失败"
+                tun?.close()
+                k.stop()
+                notifyForeground(lastError)
+                stopSelf()
+                return
+            }
+            active = true
+            connectedAt = System.currentTimeMillis()
+            NetFloat.attach(this)
+            slog("vpn up, node=" + pick.name)
+            notifyForeground("当前节点 ${pick.name}")
+            startMonitor()
+        } catch (e: Throwable) {
+            lastError = "启动异常：$e"
+            Log.e("AirPort", "start fail", e)
+            shuttingDown()
+            stopSelf()
+        }
+    }
+
+    private fun startMonitor() {
+        monitor = Thread {
+            var tick = 0
+            var lastRx = -1L
+            var lastTx = -1L
+            var smooth = 0.0
+            var smoothUp = 0.0
+            var lastSwitchAt = 0L
+            while (!stopping && active) {
+                try {
+                    Thread.sleep(1000)
+                    tick++
+                    try {
+                        val st = Tunnel.TProxyGetStats()
+                        if (st != null && st.size >= 4) {
+                            val tx = st[1]
+                            val rx = st[3]
+                            if (lastRx >= 0 && rx >= lastRx && tx >= lastTx) {
+                                val d = (rx - lastRx).toDouble() / 1024.0
+                                val u = (tx - lastTx).toDouble() / 1024.0
+                                smooth = smooth * 0.5 + d * 0.5
+                                smoothUp = smoothUp * 0.5 + u * 0.5
+                                if (smooth < 0.6) smooth = 0.0
+                                if (smoothUp < 0.6) smoothUp = 0.0
+                            }
+                            lastRx = rx
+                            lastTx = tx
+                            totalDown = rx
+                            totalUp = tx
+                            downSpeed = smooth
+                            upSpeed = smoothUp
+                        }
+                    } catch (ignored: Throwable) {
+                    }
+
+                    // 免费版单次时长上限 30 分钟，到点自动断开
+                    if (!Prefs.isPro(this@AirportService) && connectedAt > 0) {
+                        val used = System.currentTimeMillis() - connectedAt
+                        val limitMs = 30L * 60L * 1000L
+                        if (used >= limitMs) {
+                            slog("free 30min limit reached, shutting down")
+                            Prefs.setFreeExpired(this@AirportService, true)
+                            shuttingDown()
+                            stopSelf()
+                            break
+                        } else if (used >= limitMs - 60_000L && tick % 30 == 0) {
+                            notifyForeground("免费版剩 1 分钟 · " + speedText())
+                        }
+                    }
+
+                    // 内核看门狗：mihomo 被系统清理后 VPN 仍在，流量会黑洞，必须自愈
+                    if (tick % 5 == 0 && active) {
+                        val wk = kernel
+                        if (wk != null && !wk.alive()) {
+                            var ok = false
+                            try {
+                                val cp = cfgPath
+                                if (cp != null) {
+                                    val runDir = File(cp).parentFile
+                                    if (runDir != null) ok = wk.start(this@AirportService, runDir, cp)
+                                    if (ok && currentName.isNotEmpty()) ok = wk.selectVerified("PROXY", currentName)
+                                }
+                            } catch (ignored: Throwable) {
+                            }
+                            slog("kernel watchdog restart=" + ok)
+                            if (!ok) {
+                                lastError = "内核异常退出，已停止"
+                                notifyForeground(lastError)
+                                shuttingDown()
+                                stopSelf()
+                                break
+                            }
+                        }
+                    }
+
+                    if (tick % 30 == 0) {
+                        val k = kernel
+                        if (k != null) {
+                            val cur = k.current("PROXY")
+                            if (cur != null) currentName = cur
+                            val d = k.delay(currentName, 2500)
+                            currentDelay = d
+                            if (Prefs.autoSwitch(this@AirportService)) {
+                                val limit = Prefs.switchBelow(this@AirportService)
+                                val now = System.currentTimeMillis()
+                                // 60 秒冷却，避免每 8 秒抖动式换节点
+                                if ((d < 0 || d > limit) && now - lastSwitchAt > 60000) {
+                                    val nodes = Nodes.load(this@AirportService)
+                                    var best: Node? = null
+                                    for (n in nodes) {
+                                        if (n.name == currentName) continue
+                                        if (best == null || n.speed > best.speed) best = n
+                                    }
+                                    // 只有明显更优（速度高 20% 以上）才切
+                                    val curSpeed = nodes.firstOrNull { it.name == currentName }?.speed ?: 0.0
+                                    if (best != null && best.speed > curSpeed * 1.2 && k.select("PROXY", best.name)) {
+                                        currentName = best.name
+                                        currentDelay = best.delay
+                                        Prefs.setSelectedNode(this@AirportService, best.name)
+                                        lastSwitchAt = now
+                                        slog("auto switch -> ${best.name} (delay=$d)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (tick % 3 == 0) {
+                        notifyForeground(currentName + " · " + speedText())
+                    }
+                } catch (ie: InterruptedException) {
+                    break
+                } catch (ignored: Exception) {
+                }
+            }
+        }
+        monitor?.start()
+    }
+
+    private fun speedText(): String {
+        val d = downSpeed
+        val u = upSpeed
+        val ds = if (d >= 1024) String.format(java.util.Locale.ROOT, "%.1f MB/s", d / 1024) else String.format(java.util.Locale.ROOT, "%.0f KB/s", d)
+        val us = if (u >= 1024) String.format(java.util.Locale.ROOT, "%.1f MB/s", u / 1024) else String.format(java.util.Locale.ROOT, "%.0f KB/s", u)
+        return "↓ $ds  ↑ $us"
+    }
+
+    private fun shuttingDown() {
+        stopping = true
+        active = false
+        NetFloat.detach()
+        try {
+            Tunnel.TProxyStopService()
+        } catch (ignored: Throwable) {
+        }
+        try {
+            tun?.close()
+        } catch (ignored: Exception) {
+        }
+        tun = null
+        kernel?.stop()
+        kernel = null
+        monitor?.interrupt()
+        stopForeground(true)
+    }
+
+    override fun onRevoke() {
+        shuttingDown()
+        stopSelf()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        shuttingDown()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_START = "com.airport.client.START"
+        const val ACTION_STOP = "com.airport.client.STOP"
+        const val ACTION_SWITCH = "com.airport.client.SWITCH"
+        const val CHANNEL = "airport_vpn"
+        const val NOTIFY_ID = 1001
+
+        @Volatile
+        var active = false
+
+        @Volatile
+        var currentName = ""
+
+        @Volatile
+        var currentDelay = -1
+
+        @Volatile
+        var currentSpeed = 0.0
+
+        @Volatile
+        var downSpeed = 0.0
+
+        @Volatile
+        var upSpeed = 0.0
+
+        @Volatile
+        var totalDown = 0L
+
+        @Volatile
+        var totalUp = 0L
+
+        @Volatile
+        var connectedAt = 0L
+
+        @Volatile
+        var lastError = ""
+
+        @Volatile
+        var startingUp = false
+
+        fun consumeError(): String {
+            val e = lastError
+            lastError = ""
+            return e
+        }
+    }
+}

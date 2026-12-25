@@ -1,0 +1,355 @@
+package com.airport.client
+
+import android.content.Context
+import android.util.Log
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URL
+import java.net.URLEncoder
+
+/** mihomo 内核进程与 REST 控制 */
+class Kernel(val ctrlPort: Int, val secret: String) {
+
+    var proc: Process? = null
+
+    fun start(ctx: Context, home: File, cfgPath: String): Boolean {
+        return try {
+            val bin = ensureBinary(ctx)
+            home.mkdirs()
+            val pb = ProcessBuilder(bin.absolutePath, "-d", home.absolutePath, "-f", cfgPath)
+            // Go 运行时的内存约束：软上限 + 更积极的回收，减少常驻内存与后台被杀概率
+            try {
+                val env = pb.environment()
+                env["GOMEMLIMIT"] = "192MiB"
+                env["GOGC"] = "100"
+                env["GODEBUG"] = "madvdontneed=1"
+            } catch (ignored: Throwable) {
+            }
+            pb.redirectErrorStream(true)
+            val p = pb.start()
+            proc = p
+            Thread {
+                try {
+                    BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8)).use { br ->
+                        var line = br.readLine()
+                        while (line != null) {
+                            Log.w(TAG, line)
+                            line = br.readLine()
+                        }
+                    }
+                } catch (ignored: Exception) {
+                }
+            }.start()
+            waitReady(9000)
+        } catch (e: Exception) {
+            Log.e(TAG, "start fail", e)
+            dlog(ctx, "start fail: " + e)
+            false
+        }
+    }
+
+    fun alive(): Boolean {
+        val p = proc ?: return false
+        return try {
+            p.exitValue()
+            false
+        } catch (e: IllegalThreadStateException) {
+            true
+        }
+    }
+
+    fun waitReady(ms: Int): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            val p = proc
+            if (p != null) {
+                try {
+                    p.exitValue()
+                    return false
+                } catch (ignored: IllegalThreadStateException) {
+                }
+            }
+            val v = http("http://127.0.0.1:$ctrlPort/version", secret, 1200)
+            if (v != null && v.contains("version")) return true
+            try {
+                Thread.sleep(220)
+            } catch (ignored: InterruptedException) {
+            }
+        }
+        return false
+    }
+
+    fun stop() {
+        try {
+            proc?.destroy()
+        } catch (ignored: Exception) {
+        }
+        proc = null
+    }
+
+    fun select(group: String, name: String): Boolean {
+        return try {
+            if (name.contains("/")) return false
+            val body = "{\"name\":\"" + name.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}"
+            val r = put("http://127.0.0.1:$ctrlPort/proxies/" + URLEncoder.encode(group, "UTF-8"), body, 3000)
+            r != null && !r.contains("\"message\"")
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** 切换并复核：mihomo 偶尔返回成功但实际未生效，复核失败再补切一次 */
+    fun selectVerified(group: String, name: String): Boolean {
+        if (!select(group, name)) return false
+        val cur = current(group)
+        if (cur == null || cur == name) return true
+        return select(group, name) && current(group) == name
+    }
+
+    fun current(group: String): String? {
+        val r = http("http://127.0.0.1:$ctrlPort/proxies/" + URLEncoder.encode(group, "UTF-8"), secret, 2000) ?: return null
+        val i = r.indexOf("\"now\":")
+        if (i < 0) return null
+        val s = r.indexOf('"', i + 6)
+        if (s < 0) return null
+        val e = r.indexOf('"', s + 1)
+        if (e < 0) return null
+        return r.substring(s + 1, e)
+    }
+
+    fun delay(name: String, timeoutMs: Int): Int {
+        return try {
+            val url = "http://127.0.0.1:$ctrlPort/proxies/" + URLEncoder.encode(name, "UTF-8") +
+                    "/delay?timeout=" + timeoutMs + "&url=" +
+                    URLEncoder.encode("http://www.gstatic.com/generate_204", "UTF-8")
+            val r = http(url, secret, timeoutMs + 2500) ?: return -1
+            val i = r.indexOf("\"delay\":")
+            if (i < 0) return -1
+            var j = i + 8
+            val sb = StringBuilder()
+            while (j < r.length && r[j].isDigit()) {
+                sb.append(r[j])
+                j++
+            }
+            if (sb.isEmpty()) -1 else sb.toString().toInt()
+        } catch (e: Exception) {
+            -1
+        }
+    }
+
+    private fun put(url: String, body: String, timeoutMs: Int): String? {
+        var c: HttpURLConnection? = null
+        return try {
+            c = URL(url).openConnection() as HttpURLConnection
+            c.requestMethod = "PUT"
+            c.doOutput = true
+            c.connectTimeout = timeoutMs
+            c.readTimeout = timeoutMs
+            c.setRequestProperty("Content-Type", "application/json")
+            if (secret.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer $secret")
+            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = c.responseCode
+            val ins = if (code >= 400) c.errorStream else c.inputStream
+            if (ins == null) "" else BufferedReader(InputStreamReader(ins, Charsets.UTF_8)).use { br ->
+                val sb = StringBuilder()
+                var l = br.readLine()
+                while (l != null) {
+                    sb.append(l)
+                    l = br.readLine()
+                }
+                sb.toString()
+            }
+        } catch (e: Exception) {
+            null
+        } finally {
+            c?.disconnect()
+        }
+    }
+
+    companion object {
+        const val TAG = "AirPortKernel"
+
+        private fun dlog(ctx: Context, s: String) {
+            try {
+                File(ctx.getExternalFilesDir(null), "kernel.log").appendText(s + "\n")
+            } catch (ignored: Exception) {
+            }
+        }
+
+        fun ensureBinary(ctx: Context): File {
+            val libDir = ctx.applicationInfo.nativeLibraryDir
+            val lib = File(libDir, "libmihomo.so")
+            dlog(ctx, "libDir=" + libDir + " exists=" + lib.exists() + " len=" + lib.length())
+            if (lib.exists() && lib.length() > 1000000L) {
+                try { lib.setExecutable(true, false) } catch (ignored: Exception) {}
+                dlog(ctx, "useLib canExec=" + lib.canExecute())
+                if (lib.canExecute()) return lib
+            }
+            val bin = File(ctx.filesDir, "bin/mihomo")
+            bin.parentFile?.mkdirs()
+            if (!bin.exists() || bin.length() < 1000000L) {
+                val raw = java.util.zip.GZIPInputStream(ctx.assets.open("kernel/mihomo.gz"), 65536)
+                raw.use { ins ->
+                    FileOutputStream(bin).use { out ->
+                        val buf = ByteArray(65536)
+                        var n = ins.read(buf)
+                        while (n > 0) {
+                            out.write(buf, 0, n)
+                            n = ins.read(buf)
+                        }
+                    }
+                }
+            }
+            bin.setExecutable(true, false)
+            dlog(ctx, "fallback=" + bin.absolutePath + " canExec=" + bin.canExecute() + " len=" + bin.length())
+            return bin
+        }
+
+        fun http(url: String, secret: String, timeoutMs: Int): String? {
+            var c: HttpURLConnection? = null
+            return try {
+                c = URL(url).openConnection() as HttpURLConnection
+                c.connectTimeout = timeoutMs
+                c.readTimeout = timeoutMs
+                c.setRequestProperty("Accept", "application/json")
+                if (secret.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer $secret")
+                val code = c.responseCode
+                val ins = if (code >= 400) c.errorStream else c.inputStream
+                if (ins == null) null else BufferedReader(InputStreamReader(ins, Charsets.UTF_8)).use { br ->
+                    val sb = StringBuilder()
+                    var l = br.readLine()
+                    while (l != null) {
+                        sb.append(l)
+                        l = br.readLine()
+                    }
+                    sb.toString()
+                }
+            } catch (e: Exception) {
+                null
+            } finally {
+                c?.disconnect()
+            }
+        }
+
+        /** 通过本地代理真实下载，返回 KB/s */
+        fun speed(proxyPort: Int, bytes: Int, timeoutMs: Int, earlyMinKBps: Double = 0.0): Double {
+            var c: HttpURLConnection? = null
+            return try {
+                val p = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort))
+                val u = URL("http://speed.cloudflare.com/__down?bytes=$bytes")
+                c = u.openConnection(p) as HttpURLConnection
+                c.connectTimeout = 6000
+                c.readTimeout = timeoutMs
+                c.setRequestProperty("User-Agent", "AirPort/1.0")
+                val t0 = System.currentTimeMillis()
+                var total = 0L
+                c.inputStream.use { ins ->
+                    val buf = ByteArray(32768)
+                    val deadline = t0 + timeoutMs
+                    // 首块数据 1.5 秒还没到就直接判死，省下整整一个超时的空等
+                    val holder = arrayOfNulls<Int>(1)
+                    val reader = Thread {
+                        try { holder[0] = ins.read(buf) } catch (t: Throwable) { holder[0] = -1 }
+                    }
+                    reader.isDaemon = true
+                    reader.start()
+                    reader.join(1500)
+                    val first = holder[0]
+                    if (first == null) {
+                        try { c.disconnect() } catch (ignored: Throwable) {}
+                        return 0.0
+                    }
+                    var n: Int = first
+                    while (n > 0) {
+                        total += n
+                        val el = System.currentTimeMillis() - t0
+                        if (System.currentTimeMillis() > deadline) break
+                        // 明显达不到达标线的节点不必耗满整个预算
+                        if (earlyMinKBps > 0 && el > 2000 && total / 1024.0 / (el / 1000.0) < earlyMinKBps / 3.0) break
+                        n = ins.read(buf)
+                    }
+                }
+                var dt = System.currentTimeMillis() - t0
+                if (dt < 50) dt = 50
+                total / 1024.0 / (dt / 1000.0)
+            } catch (e: Exception) {
+                0.0
+            } finally {
+                c?.disconnect()
+            }
+        }
+
+        fun buildConfig(
+            nodes: List<Node>,
+            groupName: String,
+            mixedPort: Int,
+            ctrlPort: Int,
+            secret: String,
+            rules: List<String>? = null
+        ): String {
+            val sb = StringBuilder()
+            sb.append("mixed-port: ").append(mixedPort).append("\n")
+            sb.append("allow-lan: false\n")
+            sb.append("bind-address: 127.0.0.1\n")
+            sb.append("mode: rule\n")
+            sb.append("log-level: warning\n")
+            sb.append("ipv6: false\n")
+            sb.append("unified-delay: true\n")
+            sb.append("tcp-concurrent: true\n")
+            sb.append("find-process-mode: off\n")
+            sb.append("geo-auto-update: false\n")
+            sb.append("keep-alive-interval: 30\n")
+            sb.append("keep-alive-idle: 600\n")
+            sb.append("profile:\n  store-selected: false\n  store-fakeip: false\n")
+            sb.append("external-controller: 127.0.0.1:").append(ctrlPort).append("\n")
+            if (secret.isNotEmpty()) sb.append("secret: \"").append(secret).append("\"\n")
+            sb.append("dns:\n  enable: true\n  ipv6: false\n  use-hosts: false\n  enhanced-mode: redir-host\n")
+            sb.append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
+            sb.append("  proxy-server-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
+            sb.append("  nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n    - 8.8.8.8\n")
+            sb.append("sniffer:\n")
+            sb.append("  enable: true\n")
+            sb.append("  parse-pure-ip: true\n")
+            sb.append("  override-destination: true\n")
+            sb.append("  sniff:\n")
+            sb.append("    TLS:\n      ports: [443, 8443]\n")
+            sb.append("    HTTP:\n      ports: [80, 8080-8880]\n      override-destination: true\n")
+            sb.append("    QUIC:\n      ports: [443, 8443]\n")
+            sb.append("  skip-domain:\n")
+            sb.append("    - \"+.push.apple.com\"\n")
+            sb.append("    - \"Mijia Cloud\"\n")
+            sb.append("proxies:\n")
+            for (n in nodes) sb.append(indentBlock(n.block)).append("\n")
+            sb.append("proxy-groups:\n")
+            sb.append("  - name: ").append(groupName).append("\n")
+            sb.append("    type: select\n")
+            sb.append("    proxies:\n")
+            for (n in nodes) sb.append("      - ").append(n.name).append("\n")
+            sb.append("rules:\n")
+            if (rules != null) {
+                for (r in rules) sb.append("  - ").append(r).append("\n")
+            }
+            sb.append("  - MATCH,").append(groupName).append("\n")
+            return sb.toString()
+        }
+
+        fun indentBlock(block: String): String {
+            val sb = StringBuilder()
+            val lines = block.replace("\r", "").split("\n")
+            var first = true
+            for (raw in lines) {
+                val l = if (first) raw.trim() else raw
+                first = false
+                if (l.trim().isEmpty()) continue
+                sb.append("  ").append(l).append("\n")
+            }
+            if (sb.isNotEmpty()) sb.setLength(sb.length - 1)
+            return sb.toString()
+        }
+    }
+}
