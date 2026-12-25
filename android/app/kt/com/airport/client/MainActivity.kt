@@ -362,6 +362,13 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
         head.setPadding(dp(18f), dp(14f), dp(18f), dp(6f))
+        // 左上角标志：和电脑端、桌面图标同一枚（白底 + 近黑纸飞机）
+        val logo = android.widget.ImageView(this)
+        logo.setImageResource(R.mipmap.ic_launcher_fg)
+        logo.scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        val logoLp = LinearLayout.LayoutParams(dp(30f), dp(30f))
+        logoLp.rightMargin = dp(8f)
+        head.addView(logo, logoLp)
         head.addView(tv("AirPort", 22, TXT, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         // 右上角「获取中 xx%」胶囊：点一下回到获取页看进度
         val hs = tv("", 12, Color.WHITE, true)

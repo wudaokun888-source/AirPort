@@ -10,7 +10,7 @@ $refs = @('System.dll','System.Core.dll','System.Windows.Forms.dll','System.Draw
         ForEach-Object { "/r:$fw\$_" }
 
 # MakeIcon.cs 是单独生成 app.ico 的小工具，自带 Main，不能一起编进主程序
-$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs') |
+$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs') |
        ForEach-Object { Join-Path $here $_ }
 
 $res = @()

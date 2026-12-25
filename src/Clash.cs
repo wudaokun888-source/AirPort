@@ -12,6 +12,7 @@ namespace NodePilot
     public partial class MainForm
     {
         PillButton navHome, navNodes, navFetch, navSet;
+        PictureBox logoNav;
         Card cardNav, cardCountry, cardFetch;
         Label lbBrand, lbNavCap, lbCountryCap, lbFetchTip, lbFetchStat, lbPowerHint, lbFetchTitle, lbNavFoot, lbAbout, lbFetchPct;
         Label lbSubTitle, lbSubNote;
@@ -32,7 +33,7 @@ namespace NodePilot
         int page = 0;
         NotifyIcon tray;
 
-        const int NAVW = 152;
+        const int NAVW = 172;
 
         void BuildClash()
         {
@@ -42,10 +43,16 @@ namespace NodePilot
             cardNav = new Card(); cardNav.Radius = 16f; cardNav.UseShadow = false;
             Controls.Add(cardNav);
 
-            lbBrand = Mk("AirPort", 12.5f, true, Ui.Txt);
+            logoNav = new PictureBox();
+            logoNav.SizeMode = PictureBoxSizeMode.Zoom;
+            logoNav.BackColor = Color.Transparent;
+            logoNav.Image = LogoBitmap(96);
+            cardNav.Controls.Add(logoNav);
+
+            lbBrand = Mk("AirPort", 15f, true, Ui.Txt);
             cardNav.Controls.Add(lbBrand);
 
-            lbNavCap = Mk("免费节点 · 自动筛选", 8f, false, Ui.Sub2);
+            lbNavCap = Mk("免费节点 · 自动筛选", 8.5f, false, Ui.Sub2);
             cardNav.Controls.Add(lbNavCap);
 
             navHome = Nav("概览"); navHome.Click += delegate { SetPage(0); };
@@ -53,7 +60,7 @@ namespace NodePilot
             navFetch = Nav("获取"); navFetch.Click += delegate { SetPage(2); };
             navSet = Nav("设置"); navSet.Click += delegate { SetPage(3); };
 
-            lbNavFoot = Mk("节点 0 个 · 自动切换 开", 8f, false, Ui.Sub2);
+            lbNavFoot = Mk("节点 0 个 · 自动切换 开", 8.5f, false, Ui.Sub2);
             cardNav.Controls.Add(lbNavFoot);
 
             // ---------------- 大开关 ----------------
@@ -191,7 +198,7 @@ namespace NodePilot
             FillCountries();
             UpdatePower();
 
-            lbAbout = Mk("AirPort 1.15 · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
+            lbAbout = Mk("AirPort 1.16 · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
             cardSet.Controls.Add(lbAbout);
         }
 
@@ -202,9 +209,22 @@ namespace NodePilot
             b.Style = PillButton.Kind.Nav;
             b.Radius = 12f;
             b.BackColor = Color.White;
-            b.Font = Ui.F(10f, false);
+            b.UseOwnFont = true;
+            b.Font = Ui.F(12f, true);
             cardNav.Controls.Add(b);
             return b;
+        }
+
+        // 侧栏标志：和 exe 图标、安卓桌面图标同一套绘制
+        static Bitmap LogoBitmap(int s)
+        {
+            Bitmap bmp = new Bitmap(s, s);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent);
+                IconArt.Draw(g, new RectangleF(s * 0.06f, s * 0.06f, s * 0.88f, s * 0.88f));
+            }
+            return bmp;
         }
 
         void BuildTray()
@@ -295,8 +315,7 @@ namespace NodePilot
                         lbSpeedNum.Text = "384"; lbSpeedCap.Text = "KB/s · 实时速度";
                         Application.DoEvents();
                     }
-                    Application.DoEvents();
-                    System.Threading.Thread.Sleep(150);
+                    for (int w = 0; w < 26; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }   // 泵消息，等列表淡入动画跑完
                     using (Bitmap bmp = new Bitmap(Width, Height))
                     {
                         DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
@@ -629,18 +648,19 @@ namespace NodePilot
 
             // 侧边导航
             cardNav.SetBounds(pad, 44, NAVW, h - 44 - pad);
-            lbBrand.SetBounds(18, 16, NAVW - 30, 26);
-            lbNavCap.SetBounds(18, 42, NAVW - 30, 18);
-            int ny = 74, nw = NAVW - 24, nh = 42;
+            logoNav.SetBounds(14, 12, 42, 42);
+            lbBrand.SetBounds(62, 12, NAVW - 72, 28);
+            lbNavCap.SetBounds(16, 50, NAVW - 32, 16);
+            int ny = 74, nw = NAVW - 24, nh = 46;
             navHome.SetBounds(12, ny, nw, nh);
-            navNodes.SetBounds(12, ny + 48, nw, nh);
-            navFetch.SetBounds(12, ny + 96, nw, nh);
-            navSet.SetBounds(12, ny + 144, nw, nh);
-            lbNavFoot.SetBounds(18, cardNav.Height - 56, NAVW - 30, 42);
-            navHome.Style = page == 0 ? PillButton.Kind.Tinted : PillButton.Kind.Nav;
-            navNodes.Style = page == 1 ? PillButton.Kind.Tinted : PillButton.Kind.Nav;
-            navFetch.Style = page == 2 ? PillButton.Kind.Tinted : PillButton.Kind.Nav;
-            navSet.Style = page == 3 ? PillButton.Kind.Tinted : PillButton.Kind.Nav;
+            navNodes.SetBounds(12, ny + 52, nw, nh);
+            navFetch.SetBounds(12, ny + 104, nw, nh);
+            navSet.SetBounds(12, ny + 156, nw, nh);
+            lbNavFoot.SetBounds(16, cardNav.Height - 58, NAVW - 28, 44);
+            navHome.Style = page == 0 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
+            navNodes.Style = page == 1 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
+            navFetch.Style = page == 2 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
+            navSet.Style = page == 3 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
 
             int x0 = pad + NAVW + 12;
             int cw = w - x0 - pad;
@@ -794,5 +814,8 @@ namespace NodePilot
         }
     }
 }
+
+
+
 
 

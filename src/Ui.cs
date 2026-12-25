@@ -406,7 +406,7 @@ namespace NodePilot
     // ---------------- 胶囊按钮 ----------------
     class PillButton : Control
     {
-        public enum Kind { Primary, Tinted, Gray, Plain, Danger, Nav }
+        public enum Kind { Primary, Tinted, Gray, Plain, Danger, Nav, NavOn }
 
         Kind kind = Kind.Gray;
         float hover = 0f, press = 0f;
@@ -418,6 +418,7 @@ namespace NodePilot
         public bool Square = false;     // true：直角矩形（不留圆角）
         public bool Small = false;
         public bool Big = false;
+        public bool UseOwnFont = false;   // true：用控件自己的 Font，不再按 Kind 强制字号
         public float Progress = -1f;   // 0~1：进度（文字百分比 + 边框进度环）
         public bool Busy = false;      // 进度环：沿边框按进度顺时针填充，红 → 绿
         float shownP = 0f;             // 平滑后的显示进度
@@ -515,9 +516,17 @@ namespace NodePilot
             }
             else if (kind == Kind.Nav)
             {
-                fill = Ui.Lerp(BackColor, Color.FromArgb(238, 238, 243), hover * 0.9f);
-                fill = Ui.Lerp(fill, Color.FromArgb(228, 228, 234), press * 0.9f);
-                text = Ui.Txt;
+                // 未选中：浅灰色块，文字深一点，比原来的透明底好看也更好点
+                fill = Ui.Lerp(Color.FromArgb(244, 245, 248), Color.FromArgb(234, 236, 241), hover * 0.9f);
+                fill = Ui.Lerp(fill, Color.FromArgb(224, 227, 233), press * 0.9f);
+                text = Color.FromArgb(58, 62, 70);
+            }
+            else if (kind == Kind.NavOn)
+            {
+                // 选中：整块高亮蓝，白字
+                fill = Ui.Lerp(Ui.Accent, Color.FromArgb(0, 104, 224), hover * 0.5f);
+                fill = Ui.Lerp(fill, Color.FromArgb(0, 92, 200), press * 0.5f);
+                text = Color.White;
             }
             else
             {
@@ -534,7 +543,7 @@ namespace NodePilot
                 Ui.StrokeRound(g, r, rad, Color.FromArgb(Enabled ? 210 : 230, 210, 210, 215), 1f);
             }
 
-            Font f = Big ? Ui.F(12.5f, true) : (Small ? Ui.F(9f, false) : Ui.F(9.5f, kind == Kind.Primary));
+            Font f = UseOwnFont ? Font : (Big ? Ui.F(12.5f, true) : (Small ? Ui.F(9f, false) : Ui.F(9.5f, kind == Kind.Primary || kind == Kind.NavOn)));
             Ui.TextCenter(g, Text, f, text, r);
 
             // 边框进度环：从正上方起顺时针按进度填充，颜色随进度由红渐变到绿
