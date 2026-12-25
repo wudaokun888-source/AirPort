@@ -278,7 +278,7 @@ namespace NodePilot
             ShowInTaskbar = false;
             Location = new Point(-4000, -200);
             Opacity = 1.0;
-            Size[] sizes = new Size[] { new Size(1280, 800), new Size(1024, 700) };
+            Size[] sizes = new Size[] { new Size(1280, 800), new Size(1200, 820), new Size(1120, 780) };
             foreach (Size sz in sizes)
             {
                 ClientSize = sz;
@@ -286,6 +286,15 @@ namespace NodePilot
                 for (int p = 0; p <= 3; p++)
                 {
                     SetPage(p);
+                    if (p == 0)
+                    {
+                        // 用"已连接"的真实文案走一遍，专门核对主卡里长文字有没有压在一起
+                        lbState.Text = "● 已连接"; lbState.ForeColor = Ui.Green;
+                        lbNode.Text = "US-01";
+                        lbSub.Text = "美国 · 127.0.0.1:7897 · 系统代理已开启";
+                        lbSpeedNum.Text = "384"; lbSpeedCap.Text = "KB/s · 实时速度";
+                        Application.DoEvents();
+                    }
                     Application.DoEvents();
                     System.Threading.Thread.Sleep(150);
                     using (Bitmap bmp = new Bitmap(Width, Height))
@@ -646,6 +655,7 @@ namespace NodePilot
             cardList.Visible = p0 || p1;
             cardFetch.Visible = p2;
             cardSub.Visible = p2;
+            cardSrc.Visible = p2;   // 以前漏了这句：不在获取页时这张卡还留在左上角，压着侧栏
             cardBar.Visible = p3;
             lbStatus.Visible = p2; pb.Visible = p2; lbProgress.Visible = p2; lbFetchPct.Visible = p2;
             cardLog.Visible = p2;
@@ -654,11 +664,15 @@ namespace NodePilot
             if (p0)
             {
                 cardHero.SetBounds(x0, 44, cw, 216);
-                chipState.SetBounds(24, 18, 96, 26);
-                lbNode.SetBounds(24, 50, cw - 330, 32);
-                lbSub.SetBounds(24, 84, cw - 330, 18);
-                btnPower.SetBounds(24, 108, 236, 56);
-                lbPowerHint.SetBounds(24, 172, cw - 60, 18);
+                chipState.SetBounds(24, 16, 96, 26);
+                // 节点名按实际字体量高度往下排，避免高 DPI 或长名字时和下面那行地区信息压在一起
+                int nameH = Math.Max(34, TextRenderer.MeasureText("US-01 国", lbNode.Font).Height + 6);
+                lbNode.SetBounds(24, 46, cw - 330, nameH);
+                int sy = 46 + nameH + 2;
+                lbSub.SetBounds(24, sy, cw - 330, 18);
+                int by = sy + 18 + 12;
+                btnPower.SetBounds(24, by, 236, 56);
+                lbPowerHint.SetBounds(24, by + 62, cw - 60, 18);
                 lbSpeedNum.SetBounds(cw - 292, 12, 268, 50);
                 lbSpeedCap.SetBounds(cw - 292, 64, 268, 16);
                 lbSparkCap.SetBounds(cw - 292, 84, 268, 14);
@@ -780,3 +794,5 @@ namespace NodePilot
         }
     }
 }
+
+

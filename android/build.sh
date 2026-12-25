@@ -28,7 +28,7 @@ $BT/aapt2 link -o $B/base.apk \
   -A $APP/assets \
   --java $B/gen \
   --min-sdk-version 24 --target-sdk-version 35 \
-  --version-code 1014 --version-name 1.0.13 \
+  --version-code 1015 --version-name 1.0.14 \
   --auto-add-overlay
 
 echo "== 3. 编译 R.java =="
@@ -57,7 +57,7 @@ cp $APP/jniLibs/arm64-v8a/*.so $B/apk/lib/arm64-v8a/
 cd $B/apk
 rm -f ../unaligned.apk
 zip -q -X -0 ../unaligned.apk resources.arsc
-zip -q -X -r ../unaligned.apk . -x resources.arsc
+zip -q -X -9 -r ../unaligned.apk . -x resources.arsc
 cd ../..
 $BT/zipalign -f -p 4 $B/unaligned.apk $B/aligned.apk
 

@@ -1476,11 +1476,33 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
     }
 
+    // 日志按批刷新：原来每来一行就 append 一次、再 fullScroll 一次，
+    // 测速阶段几百行日志会让 TextView 反复重排、每次都滚到底，界面明显发顿，
+    // 文本本身也无限增长（一段时间后内存和重绘都越来越贵）。
+    private val logBuf = StringBuilder()
+    private var logScheduled = false
+    private val logHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val logFlushTask = Runnable { flushLog() }
+
     private fun appendLog(s: String) {
-        val v = logView ?: return
-        if (v.text.isNotEmpty() && !v.text.endsWith("\n")) v.append("\n")
-        v.append("$s\n")
-        logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
+        if (logView == null) return
+        logBuf.append(s).append('\n')
+        if (logBuf.length > 8000) { flushLog(); return }
+        if (!logScheduled) {
+            logScheduled = true
+            logHandler.postDelayed(logFlushTask, 200)
+        }
+    }
+
+    private fun flushLog() {
+        logScheduled = false
+        val v = logView ?: run { logBuf.setLength(0); return }
+        val add = if (logBuf.isEmpty()) return else logBuf.toString()
+        logBuf.setLength(0)
+        val merged = v.text.toString() + add
+        // 只留最后 20000 个字符（约 300 行），旧日志留在 FetchHub 的日志文件和 logs() 里，不丢信息
+        v.text = if (merged.length > 20000) merged.substring(merged.length - 20000) else merged
+        logScroll?.fullScroll(View.FOCUS_DOWN)
     }
 
     // ---------------- 设置 ----------------

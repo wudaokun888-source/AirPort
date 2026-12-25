@@ -63,6 +63,7 @@ object FetchHub {
 
     fun reset() {
         synchronized(buf) { buf.clear() }
+        closeWriter()
         pct = 0
         stage = "等待开始"
         count = 0
@@ -73,19 +74,59 @@ object FetchHub {
             buf.add(line)
             while (buf.size > 400) buf.removeAt(0)
         }
+        // 落盘改成常开缓冲流：原来每写一行都要打开、写入、关闭一次文件，
+        // 测速阶段几百行日志就是几百次文件系统往返，和抓取线程抢 IO；
+        // 超过 300 KB 时还要把整份日志读进内存再重写一遍，越跑越慢。
         try {
-            val f = logFile
-            if (f != null) {
-                if (f.length() > 300_000L) {
-                    val keep = f.readLines().takeLast(600)
-                    f.writeText(keep.joinToString("\n") + "\n")
-                }
-                val ts = SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date())
-                f.appendText(ts + " " + line + "\n")
-            }
+            writeLine(line)
         } catch (ignored: Throwable) {
         }
         for (s in sinks) s.onLog(line)
+    }
+
+    private var writer: java.io.BufferedWriter? = null
+    private var unflushed = 0
+
+    private fun writeLine(line: String) {
+        val f = logFile ?: return
+        var w = writer
+        if (w == null) {
+            f.parentFile?.mkdirs()
+            w = java.io.BufferedWriter(java.io.OutputStreamWriter(java.io.FileOutputStream(f, true), Charsets.UTF_8), 8192)
+            writer = w
+        }
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date())
+        w.write(ts)
+        w.write(" ")
+        w.write(line)
+        w.newLine()
+        unflushed++
+        if (unflushed >= 8) {
+            w.flush()
+            unflushed = 0
+        }
+        // 滚动：先落盘拿到真实长度，关掉句柄后再重写，避免同一个文件两头开句柄
+        if (unflushed == 0 && f.length() > 300_000L) {
+            closeWriter()
+            val keep = f.readLines().takeLast(600)
+            f.writeText(keep.joinToString("\n") + "\n")
+        }
+    }
+
+    @Synchronized
+    private fun closeWriter() {
+        try {
+            writer?.flush()
+            writer?.close()
+        } catch (ignored: Throwable) {
+        }
+        writer = null
+        unflushed = 0
+    }
+
+    /** 进程退出前把没刷的部分写完，免得最后几行日志丢在缓冲区里。 */
+    fun flushLog() {
+        closeWriter()
     }
 
     fun progress(p: Int, st: String) {
@@ -101,6 +142,7 @@ object FetchHub {
 
     fun done(ok: List<Node>) {
         running = false
+        flushLog()
         for (s in sinks) s.onDone(ok)
     }
 }
