@@ -95,7 +95,8 @@ namespace NodePilot
         int lastFails = 0;
         int tickCount = 0;
         Rectangle restoreRect;
-        System.Windows.Forms.Timer fadeTimer, logTimer, dailyTimer;
+        System.Windows.Forms.Timer fadeTimer, logTimer, dailyTimer, logFlushTimer;
+        readonly List<string> logPending = new List<string>();   // 待刷进日志框的行（见 AppendLog）
 
         bool logOpen = false;
         float logH = 0f;
@@ -330,6 +331,7 @@ namespace NodePilot
                 monitorRun = false;
                 try { Core.RestoreSystemProxy(); } catch { }
                 try { Core.StopKernel(); } catch { }
+                try { Core.LogFlush(); } catch { }      // 日志是攒着写的，关窗前把最后几行落盘
                 try { if (tray != null) tray.Visible = false; } catch { }
             };
 
@@ -342,6 +344,10 @@ namespace NodePilot
                 else logH += d * 0.28f;
                 LayoutAll();
             };
+
+            logFlushTimer = new System.Windows.Forms.Timer(); logFlushTimer.Interval = 200;
+            logFlushTimer.Tick += delegate { FlushLogBox(); };
+            logFlushTimer.Start();
 
             fadeTimer = new System.Windows.Forms.Timer(); fadeTimer.Interval = 15;
             fadeTimer.Tick += delegate
@@ -635,13 +641,29 @@ namespace NodePilot
 
         void AppendLog(string s)
         {
-            Safe(delegate
+            // 日志可能每秒几百行（每个节点都要记一条）：一行一次 AppendText + ScrollToCaret 是整段文本重排，
+            // 界面会明显发卡。先攒起来，由 logFlushTimer 每 200 毫秒整批刷一次。
+            lock (logPending)
             {
-                if (txtLog.TextLength > 60000) txtLog.Text = txtLog.Text.Substring(txtLog.TextLength - 30000);
-                txtLog.AppendText(s + "\r\n");
-                txtLog.SelectionStart = txtLog.TextLength;
-                txtLog.ScrollToCaret();
-            });
+                logPending.Add(s);
+                if (logPending.Count > 4000) logPending.RemoveRange(0, logPending.Count - 4000);
+            }
+        }
+
+        void FlushLogBox()
+        {
+            string batch = null;
+            lock (logPending)
+            {
+                if (logPending.Count == 0) return;
+                batch = string.Join("\r\n", logPending.ToArray());
+                logPending.Clear();
+            }
+            if (txtLog == null || txtLog.IsDisposed) return;
+            if (txtLog.TextLength > 60000) txtLog.Text = txtLog.Text.Substring(txtLog.TextLength - 30000);
+            txtLog.AppendText(batch + "\r\n");
+            txtLog.SelectionStart = txtLog.TextLength;
+            txtLog.ScrollToCaret();
         }
 
         void Status(string s, Color? c)
@@ -718,9 +740,10 @@ namespace NodePilot
             fetching = true;
             fetchCancel = false;
             btnFetch.Enabled = false;
-            if (btnFetchBig != null) { btnFetchBig.Enabled = false; btnFetchBig.Text = "拉取中…"; btnFetchBig.Invalidate(); }
+            if (btnFetchBig != null) { btnFetchBig.Enabled = false; btnFetchBig.Text = "获取节点中…"; btnFetchBig.Invalidate(); }
             UpdatePower();
             pb.Value = 0;
+            pb.PctText = "0%";
             Thread t = new Thread(new ThreadStart(FetchAndTest));
             t.IsBackground = true;
             t.Start();
@@ -877,7 +900,7 @@ namespace NodePilot
 
                 delayOk.Sort(delegate(Node a, Node b) { return a.Delay.CompareTo(b.Delay); });
 
-                int target = set.TargetCount; if (target < 20) target = 20;
+                int target = set.TargetCount; if (target < 30) target = 30; if (target > 50) target = 50;
                 int want = target + 8;
                 int speedCap = delayOk.Count;
                 Status("正在真实下载测速（最多 " + speedCap + " 个，目标 " + target + " 个可用）…", TXT);
@@ -1295,7 +1318,7 @@ namespace NodePilot
             Safe(delegate
             {
                 lbProgress.Text = s;
-                if (pct >= 0 && pct <= 100) { pb.Value = pct; if (lbFetchPct != null) lbFetchPct.Text = pct + "%"; }
+                if (pct >= 0 && pct <= 100) { pb.Value = pct; pb.PctText = pct + "%"; pb.Invalidate(); if (lbFetchPct != null) lbFetchPct.Text = pct + "%"; }
             });
         }
 
@@ -1876,8 +1899,29 @@ namespace NodePilot
             NodeList.Row sel = nodeList.SelectedRow;
             if (sel == null) return;
             if (sel.Auto) { ApplyAutoSelect(); return; }
-            if (!kernelUp) { MessageBox.Show("请先启动代理。"); return; }
+            if (!kernelUp)
+            {
+                // 代理没开也能先选节点：记下选择，启用代理时直接用这个节点，不再自动挑最快的
+                autoFollow = false;
+                if (autoSwitch || (swAutoList != null && swAutoList.Checked))
+                {
+                    autoSwitch = false;
+                    if (swAutoList != null) swAutoList.Checked = false;
+                    if (swAuto != null) swAuto.Checked = false;
+                    UpdateFetchStat();
+                    Core.Log("已关闭自动切换（手动指定节点）");
+                }
+                preferredNode = sel.Name;
+                currentNode = sel.Name;
+                SetHeroNode(sel.Name, false, "已选中 · 点「启用代理」就用它");
+                Status("已选中 " + Ui.Clean(sel.Name) + "，启用代理后使用该节点", OK);
+                ShowToast("已选中 " + Ui.Clean(sel.Name) + "，点「启用代理」就会用它", Ui.Accent);
+                FillList();
+                Core.Log("预选节点（代理未启动）: " + Ui.Clean(sel.Name));
+                return;
+            }
             autoFollow = false;
+            preferredNode = sel.Name;
             if (autoSwitch || (swAutoList != null && swAutoList.Checked))
             {
                 autoSwitch = false;

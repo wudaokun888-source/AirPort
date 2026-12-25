@@ -15,8 +15,8 @@ namespace NodePilot
         public class Settings
         {
             public int MinSpeed = 120;        // 入选最低速度 KB/s
-            public int TargetCount = 20;      // 保底可用节点数
-            public int MaxKeep = 40;          // 最多保留节点数
+            public int TargetCount = 30;      // 保底可用节点数
+            public int MaxKeep = 50;          // 最多保留节点数
             public int SwitchBelow = 130;     // 低于该速度就切换
             public int CheckSec = 12;         // 监测间隔（秒）
             public bool RemoveDead = true;    // 自动剔除失效节点
@@ -266,8 +266,8 @@ namespace NodePilot
         void ApplySetFromUI()
         {
             set.MinSpeed = ParseInt(setTexts[0].Text, 120, 10, 5000);
-            set.TargetCount = ParseInt(setTexts[1].Text, 20, 5, 300);
-            set.MaxKeep = ParseInt(setTexts[2].Text, 40, set.TargetCount, 500);
+            set.TargetCount = ParseInt(setTexts[1].Text, 30, 30, 50);
+            set.MaxKeep = ParseInt(setTexts[2].Text, 50, set.TargetCount, 50);
             set.SwitchBelow = ParseInt(setTexts[3].Text, 130, 20, 5000);
             set.CheckSec = ParseInt(setTexts[4].Text, 12, 5, 600);
             set.RemoveDead = swBoxes[0].Checked;
@@ -295,7 +295,10 @@ namespace NodePilot
                 Settings s = ser.Deserialize<Settings>(js);
                 if (s == null) return;
                 set = s;
+                if (set.TargetCount < 30) set.TargetCount = 30;
+                if (set.TargetCount > 50) set.TargetCount = 50;
                 if (set.MaxKeep < set.TargetCount) set.MaxKeep = set.TargetCount;
+                if (set.MaxKeep > 50) set.MaxKeep = 50;
                 Core.Log("载入设置: 门槛 " + set.MinSpeed + " 保底 " + set.TargetCount + " 上限 " + set.MaxKeep);
             }
             catch (Exception ex) { Core.Log("载入设置失败: " + ex.Message); }

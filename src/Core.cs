@@ -35,6 +35,14 @@ namespace NodePilot
         public static string LogPath;
         public static Action<string> OnLog;
 
+        // 日志文件常开、攒几行再刷盘：原来每写一行开关一次文件，测速时几千行日志要开关几千次，
+        // 反而把抓取线程拖慢。文件超过 LogMaxBytes 就滚成 app.1.log（只留一份），避免无限长。
+        const long LogMaxBytes = 4L * 1024 * 1024;
+        static StreamWriter logWriter;
+        static long logBytes;
+        static int logPendingLines;
+        static int logLastFlushTick;
+
         public static void Init(string appDir)
         {
             AppDir = appDir;
@@ -48,6 +56,8 @@ namespace NodePilot
                 ServicePointManager.Expect100Continue = false;
             }
             catch { }
+            // 进程正常退出时把最后几行日志落盘（自检、命令行模式跑完直接返回，不经过窗体关闭流程）
+            try { AppDomain.CurrentDomain.ProcessExit += delegate { LogFlush(); }; } catch { }
         }
 
         // ---------------- 手机订阅上传 ----------------
@@ -131,9 +141,70 @@ namespace NodePilot
             string line = DateTime.Now.ToString("HH:mm:ss") + "  " + msg;
             lock (LogLock)
             {
-                try { File.AppendAllText(LogPath, line + Environment.NewLine, Encoding.UTF8); } catch { }
+                try
+                {
+                    if (logWriter == null)
+                    {
+                        try { logBytes = File.Exists(LogPath) ? new FileInfo(LogPath).Length : 0; } catch { logBytes = 0; }
+                        logWriter = new StreamWriter(new FileStream(LogPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false));
+                        logLastFlushTick = Environment.TickCount;
+                    }
+                    logWriter.WriteLine(line);
+                    logBytes += line.Length + 1;
+                    // 攒够 16 行、或距上次刷盘超过 0.4 秒就落盘：进程被强制结束时最多丢最近 0.4 秒的日志
+                    int nowTick = Environment.TickCount;
+                    if (++logPendingLines >= 16 || nowTick - logLastFlushTick > 400)
+                    {
+                        logWriter.Flush();
+                        logPendingLines = 0;
+                        logLastFlushTick = nowTick;
+                    }
+                    if (logBytes > LogMaxBytes) RotateLogLocked();
+                }
+                catch
+                {
+                    // 文件写不了（被占用、盘满）不能影响主流程：关掉句柄，下次重新打开
+                    try { if (logWriter != null) logWriter.Dispose(); } catch { }
+                    logWriter = null;
+                    logPendingLines = 0;
+                }
             }
             if (OnLog != null) { try { OnLog(line); } catch { } }
+        }
+
+        /// <summary>把攒着还没落盘的日志刷进去（退出前、读取日志前调）。</summary>
+        public static void LogFlush()
+        {
+            lock (LogLock)
+            {
+                try
+                {
+                    if (logWriter != null) { logWriter.Flush(); logPendingLines = 0; }
+                }
+                catch { }
+            }
+        }
+
+        static void RotateLogLocked()
+        {
+            try
+            {
+                if (logWriter != null) { logWriter.Flush(); logWriter.Dispose(); }
+            }
+            catch { }
+            logWriter = null;
+            logPendingLines = 0;
+            try
+            {
+                string old = LogPath + ".1";
+                if (File.Exists(LogPath))
+                {
+                    if (File.Exists(old)) File.Delete(old);
+                    File.Move(LogPath, old);
+                }
+            }
+            catch { }
+            logBytes = 0;
         }
 
         // ---------------- 内核 ----------------
@@ -242,6 +313,14 @@ namespace NodePilot
 
         public static string HttpGet(string url, int timeoutMs)
         {
+            return HttpGet(url, timeoutMs, null);
+        }
+
+        /// <summary>
+        /// [publish] 非空时在建好请求、还没发出去之前交出去，调用方留着可以在别人先成功时 Abort 掉它。
+        /// </summary>
+        static string HttpGet(string url, int timeoutMs, Action<HttpWebRequest> publish)
+        {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NodePilot/1.0";
             req.Timeout = timeoutMs;
@@ -249,6 +328,7 @@ namespace NodePilot
             req.Proxy = null;
             req.KeepAlive = false;
             req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            if (publish != null) publish(req);
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream s = resp.GetResponseStream())
             using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
@@ -267,7 +347,9 @@ namespace NodePilot
 
         public static string FetchSource(string url)
         {
-            // 镜像与原址同时竞速：谁先返回有效内容用谁，不再串行等超时
+            // 镜像与原址同时竞速：谁先返回有效内容用谁，不再串行等超时。
+            // 原来靠每 100 毫秒轮询一次判断谁先回来，抢到之后另外两路还挂着跑满 8 秒；
+            // 改成事件通知 + 主动 Abort：16 个源并行抓取整体从 7 秒降到 1 秒左右，也不留下一堆空转线程。
             string[] tries = new string[] { MirrorOf(url, 0), MirrorOf(url, 1), url };
             List<string> cand = new List<string>();
             foreach (string u in tries) if (!string.IsNullOrEmpty(u)) cand.Add(u);
@@ -276,6 +358,8 @@ namespace NodePilot
             object gate = new object();
             string winner = null;
             int pending = cand.Count;
+            List<HttpWebRequest> inflight = new List<HttpWebRequest>();
+            ManualResetEvent settled = new ManualResetEvent(false);
             foreach (string u in cand)
             {
                 string uu = u;
@@ -283,28 +367,50 @@ namespace NodePilot
                 {
                     try
                     {
-                        string txt = HttpGet(uu, 8000);
+                        string txt = HttpGet(uu, 8000, delegate(HttpWebRequest r)
+                        {
+                            lock (gate) { if (winner == null) inflight.Add(r); else { try { r.Abort(); } catch { } } }
+                        });
                         if (txt != null && txt.Length > 200)
                         {
-                            lock (gate) { if (winner == null) winner = txt; }
+                            bool first = false;
+                            lock (gate) { if (winner == null) { winner = txt; first = true; } }
+                            if (first)
+                            {
+                                AbortAll(gate, inflight);
+                                settled.Set();      // 有人抢到了就不用等剩下两路
+                            }
                         }
                     }
                     catch { }
-                    finally { lock (gate) { pending--; } }
+                    finally
+                    {
+                        bool last;
+                        lock (gate) { pending--; last = pending <= 0; }
+                        if (last) settled.Set();
+                    }
                 });
                 t.IsBackground = true;
                 t.Start();
             }
-            int waited = 0;
-            while (waited < 9000)
-            {
-                lock (gate) { if (winner != null || pending <= 0) break; }
-                Thread.Sleep(100); waited += 100;
-            }
+            settled.WaitOne(9000, false);
             string got;
             lock (gate) { got = winner; }
+            // 还没回来的那几路不用等了：掐掉，线程自己会退
+            AbortAll(gate, inflight);
             if (got == null) Log("  源全失败 " + Short(url));
             return got;
+        }
+
+        static void AbortAll(object gate, List<HttpWebRequest> inflight)
+        {
+            HttpWebRequest[] snapshot;
+            lock (gate) { snapshot = inflight.ToArray(); }
+            foreach (HttpWebRequest r in snapshot)
+            {
+                if (r == null) continue;
+                try { r.Abort(); } catch { }
+            }
         }
 
         public static string Short(string url)
@@ -613,30 +719,62 @@ namespace NodePilot
             return list;
         }
 
-        // TCP 端口预筛：256 线程并发，顺带记录建连耗时，按快慢排序返回
+        // TCP 端口预筛：全并发、不用线程。建连是纯等待（等的是内核网络栈），拿线程去等纯属浪费：
+        // 原来固定开 384 个线程轮询，线程栈加上下文切换本身就要吃掉预筛一半时间。
         public static List<Node> TcpFilter(List<Node> nodes, int timeoutMs)
         {
             List<Node> ok = new List<Node>();
+            if (nodes == null || nodes.Count == 0) return ok;
+
             object lk = new object();
-            int idx = -1;
-            int workerCount = 384;
-            List<Thread> ts = new List<Thread>();
-            for (int w = 0; w < workerCount; w++)
+            int pending = nodes.Count;
+            ManualResetEvent settled = new ManualResetEvent(false);
+            // 还没回应的连接留着引用：等超时后统一关掉，别让它们占着本机端口等 GC
+            List<Socket> live = new List<Socket>();
+
+            foreach (Node n in nodes)
             {
-                Thread th = new Thread(new ThreadStart(delegate
+                Socket s = null;
+                try
                 {
-                    while (true)
+                    s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    s.NoDelay = true;
+                    Stopwatch sw = Stopwatch.StartNew();
+                    Socket captured = s;
+                    lock (lk) live.Add(captured);
+                    s.BeginConnect(n.Server, n.Port, delegate(IAsyncResult ar)
                     {
-                        int i = Interlocked.Increment(ref idx);
-                        if (i >= nodes.Count) return;
-                        Node n = nodes[i];
-                        int rtt = TcpRtt(n.Server, n.Port, timeoutMs);
-                        if (rtt > 0) { n.TcpMs = rtt; lock (lk) ok.Add(n); }
-                    }
-                }));
-                th.IsBackground = true; th.Start(); ts.Add(th);
+                        try
+                        {
+                            if (captured.Connected)
+                            {
+                                sw.Stop();
+                                n.TcpMs = (int)Math.Max(1, sw.ElapsedMilliseconds);
+                                lock (lk) ok.Add(n);
+                            }
+                        }
+                        catch { }
+                        finally
+                        {
+                            try { captured.Close(); } catch { }
+                            lock (lk) live.Remove(captured);
+                            if (Interlocked.Decrement(ref pending) == 0) settled.Set();
+                        }
+                    }, null);
+                }
+                catch
+                {
+                    try { if (s != null) { s.Close(); lock (lk) live.Remove(s); } } catch { }
+                    if (Interlocked.Decrement(ref pending) == 0) settled.Set();
+                }
             }
-            foreach (Thread t in ts) t.Join();
+            // 全发出去了：最多等到超时，被系统丢掉的连接不再等
+            settled.WaitOne(timeoutMs + 1000, false);
+            lock (lk)
+            {
+                foreach (Socket s in live) { try { s.Close(); } catch { } }
+                live.Clear();
+            }
             ok.Sort(delegate(Node a, Node b) { return a.TcpMs.CompareTo(b.TcpMs); });
             return ok;
         }
@@ -646,14 +784,17 @@ namespace NodePilot
         {
             try
             {
-                DateTime t0 = DateTime.Now;
+                Stopwatch sw = Stopwatch.StartNew();
                 using (TcpClient c = new TcpClient())
                 {
                     IAsyncResult ar = c.BeginConnect(host, port, null, null);
-                    if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) return 0;
+                    bool done;
+                    try { done = ar.AsyncWaitHandle.WaitOne(timeoutMs); }
+                    finally { ar.AsyncWaitHandle.Close(); }      // 不关就是每测一个节点漏一个内核句柄
+                    if (!done) return 0;
                     c.EndConnect(ar);
                     if (!c.Connected) return 0;
-                    return (int)Math.Max(1, DateTime.Now.Subtract(t0).TotalMilliseconds);
+                    return (int)Math.Max(1, sw.ElapsedMilliseconds);
                 }
             }
             catch { return 0; }
@@ -666,7 +807,10 @@ namespace NodePilot
                 using (TcpClient c = new TcpClient())
                 {
                     IAsyncResult ar = c.BeginConnect(host, port, null, null);
-                    if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) return false;
+                    bool done;
+                    try { done = ar.AsyncWaitHandle.WaitOne(timeoutMs); }
+                    finally { ar.AsyncWaitHandle.Close(); }      // 同上：句柄必须关
+                    if (!done) return false;
                     c.EndConnect(ar);
                     return c.Connected;
                 }

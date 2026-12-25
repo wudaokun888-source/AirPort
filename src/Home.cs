@@ -198,7 +198,18 @@ namespace NodePilot
         {
             NodeList.Row sel = invList.SelectedRow;
             if (sel == null) return;
-            if (!kernelUp) { ShowToast("请先启动代理", Ui.Orange); return; }
+            if (!kernelUp)
+            {
+                // 代理没开也能先选：记下选择，启用代理时用它
+                preferredNode = sel.Name;
+                currentNode = sel.Name;
+                SetHeroNode(sel.Name, false, "已选中 · 点「启用代理」就用它");
+                Status("已选中 " + sel.Name + "，启用代理后使用该节点", OK);
+                ShowToast("已选中 " + sel.Name + "，点「启用代理」就会用它", Ui.Accent);
+                FillList();
+                Core.Log("预选节点（代理未启动）: " + sel.Name);
+                return;
+            }
             if (Core.SwitchNode(ctrlPort, GROUP, sel.Name, "np"))
             {
                 currentNode = sel.Name;

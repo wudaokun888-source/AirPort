@@ -835,6 +835,9 @@ namespace NodePilot
         // 不确定进度：来回滑动
         public bool Indeterminate = false;
 
+        // 进度条上直接写的文字（百分比）
+        public string PctText = "";
+
         // 渐变填充（蓝→绿），用于获取页的主进度条
         public bool Gradient = false;
         float phase = 0f;
@@ -846,8 +849,9 @@ namespace NodePilot
             using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
             RectangleF track = new RectangleF(0, 0, Width, Height);
             Ui.FillRound(g, track, Height / 2f, Color.FromArgb(233, 233, 237));
-            if (target <= 0 && !Indeterminate) return;
-            float w = Math.Max(Height, Width * (shown / 100f));
+            float w = 0f;
+            if (target <= 0 && !Indeterminate) { DrawPct(g, 0f); return; }
+            w = Math.Max(Height, Width * (shown / 100f));
             if (Indeterminate)
             {
                 phase += 0.06f;
@@ -868,6 +872,30 @@ namespace NodePilot
             else
             {
                 Ui.FillRound(g, new RectangleF(0, 0, w, Height), Height / 2f, Ui.Accent);
+            }
+            DrawPct(g, Indeterminate ? 0f : w);
+        }
+
+        // 百分比直接写在进度条上：填充区外灰字，填充区内白字
+        void DrawPct(Graphics g, float filled)
+        {
+            if (string.IsNullOrEmpty(PctText) || Height < 14) return;
+            using (Font f = Ui.F(8.5f, true))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                RectangleF box = new RectangleF(0, 0, Width, Height);
+                using (SolidBrush dark = new SolidBrush(Color.FromArgb(255, 108, 112, 122)))
+                    g.DrawString(PctText, f, dark, box, sf);
+                if (filled > 2f)
+                {
+                    Region old = g.Clip;
+                    g.SetClip(new RectangleF(0, 0, Math.Min(Width, filled), Height));
+                    using (SolidBrush white = new SolidBrush(Color.White))
+                        g.DrawString(PctText, f, white, box, sf);
+                    g.Clip = old;
+                }
             }
         }
     }
@@ -983,6 +1011,7 @@ namespace NodePilot
             }
 
             Font fName = Ui.F(10f, true);
+            Font fRegion = Ui.F(11.5f, true);
             Font fSub = Ui.F(8.5f, false);
             Font fSpeed = Ui.F(11f, true);
             Font fUnit = Ui.F(8f, false);
@@ -1034,12 +1063,16 @@ namespace NodePilot
 
                 float tx = rowRect.X + 28;
                 Color nameCol = r.State == 2 ? Color.FromArgb((int)(alpha * 0.55f), Ui.Txt) : Color.FromArgb(alpha, Ui.Txt);
-                Ui.Text(g, Ui.Clean(r.Name), fName, nameCol, tx, y + 10);
-                // 国家/地区：名字后面的浅灰小字
+                // 国家/地区放最前面，字号更大加粗，一眼能看到；节点代号跟在后面做次要信息
                 if (r.Region != null && r.Region.Length > 0)
                 {
-                    float nw = g.MeasureString(Ui.Clean(r.Name), fName).Width;
-                    Ui.Text(g, r.Region, fSub, Color.FromArgb((int)(alpha * 0.62f), 140, 140, 148), tx + nw + 8, y + 15);
+                    Ui.Text(g, r.Region, fRegion, nameCol, tx, y + 8);
+                    float rw2 = g.MeasureString(r.Region, fRegion).Width;
+                    Ui.Text(g, Ui.Clean(r.Name), fName, Color.FromArgb((int)(alpha * 0.58f), 122, 126, 134), tx + rw2 + 8, y + 10);
+                }
+                else
+                {
+                    Ui.Text(g, Ui.Clean(r.Name), fName, nameCol, tx, y + 10);
                 }
                 Ui.Text(g, r.Type + " · " + r.Server + ":" + r.Port, fSub,
                     Color.FromArgb(alpha, Ui.Sub), tx, y + 31);

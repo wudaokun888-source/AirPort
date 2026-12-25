@@ -150,7 +150,7 @@ namespace NodePilot
             FillCountries();
             UpdatePower();
 
-            lbAbout = Mk("AirPort 1.9（Clash 风格）\n数据目录 " + Core.DataDir + "\n内置 mihomo 内核，不依赖任何第三方客户端\n规则 国内直连 / 外网走代理 / 其余走节点\n系统代理在退出/崩溃时会自动还原，不会留下断网", 8.5f, false, Ui.Sub2);
+            lbAbout = Mk("AirPort 1.13（Clash 风格）\n数据目录 " + Core.DataDir + "\n内置 mihomo 内核，不依赖任何第三方客户端\n规则 国内直连 / 外网走代理 / 其余走节点\n系统代理在退出/崩溃时会自动还原，不会留下断网", 8.5f, false, Ui.Sub2);
             lbAbout.SetBounds(26, 402, 360, 96);
             cardSet.Controls.Add(lbAbout);
         }
@@ -619,7 +619,7 @@ namespace NodePilot
                 lbFetchTip.SetBounds(252, 50, cw - 276, 58);
                 lbFetchStat.SetBounds(24, 118, cw - 48, 22);
                 pb.Gradient = true;
-                pb.SetBounds(x0 + 24, 44 + 146, cw - 48 - 78, 12);
+                pb.SetBounds(x0 + 24, 44 + 142, cw - 48 - 78, 20);
                 lbFetchPct.SetBounds(x0 + cw - 24 - 68, 44 + 138, 68, 28);
                 lbFetchPct.BackColor = Color.White;
                 lbStatus.SetBounds(x0 + 24, 44 + 166, cw - 48, 22);
