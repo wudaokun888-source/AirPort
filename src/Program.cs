@@ -120,8 +120,8 @@ namespace NodePilot
         public MainForm()
         {
             Text = "AirPort";
-            ClientSize = new Size(1080, 760);
-            MinimumSize = new Size(900, 700);
+            ClientSize = new Size(1200, 820);
+            MinimumSize = new Size(1120, 780);
             BackColor = BG;
             ForeColor = Ui.Txt;
             Font = Ui.F(9f, false);
@@ -253,6 +253,23 @@ namespace NodePilot
             fieldBox = new FieldBox();
             cardBar.Controls.Add(fieldBox);
             fieldBox.Controls.Add(txtPort);
+
+            // 底部这条「端口」也要像设置页一样改完就存，不然改完点关闭缩到托盘就白改
+            txtPort.Leave += delegate
+            {
+                int np;
+                if (!int.TryParse((txtPort.Text ?? "").Trim(), out np) || np < 1 || np > 65535)
+                {
+                    txtPort.Text = set.Port.ToString();
+                    return;
+                }
+                if (np == set.Port) return;
+                set.Port = np;
+                SaveSet();
+                if (txtPortSet != null) txtPortSet.Text = np.ToString();
+                Core.Log("代理端口改为 " + np + "（下次启用代理生效）");
+                ShowToast("端口已保存为 " + np + "，下次启用代理生效", Ui.Green);
+            };
 
             // 状态 + 进度
             lbStatus = Mk("就绪 · 点「获取免费节点」开始", 9.5f, false, Ui.Sub);
@@ -435,6 +452,30 @@ namespace NodePilot
                                 catch { }
                                 ck("阶段7 停止后 系统代理仍指向本机=" + pointLocal + " server=" + srv + " 内核已退出=" + kernelGone);
                                 if (pointLocal || !kernelGone) pass = false;
+
+                                // 阶段8：设置项必须改完立刻落盘，并且真的影响到生成的配置
+                                // （以前必须点「保存设置」，点关闭直接缩托盘，改动等于白改）
+                                bool oldDomestic = set.DomesticDirect;
+                                ApplySetToUI();
+                                swDomestic.Checked = !oldDomestic;
+                                System.Threading.Thread.Sleep(600);
+                                string js2 = Core.LoadSettings();
+                                bool savedNow = js2 != null && js2.IndexOf("\"DomesticDirect\":" + (!oldDomestic ? "true" : "false")) >= 0;
+                                ck("阶段8 切换国内直连开关后 settings.json 立即落盘=" + savedNow);
+                                if (!savedNow) pass = false;
+                                SaveAliveFile();
+                                string yaml = "";
+                                try { yaml = File.ReadAllText(Path.Combine(Core.DataDir, "clash.yaml")); } catch { }
+                                bool hasGeo = yaml.IndexOf("GEOSITE,cn") >= 0;
+                                bool expectGeo = !oldDomestic;   // 切换后若国内直连被打开，配置里才有 GEOSITE,cn
+                                ck("阶段8 生成的 clash.yaml 国内直连生效=" + (hasGeo == expectGeo) + "（含 GEOSITE,cn=" + hasGeo + "）");
+                                if (hasGeo != expectGeo) pass = false;
+                                // 复原，别把用户的设置改坏
+                                swDomestic.Checked = oldDomestic;
+                                System.Threading.Thread.Sleep(400);
+                                SaveAliveFile();
+                                ck("阶段8 已复原国内直连=" + set.DomesticDirect);
+
                                 ck("结论=" + (pass ? "通过" : "失败"));
                                 Core.LogFlush();
                                 Environment.Exit(pass ? 0 : 1);
@@ -1627,7 +1668,7 @@ namespace NodePilot
                 File.WriteAllText(Path.Combine(Core.DataDir, "nodes.csv"), sb.ToString(), new UTF8Encoding(true));
 
                 List<string> members = NamesOf(nodes);
-                string cfg = Core.BuildConfig(nodes, GROUP, members, port, ctrlPort, Core.HasGeo());
+                string cfg = Core.BuildConfig(nodes, GROUP, members, port, ctrlPort, Core.HasGeo(), CurRoute());
                 File.WriteAllText(Path.Combine(Core.DataDir, "clash.yaml"), cfg, new UTF8Encoding(false));
                 Core.SaveNodes(Path.Combine(Core.DataDir, "saved-nodes.txt"), nodes);
             }
@@ -2111,9 +2152,10 @@ namespace NodePilot
             // --uicheck 例外：它是无人值守的界面自检，必须能独立跑（否则会被已在运行的实例挡回去、
             // 返回 0 却不写任何日志，等于假通过）。
             bool guiCheck = args.Length > 0 && args[0] == "--uicheck";
+            bool uiShot = args.Length > 0 && args[0] == "--uishot";
             System.Threading.Mutex one = null;
             bool created = true;
-            if (!guiCheck)
+            if (!guiCheck && !uiShot)
             {
                 one = new System.Threading.Mutex(true, "NodePilot_Single_71C4", out created);
                 if (!created)
@@ -2148,6 +2190,18 @@ namespace NodePilot
             }
 
             Core.Log("==== 启动 NodePilot ====");
+            if (uiShot)
+            {
+                MainForm mf = new MainForm();
+                mf.Show();
+                Application.DoEvents();
+                string dir = Path.Combine(Core.DataDir, "uishot");
+                mf.ShotPages(dir);
+                Core.Log("[uishot] 截图输出到 " + dir);
+                mf.Close();
+                GC.KeepAlive(one);
+                return 0;
+            }
             Application.Run(new MainForm());
             GC.KeepAlive(one);
             return 0;

@@ -19,6 +19,11 @@ namespace NodePilot
         FieldBox fieldSub;
         TextBox txtSubUrl;
         PillButton btnCopySub, btnRegenSub;
+        Card cardSrc;
+        Label lbSrcT, lbSrcNote2;
+        FieldBox boxSrc;
+        TextBox txtSrcEdit;
+        PillButton btnSrcApply;
         Dictionary<string, string> cityOf = new Dictionary<string, string>();
         PillButton btnPower, btnFetchBig;
         List<PillButton> chipList = new List<PillButton>();
@@ -97,6 +102,42 @@ namespace NodePilot
             lbFetchPct.TextAlign = ContentAlignment.MiddleRight;
             Controls.Add(lbFetchPct);
 
+            // ---------------- 自定义订阅源（从设置页搬过来，在哪用就在哪改） ----------------
+            cardSrc = new Card(); cardSrc.Radius = 16f;
+            Controls.Add(cardSrc);
+
+            lbSrcT = Mk("自定义订阅源", 12f, true, Ui.Txt);
+            cardSrc.Controls.Add(lbSrcT);
+
+            lbSrcNote2 = Mk("一行一个 Clash 订阅地址，会和内置 16 个源一起抓取；留空则只用内置源", 8.5f, false, Ui.Sub);
+            cardSrc.Controls.Add(lbSrcNote2);
+
+            boxSrc = new FieldBox();
+            cardSrc.Controls.Add(boxSrc);
+
+            txtSrcEdit = new TextBox();
+            txtSrcEdit.Multiline = true;
+            txtSrcEdit.ScrollBars = ScrollBars.Vertical;
+            txtSrcEdit.BorderStyle = BorderStyle.None;
+            txtSrcEdit.BackColor = Color.FromArgb(242, 242, 247);
+            txtSrcEdit.ForeColor = Ui.Txt;
+            txtSrcEdit.Font = new Font("Consolas", 8.5F);
+            boxSrc.Controls.Add(txtSrcEdit);
+
+            btnSrcApply = new PillButton();
+            btnSrcApply.Text = "保存源";
+            btnSrcApply.Style = PillButton.Kind.Primary;
+            btnSrcApply.Radius = 12f;
+            btnSrcApply.Small = true;
+            btnSrcApply.Click += delegate
+            {
+                set.CustomSources = txtSrcEdit.Text == null ? "" : txtSrcEdit.Text;
+                SaveSet();
+                Core.Log("自定义源已保存，共 " + CountSrcLines(set.CustomSources) + " 条");
+                ShowToast("自定义源已保存，下次获取生效", Ui.Green);
+            };
+            cardSrc.Controls.Add(btnSrcApply);
+
             // ---------------- 手机订阅链接 ----------------
             cardSub = new Card(); cardSub.Radius = 16f;
             Controls.Add(cardSub);
@@ -150,8 +191,7 @@ namespace NodePilot
             FillCountries();
             UpdatePower();
 
-            lbAbout = Mk("AirPort 1.14（Clash 风格）\n数据目录 " + Core.DataDir + "\n内置 mihomo 内核，不依赖任何第三方客户端\n规则 国内直连 / 外网走代理 / 其余走节点\n系统代理在退出/崩溃时会自动还原，不会留下断网", 8.5f, false, Ui.Sub2);
-            lbAbout.SetBounds(26, 402, 360, 96);
+            lbAbout = Mk("AirPort 1.15 · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
             cardSet.Controls.Add(lbAbout);
         }
 
@@ -223,7 +263,49 @@ namespace NodePilot
             page = p;
             if (p == 3) { ApplySetToUI(); cardSet.Visible = true; }
             else if (cardSet != null) cardSet.Visible = false;
+            if (p == 2 && txtSrcEdit != null)
+            {
+                // 进获取页时把已保存的自定义源带出来，直接改、直接存
+                txtSrcEdit.Text = set.CustomSources == null ? "" : set.CustomSources;
+            }
             LayoutAll();
+        }
+
+        /// <summary>离线界面截图自检：把四个栏目按两种窗口尺寸各画一遍，方便交付前肉眼核对。</summary>
+        public void ShotPages(string dir)
+        {
+            try { Directory.CreateDirectory(dir); } catch { }
+            ShowInTaskbar = false;
+            Location = new Point(-4000, -200);
+            Opacity = 1.0;
+            Size[] sizes = new Size[] { new Size(1280, 800), new Size(1024, 700) };
+            foreach (Size sz in sizes)
+            {
+                ClientSize = sz;
+                LayoutAll();
+                for (int p = 0; p <= 3; p++)
+                {
+                    SetPage(p);
+                    Application.DoEvents();
+                    System.Threading.Thread.Sleep(150);
+                    using (Bitmap bmp = new Bitmap(Width, Height))
+                    {
+                        DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
+                        bmp.Save(Path.Combine(dir, "page" + p + "_" + sz.Width + "x" + sz.Height + ".png"),
+                                 System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                }
+            }
+            Directory.CreateDirectory(dir);
+        }
+
+        static int CountSrcLines(string s)
+        {
+            if (s == null) return 0;
+            int n = 0;
+            foreach (string ln in s.Replace("\r", "").Split('\n'))
+                if (ln.Trim().Length > 4) n++;
+            return n;
         }
 
         // ---------------- 大开关 ----------------
@@ -628,8 +710,8 @@ namespace NodePilot
                 lbProgress.BackColor = Color.White;
                 pb.BackColor = Color.White;
 
-                cardLog.SetBounds(x0, 388, cw, Math.Max(120, h - pad - 388));
-                txtLog.SetBounds(18, 12, Math.Max(10, cw - 36), Math.Max(30, h - pad - 388 - 24));
+                cardLog.SetBounds(x0, 532, cw, Math.Max(110, h - pad - 532));
+                txtLog.SetBounds(18, 12, Math.Max(10, cw - 36), Math.Max(30, h - pad - 532 - 24));
 
                 cardSub.SetBounds(x0, 256, cw, 120);
                 lbSubTitle.SetBounds(18, 12, 320, 24);
@@ -638,6 +720,13 @@ namespace NodePilot
                 btnCopySub.SetBounds(cw - 18 - 140, 40, 140, 38);
                 btnRegenSub.SetBounds(cw - 18 - 140, 82, 140, 28);
                 lbSubNote.SetBounds(18, 84, Math.Max(120, cw - 36 - 152), 26);
+
+                cardSrc.SetBounds(x0, 388, cw, 132);
+                lbSrcT.SetBounds(18, 12, 220, 24);
+                lbSrcNote2.SetBounds(18, 36, Math.Max(120, cw - 36), 18);
+                boxSrc.SetBounds(18, 58, Math.Max(80, cw - 36 - 96), 62);
+                txtSrcEdit.SetBounds(8, 6, Math.Max(40, cw - 36 - 96 - 18), 50);
+                btnSrcApply.SetBounds(cw - 18 - 88, 58, 88, 34);
             }
             else if (p3)
             {

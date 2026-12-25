@@ -291,6 +291,58 @@ namespace NodePilot
             return File.Exists(Path.Combine(DataDir, "geosite.dat")) && File.Exists(Path.Combine(DataDir, "Country.mmdb"));
         }
 
+        /// <summary>下载一个二进制文件，按候选地址依次试，成功返回地址，全失败返回 null。</summary>
+        static string DownloadFirst(string[] urls, string dst, long minBytes)
+        {
+            foreach (string u in urls)
+            {
+                string tmp = dst + ".tmp";
+                try
+                {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(u);
+                    req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NodePilot/1.0";
+                    req.Timeout = 30000;
+                    req.ReadWriteTimeout = 30000;
+                    req.Proxy = null;
+                    req.KeepAlive = false;
+                    req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (Stream s = resp.GetResponseStream())
+                    using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+                        s.CopyTo(fs);
+                    long len = new FileInfo(tmp).Length;
+                    if (len < minBytes) { try { File.Delete(tmp); } catch { } continue; }
+                    if (File.Exists(dst)) File.Delete(dst);
+                    File.Move(tmp, dst);
+                    Log("分流库已更新: " + Path.GetFileName(dst) + "  " + (len / 1024) + " KB");
+                    return u;
+                }
+                catch (Exception ex)
+                {
+                    Log("分流库下载失败(" + u + "): " + ex.Message);
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
+            }
+            return null;
+        }
+
+        /// <summary>在线更新分流数据库（IP 库 + 站点库），失败不动旧文件。</summary>
+        public static string UpdateGeo()
+        {
+            string[] mmdb = new string[] {
+                "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+                "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/country.mmdb",
+                "https://ghproxy.net/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/country.mmdb" };
+            string[] site = new string[] {
+                "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+                "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geosite.dat",
+                "https://ghproxy.net/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geosite.dat" };
+            string a = DownloadFirst(mmdb, Path.Combine(DataDir, "Country.mmdb"), 200 * 1024);
+            string b = DownloadFirst(site, Path.Combine(DataDir, "geosite.dat"), 200 * 1024);
+            if (a == null && b == null) return "分流库更新失败：三个下载地址都不通，继续用旧数据";
+            return "分流库已更新 · IP 库" + (a == null ? "沿用旧版" : "已换新") + " · 站点库" + (b == null ? "沿用旧版" : "已换新");
+        }
+
         // ---------------- 抓取 ----------------
         public static readonly string[] Sources = new string[] {
             // —— 内置 16 个公开 Clash 订阅源（均已实测可抓取） ——
@@ -1319,13 +1371,36 @@ namespace NodePilot
         }
 
         // ---------------- 配置生成 ----------------
+        /// <summary>分流相关的可调项，设置页改动直接反映到生成的配置里。</summary>
+        public class RouteOpts
+        {
+            public string Mode = "rule";                     // rule / global / direct
+            public bool DomesticDirect = true;               // 国内直连
+            public string Dns = "223.5.5.5,119.29.29.29";    // DNS 列表，逗号分隔
+            public bool Sniffer = true;                      // 协议嗅探
+            public bool AllowLan = false;                    // 允许局域网共用
+            public string CustomRules = "";                  // 自定义规则，一行一条
+        }
+
         public static string BuildConfig(List<Node> nodes, string groupName, List<string> groupMembers,
                                         int mixedPort, int ctrlPort, bool withGeo)
         {
+            return BuildConfig(nodes, groupName, groupMembers, mixedPort, ctrlPort, withGeo, null);
+        }
+
+        public static string BuildConfig(List<Node> nodes, string groupName, List<string> groupMembers,
+                                        int mixedPort, int ctrlPort, bool withGeo, RouteOpts opt)
+        {
+            if (opt == null) opt = new RouteOpts();
+            string dnsList = "[\"" + (opt.Dns == null ? "" : opt.Dns)
+                .Replace("，", ",").Replace(" ", "")
+                .Replace(",", "\", \"") + "\"]";
+            if (dnsList.Length <= 5) dnsList = "[\"223.5.5.5\", \"119.29.29.29\"]";
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("mixed-port: " + mixedPort);
-            sb.AppendLine("allow-lan: false");
-            sb.AppendLine("mode: rule");
+            sb.AppendLine("allow-lan: " + (opt.AllowLan ? "true" : "false"));
+            if (opt.AllowLan) sb.AppendLine("bind-address: \"*\"");
+            sb.AppendLine("mode: " + (opt.Mode == "global" ? "global" : (opt.Mode == "direct" ? "direct" : "rule")));
             sb.AppendLine("log-level: warning");                 // 运行期只记告警，减少磁盘与 UI 开销
             sb.AppendLine("ipv6: false");
             sb.AppendLine("unified-delay: true");
@@ -1345,8 +1420,8 @@ namespace NodePilot
             sb.AppendLine("  enhanced-mode: fake-ip");
             sb.AppendLine("  fake-ip-range: 198.18.0.1/16");
             sb.AppendLine("  use-hosts: false");
-            sb.AppendLine("  nameserver: [\"223.5.5.5\", \"119.29.29.29\"]");
-            sb.AppendLine("  proxy-server-nameserver: [\"223.5.5.5\", \"119.29.29.29\"]");
+            sb.AppendLine("  nameserver: " + dnsList);
+            sb.AppendLine("  proxy-server-nameserver: " + dnsList);
             sb.AppendLine("  fake-ip-filter:");
             sb.AppendLine("    - \"*.lan\"");
             sb.AppendLine("    - \"*.local\"");
@@ -1356,7 +1431,7 @@ namespace NodePilot
             sb.AppendLine("    - \"+.stun.*.*\"");
             // 协议嗅探：让走 IP 的连接也能命中域名规则，回流直连更准
             sb.AppendLine("sniffer:");
-            sb.AppendLine("  enable: true");
+            sb.AppendLine("  enable: " + (opt.Sniffer ? "true" : "false"));
             sb.AppendLine("  parse-pure-ip: true");
             sb.AppendLine("  override-destination: true");
             sb.AppendLine("  sniff:");
@@ -1392,12 +1467,29 @@ namespace NodePilot
             sb.AppendLine("    proxies:");
             foreach (string g in names) sb.AppendLine("      - \"" + g.Replace("\"", "") + "\"");
             sb.AppendLine("rules:");
-            sb.AppendLine("  - DOMAIN-SUFFIX,cn,DIRECT");
-            if (withGeo)
+            // 自定义规则放最前面，用户写的规则优先级最高
+            if (opt.CustomRules != null)
             {
-                sb.AppendLine("  - GEOSITE,cn,DIRECT");
-                sb.AppendLine("  - GEOIP,LAN,DIRECT,no-resolve");
-                sb.AppendLine("  - GEOIP,CN,DIRECT");
+                foreach (string raw in opt.CustomRules.Replace("\r", "").Split('\n'))
+                {
+                    string line = raw.Trim();
+                    if (line.Length < 5) continue;
+                    if (line.StartsWith("#") || line.StartsWith("//")) continue;
+                    if (line.StartsWith("-")) line = line.Substring(1).Trim();
+                    // 只接受「类型,值[,策略]」这种写法，防止把半截 YAML 塞进配置里把内核带崩
+                    if (line.IndexOf(',') < 0) continue;
+                    sb.AppendLine("  - " + line);
+                }
+            }
+            if (opt.DomesticDirect)
+            {
+                sb.AppendLine("  - DOMAIN-SUFFIX,cn,DIRECT");
+                if (withGeo)
+                {
+                    sb.AppendLine("  - GEOSITE,cn,DIRECT");
+                    sb.AppendLine("  - GEOIP,LAN,DIRECT,no-resolve");
+                    sb.AppendLine("  - GEOIP,CN,DIRECT");
+                }
             }
             sb.AppendLine("  - MATCH," + groupName);
             return sb.ToString();
