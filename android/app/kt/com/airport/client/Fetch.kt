@@ -31,9 +31,12 @@ object Fetch {
         fun finish(ok: List<Node>, subUrl: String)
     }
 
-    private const val CAP = 900
-    private const val TARGET = 15
-    private const val MIN_SPEED = 100.0
+    private const val CAP = 4000          // 进入握手测延迟的候选上限
+    private const val TARGET = 20         // 保底目标：至少留够 20 条可用节点
+    private const val MIN_SPEED = 100.0   // 达标线（KB/s），达标的排在前面
+    private const val MEASURE = 200       // 进入真实测速的候选上限
+    private const val PASSED_CAP = 400    // 握手通过上限
+    private const val MAX_OUT = 60        // 单次最多输出的节点数
 
     @Volatile
     var running = false
@@ -43,8 +46,10 @@ object Fetch {
 
     private fun sources(): List<String> {
         val n = Guard.sourceCount()
-        val out = ArrayList<String>(n)
-        for (i in 0 until n) Guard.source(i)?.let { if (it.isNotEmpty()) out.add(it) }
+        val out = ArrayList<String>(n + 12)
+        val seen = HashSet<String>()
+        for (i in 0 until n) Guard.source(i)?.let { if (it.isNotEmpty() && seen.add(it)) out.add(it) }
+        for (u in ExtraSources.list()) if (u.isNotEmpty() && seen.add(u)) out.add(u)
         return out
     }
 
@@ -54,9 +59,11 @@ object Fetch {
         if (url.startsWith(p)) {
             // 国内直连 GitHub raw 基本不通，镜像排前面，原始地址只做最后兜底
             val rest = url.substring(p.length)
-            out.add("https://cdn.jsdelivr.net/gh/$rest")
-            out.add("https://ghfast.top/$url")
+            // 实测：手机 4G 下 ghproxy.net / gh-proxy.com 可达（1.7~3.6 秒），
+            // jsdelivr 与 ghfast.top 直接超时，raw.githubusercontent 完全不通，只作兜底
+            out.add("https://ghproxy.net/$url")
             out.add("https://gh-proxy.com/$url")
+            out.add("https://cdn.jsdelivr.net/gh/$rest")
             out.add(url)
         } else {
             out.add(url)
@@ -116,7 +123,7 @@ object Fetch {
             }.start()
         }
         try {
-            latch.await(7000, TimeUnit.MILLISECONDS)
+            latch.await(8000, TimeUnit.MILLISECONDS)
         } catch (ignored: InterruptedException) {
         }
         return res.get()
@@ -145,6 +152,7 @@ object Fetch {
         }
         running = true
         FetchHub.running = true
+        FetchHub.bind(ctx)
         // 免费额度在这里扣：任务确实跑起来了才算一次
         try {
             if (!Prefs.isPro(ctx)) Prefs.addFreeUsed(ctx)
@@ -180,6 +188,7 @@ object Fetch {
         val srcs = sources()
         prog(cb, 2, "抓取订阅源")
         log(cb, "[1/6] 抓取订阅源：共 ${srcs.size} 个公开源，全量并行")
+        if (srcs.isEmpty()) log(cb, "[1/6] 警告：源列表为空，检查内置源与 ExtraSources")
 
         val texts = Collections.synchronizedMap(LinkedHashMap<String, String>())
         val pool = Executors.newFixedThreadPool(maxOf(8, srcs.size))
@@ -198,8 +207,8 @@ object Fetch {
             }
         }
         pool.shutdown()
-        // 硬截止 9 秒：早返回的源已经拿到，超时的源不再等
-        pool.awaitTermination(9, TimeUnit.SECONDS)
+        // 硬截止 16 秒：早返回的源已经拿到，超时的源不再等
+        pool.awaitTermination(16, TimeUnit.SECONDS)
         pool.shutdownNow()
         log(cb, "[1/6] 抓取结束：可用源 ${texts.size}/${srcs.size}，用时 ${sec(t0)} 秒")
 
@@ -218,17 +227,17 @@ object Fetch {
         var all = ArrayList(uniq.values)
         // 候选上限：源多时去重后可达数千个，全量预筛会拖到一分钟以上；
         // 随机打散后截取，保留的节点分布不变，可达比例也不变，只是更省时间
-        if (all.size > 2600) {
+        if (all.size > 12000) {
             Collections.shuffle(all)
-            all = ArrayList(all.subList(0, 2600))
+            all = ArrayList(all.subList(0, 12000))
         }
-        log(cb, "[3/6] 端口预筛：${all.size} 个节点，300 线程并发，单点 0.7 秒")
+        log(cb, "[3/6] 端口预筛：${all.size} 个节点，400 线程并发，单点 1 秒")
         val okList = Collections.synchronizedList(ArrayList<Node>())
-        val tp = Executors.newFixedThreadPool(300)
+        val tp = Executors.newFixedThreadPool(400)
         val idx = AtomicInteger()
         for (n in all) {
             tp.submit {
-                val rtt = tcpRtt(n.server, n.port, 700)
+                val rtt = tcpRtt(n.server, n.port, 1000)
                 if (rtt >= 0) {
                     n.tcpMs = rtt
                     okList.add(n)
@@ -272,14 +281,14 @@ object Fetch {
         }
 
         prog(cb, 38, "握手测延迟")
-        log(cb, "[4/6] 握手测延迟：${cand.size} 个候选，200 线程并发")
+        log(cb, "[4/6] 握手测延迟：${cand.size} 个候选，100 线程并发")
         val passed = Collections.synchronizedList(ArrayList<Node>())
-        val dp = Executors.newFixedThreadPool(200)
+        val dp = Executors.newFixedThreadPool(100)
         val tested = AtomicInteger()
         for (n in cand) {
             dp.submit {
-                if (passed.size >= 80) return@submit
-                val d = main.delay(n.name, 1800)
+                if (passed.size >= PASSED_CAP) return@submit
+                val d = main.delay(n.name, 3200)
                 n.delay = d
                 val t = tested.incrementAndGet()
                 if (d > 0) {
@@ -297,13 +306,13 @@ object Fetch {
         log(cb, "[4/6] 延迟测完：通过 ${passed.size} 个，用时 ${sec(t0)} 秒")
 
         var byDelay = passed.sortedBy { it.delay }
-        if (byDelay.size > 40) byDelay = byDelay.subList(0, 40)
+        if (byDelay.size > MEASURE) byDelay = byDelay.subList(0, MEASURE)
 
         val cfgs = ArrayList<Pair<Kernel, Int>>()
         cfgs.add(Pair(main, 7900))
         val started = Collections.synchronizedList(ArrayList<Pair<Kernel, Int>>())
         val laneThreads = ArrayList<Thread>()
-        for (spec in listOf(Triple(9098, 7902, "lane1"), Triple(9101, 7904, "lane2"), Triple(9102, 7906, "lane3"))) {
+        for (spec in listOf(Triple(9098, 7902, "lane1"), Triple(9101, 7904, "lane2"), Triple(9102, 7906, "lane3"), Triple(9103, 7908, "lane4"), Triple(9104, 7910, "lane5"))) {
             val lk = Kernel(spec.first, "airport")
             val lc = File(home, spec.third + ".yaml")
             writeFile(lc, Kernel.buildConfig(byDelay, "TEST", spec.second, spec.first, "airport"))
@@ -319,6 +328,7 @@ object Fetch {
 
         prog(cb, 60, "真实下载测速")
         val finalOk = Collections.synchronizedList(ArrayList<Node>())
+        val slowOk = Collections.synchronizedList(ArrayList<Node>())
         val si = AtomicInteger()
         val total = byDelay.size
         val doneCnt = AtomicInteger()
@@ -328,7 +338,7 @@ object Fetch {
             val port = pair.second
             Thread {
                 while (true) {
-                    if (stopFlag.get() || finalOk.size >= 40) break
+                    if (stopFlag.get() || finalOk.size >= MAX_OUT) break
                     val i = si.getAndIncrement()
                     if (i >= total) break
                     val n = byDelay[i]
@@ -351,17 +361,22 @@ object Fetch {
                         log(cb, "  ${n.name} ${sp.toInt()} KB/s · ${n.delay} ms · 达标")
                         ui.post { cb.node(n) }
                     } else {
+                        // 真的传到了数据，只是没到达标线：留作补足池，不用来凑数
+                        if (sp > 0.0) {
+                            n.alive = true
+                            slowOk.add(n)
+                        }
                         log(cb, "  ${n.name} ${sp.toInt()} KB/s · ${n.delay} ms · 偏慢")
                     }
-                    if (finalOk.size >= 40) stopFlag.set(true)
+                    if (finalOk.size >= MAX_OUT) stopFlag.set(true)
                     val doneCount = doneCnt.incrementAndGet()
                     prog(cb, 60 + minOf(30, doneCount * 30 / maxOf(1, total)), "真实下载测速 $doneCount/$total")
                 }
             }.start()
         }
-        // 达标即停（finalOk 到 40）时会提前 break，这些线程不会再计数；
+        // 达标即停（finalOk 到 MAX_OUT）时会提前 break，这些线程不会再计数；
         // 不能死等计数到 total，必须同时看 stopFlag，并按截止时间兜底
-        val dl = System.currentTimeMillis() + 240_000L
+        val dl = System.currentTimeMillis() + 300_000L
         while (!stopFlag.get() && doneCnt.get() < total && System.currentTimeMillis() < dl) {
             try {
                 Thread.sleep(120)
@@ -370,17 +385,33 @@ object Fetch {
             }
         }
 
-        var result = finalOk.sortedByDescending { it.speed }
-        if (result.size > 40) result = result.subList(0, 40)
+        val okList1 = finalOk.sortedByDescending { it.speed }
+        // 保底：达标不足 20 个时，先用「真实传输过数据、只是偏慢」的节点按速度补足，
+        // 仍不足再按延迟补握手通过但没排上测速的节点。补进来的都是真实可连的节点。
+        val picked = ArrayList<Node>(okList1)
+        if (picked.size < TARGET) {
+            for (n in slowOk.sortedByDescending { it.speed }) {
+                if (picked.size >= TARGET) break
+                picked.add(n)
+            }
+        }
+        if (picked.size < TARGET) {
+            for (n in passed.sortedBy { it.delay }) {
+                if (picked.size >= TARGET) break
+                if (picked.none { it.name == n.name }) picked.add(n)
+            }
+        }
+        var result: List<Node> = picked
+        if (result.size > MAX_OUT) result = result.subList(0, MAX_OUT)
 
-        log(cb, "[5/6] 测速结束：达标 ${result.size} 个，用时 ${sec(t0)} 秒")
+        log(cb, "[5/6] 测速结束：达标 ${okList1.size} 个，补足后可用 ${result.size} 个，用时 ${sec(t0)} 秒")
         prog(cb, 92, "生成订阅")
         log(cb, "[6/6] 结果已写入本地，正在生成订阅…")
 
         Nodes.save(ctx, result)
         val sub = Sub.build(result)
         log(cb, "—— 本次小结 ——")
-        log(cb, "源 ${texts.size}/${srcs.size} · 原始 $raw 条 · 去重 ${uniq.size} · 端口可达 ${okList.size} · 延迟通过 ${passed.size} · 可用 ${result.size}")
+        log(cb, "源 ${texts.size}/${srcs.size} · 原始 $raw 条 · 去重 ${uniq.size} · 端口可达 ${okList.size} · 延迟通过 ${passed.size} · 达标 ${okList1.size} · 可用 ${result.size}")
         log(cb, "总用时 ${sec(t0)} 秒")
         FetchHub.lastSeconds = ((System.currentTimeMillis() - t0) / 1000).toInt()
 

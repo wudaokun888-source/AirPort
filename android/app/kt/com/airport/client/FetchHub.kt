@@ -1,5 +1,10 @@
 package com.airport.client
 
+import android.content.Context
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** 获取任务的状态中枢：界面随时可以来去，任务本身在服务里跑 */
@@ -14,6 +19,14 @@ object FetchHub {
 
     private val sinks = CopyOnWriteArrayList<Sink>()
     private val buf = ArrayList<String>()
+
+    /** 日志同时落盘，出问题时可以直接 adb pull 出来定位 */
+    @Volatile
+    private var logFile: File? = null
+
+    fun bind(ctx: Context) {
+        if (logFile == null) logFile = File(ctx.filesDir, "fetch.log")
+    }
 
     @Volatile
     var pct = 0
@@ -51,6 +64,18 @@ object FetchHub {
         synchronized(buf) {
             buf.add(line)
             while (buf.size > 400) buf.removeAt(0)
+        }
+        try {
+            val f = logFile
+            if (f != null) {
+                if (f.length() > 300_000L) {
+                    val keep = f.readLines().takeLast(600)
+                    f.writeText(keep.joinToString("\n") + "\n")
+                }
+                val ts = SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date())
+                f.appendText(ts + " " + line + "\n")
+            }
+        } catch (ignored: Throwable) {
         }
         for (s in sinks) s.onLog(line)
     }

@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -135,9 +137,61 @@ namespace NodePilot
         }
 
         // ---------------- 内核 ----------------
+        // 内核（mihomo）编译在 exe 内部，运行时解压到数据目录的 core 子目录，
+        // 不再依赖本机是否安装过 Clash Verge。
+        public static string BundledKernelPath
+        {
+            get { return Path.Combine(DataDir, "core", "mihomo.exe"); }
+        }
+
+        static string ExtractBundledKernel()
+        {
+            string exe = BundledKernelPath;
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                string res = null;
+                foreach (string n in asm.GetManifestResourceNames())
+                {
+                    if (n.EndsWith("mihomo.exe.gz", StringComparison.OrdinalIgnoreCase)) { res = n; break; }
+                }
+                if (res == null) return File.Exists(exe) ? exe : null;
+
+                using (Stream st = asm.GetManifestResourceStream(res))
+                {
+                    if (st == null) return File.Exists(exe) ? exe : null;
+                    // 已解压过就不用重复写 20 多 MB
+                    if (File.Exists(exe) && new FileInfo(exe).Length > 10 * 1024 * 1024) return exe;
+
+                    string dir = Path.GetDirectoryName(exe);
+                    Directory.CreateDirectory(dir);
+                    string tmp = exe + ".tmp";
+                    using (GZipStream gz = new GZipStream(st, CompressionMode.Decompress))
+                    using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+                    {
+                        gz.CopyTo(fs);
+                    }
+                    if (File.Exists(exe)) File.Delete(exe);
+                    File.Move(tmp, exe);
+                    Log("内置内核已释放：" + exe);
+                }
+                return File.Exists(exe) ? exe : null;
+            }
+            catch (Exception ex)
+            {
+                Log("释放内置内核失败：" + ex.Message);
+                return File.Exists(exe) ? exe : null;
+            }
+        }
+
         public static string FindKernel()
         {
+            // 优先用自家内置的内核
+            string bundled = ExtractBundledKernel();
+            if (bundled != null) return bundled;
+
             string[] cand = new string[] {
+                Path.Combine(AppDir, "kernel", "mihomo.exe"),
                 Path.Combine(AppDir, "kernel", "verge-mihomo.exe"),
                 Path.Combine(AppDir, "verge-mihomo.exe"),
                 @"C:\Program Files\Clash Verge\verge-mihomo.exe",
@@ -649,7 +703,8 @@ namespace NodePilot
             // 不加这一步每次启动都要走一次 WMI 查询（首次可达数十秒）
             try
             {
-                Process[] quick = Process.GetProcessesByName("verge-mihomo");
+                Process[] quick = Process.GetProcessesByName("mihomo");
+                if (quick.Length == 0) quick = Process.GetProcessesByName("verge-mihomo");
                 if (quick.Length == 0) return;
             }
             catch { }
@@ -661,7 +716,7 @@ namespace NodePilot
 
                 System.Management.ManagementObjectSearcher searcher =
                     new System.Management.ManagementObjectSearcher(
-                        "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='verge-mihomo.exe'");
+                        "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='mihomo.exe' OR Name='verge-mihomo.exe'");
                 foreach (System.Management.ManagementObject mo in searcher.Get())
                 {
                     string cmd = mo["CommandLine"] as string;
@@ -802,7 +857,7 @@ namespace NodePilot
         public static bool StartKernel(string cfgPath, int ctrlPort)
         {
             string exe = FindKernel();
-            if (exe == null) { Log("找不到内核 verge-mihomo.exe"); return false; }
+            if (exe == null) { Log("内核解压失败且本机没有可用的内核文件"); return false; }
             StopKernel();
             KillStaleKernels();
             ProcessStartInfo psi = new ProcessStartInfo(exe);
@@ -836,7 +891,7 @@ namespace NodePilot
         public static bool StartKernelExtra(string cfgPath, int ctrlPort, string workDir)
         {
             string exe = FindKernel();
-            if (exe == null) { Log("找不到内核 verge-mihomo.exe"); return false; }
+            if (exe == null) { Log("内核解压失败且本机没有可用的内核文件"); return false; }
             ProcessStartInfo psi = new ProcessStartInfo(exe);
             psi.Arguments = "-d \"" + workDir + "\" -f \"" + cfgPath + "\"";
             psi.UseShellExecute = false;

@@ -2737,26 +2737,26 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
         val act = button("激活会员", ACCENT, Color.WHITE)
         act.textSize = 15f
-        act.setOnClickListener {
-            val c = codeInput.text.toString().trim()
-            if (c.isEmpty()) {
-                toast("请输入激活码")
-                return@setOnClickListener
+        var busy = false
+
+        fun doActivate() {
+            val c = Pay.normalize(codeInput.text.toString())
+            if (c.length != 16) {
+                toast("请输入 16 位激活码")
+                return
             }
             val until = Pay.verify(code, c)
             if (until <= 0L) {
                 toast("激活码无效，请核对设备码是否一致")
-                return@setOnClickListener
-            }
-            if (until <= System.currentTimeMillis()) {
-                toast("激活码已过期")
-                return@setOnClickListener
+                return
             }
             // 被作者收回的设备：激活码永久失效，必须由作者先恢复
             if (Prefs.revokedAt(this) > 0L) {
                 toast("该设备的授权已被作者收回，激活码已失效")
-                return@setOnClickListener
+                return
             }
+            if (busy) return
+            busy = true
             act.isEnabled = false
             act.text = "校验中…"
             Thread {
@@ -2770,6 +2770,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 } catch (ignored: Throwable) {
                 }
                 ui.post {
+                    busy = false
                     act.isEnabled = true
                     act.text = "激活会员"
                     if (blocked > 0L) {
@@ -2784,9 +2785,45 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                     Prefs.setProUntil(this, until)
                     toast("激活成功，已开通终身会员")
                     openMember()
+                    // 回执给作者：商家端收到 use 消息即自动记账 9.9；同一枚码只报一次
+                    val devCode = Prefs.deviceCode(this)
+                    val prettyCode = Pay.fmt(c)
+                    if (Prefs.usedKey(this) != devCode + "|" + prettyCode) {
+                        Thread {
+                            val m = android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+                            val ok = Wire.sendToSeller(devCode, Wire.KIND_USE, prettyCode, m)
+                            if (ok) ui.post { Prefs.setUsedKey(this@MainActivity, devCode + "|" + prettyCode) }
+                        }.start()
+                    }
                 }
             }.start()
         }
+
+        act.setOnClickListener { doActivate() }
+
+        // 粘贴整段聊天记录也能用：自动挑出 16 位激活码、规范成 0000-XXXX-XXXX-XXXX 并直接激活
+        codeInput.addTextChangedListener(object : TextWatcher {
+            private var self = false
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (self) return
+                val raw = s?.toString() ?: return
+                val norm = Pay.normalize(raw)
+                if (norm.length != 16) return
+                val pretty = Pay.fmt(norm)
+                if (raw != pretty) {
+                    self = true
+                    codeInput.setText(pretty)
+                    codeInput.setSelection(pretty.length)
+                    self = false
+                }
+                if (codeInput.hasFocus()) {
+                    codeInput.clearFocus()
+                    ui.postDelayed({ if (!Prefs.isPro(this@MainActivity)) doActivate() }, 260)
+                }
+            }
+        })
         col.addView(gap(act, 12f))
 
         val help = tv("激活码是 16 位字母数字，中间带短横线，复制粘贴即可", 11, SUB)

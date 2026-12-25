@@ -104,6 +104,10 @@ object Prefs {
     fun rvSince(c: Context) = sp(c).getLong("rv_since", 0L)
     fun setRvSince(c: Context, v: Long) = sp(c).edit().putLong("rv_since", v).apply()
 
+    /** 已经向作者回报过「激活成功」的那枚激活码，避免重复记账 */
+    fun usedKey(c: Context) = sp(c).getString("used_key", "") ?: ""
+    fun setUsedKey(c: Context, v: String) = sp(c).edit().putString("used_key", v).apply()
+
     /** 设备码：由本机随机种子生成，卸载重装会变 */
     fun deviceCode(c: Context): String {
         val s = sp(c)

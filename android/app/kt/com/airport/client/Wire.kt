@@ -30,6 +30,8 @@ object Wire {
     const val KIND_REVOKE = "revoke"
     /** 作者恢复/重新开通本机会员授权 */
     const val KIND_RESTORE = "restore"
+    /** 本机激活成功回执：商家端收到即自动记一笔账 */
+    const val KIND_USE = "use"
 
     data class Msg(val id: String, val time: Long, val kind: String, val device: String, val text: String, val model: String)
 

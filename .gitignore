@@ -3,3 +3,9 @@ obj/
 *.exe
 *.pdb
 .vs/
+android/build/
+seller/build/
+*.apk
+*.bak
+*.bak2
+*.bak3
