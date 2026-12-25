@@ -150,7 +150,7 @@ namespace NodePilot
             FillCountries();
             UpdatePower();
 
-            lbAbout = Mk("AirPort 1.7（Clash 风格）\n数据目录 " + Core.DataDir + "\n内核 verge-mihomo 内置，无需另外安装\n规则 国内直连 / 外网走代理 / 其余走节点", 8.5f, false, Ui.Sub2);
+            lbAbout = Mk("AirPort 1.8（Clash 风格）\n数据目录 " + Core.DataDir + "\n内核 verge-mihomo 内置，无需另外安装\n规则 国内直连 / 外网走代理 / 其余走节点\n系统代理在退出/崩溃时会自动还原，不会留下断网", 8.5f, false, Ui.Sub2);
             lbAbout.SetBounds(26, 402, 360, 96);
             cardSet.Controls.Add(lbAbout);
         }

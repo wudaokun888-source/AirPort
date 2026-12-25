@@ -214,6 +214,23 @@ namespace NodePilot
             cardBar.Controls.Add(swAuto);
 
             swSys = new ToggleSwitch(); swSys.Checked = true;
+            // 勾掉开关必须立刻还原系统代理，否则代理已停但注册表还指着本机端口＝整机断网
+            swSys.CheckedChanged += delegate
+            {
+                try
+                {
+                    if (swSys.Checked)
+                    {
+                        if (kernelUp) Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                    }
+                    else
+                    {
+                        Core.RestoreSystemProxy();
+                    }
+                    Core.Log("系统代理: " + (swSys.Checked ? "开" : "关（已还原系统网络设置）"));
+                }
+                catch (Exception ex) { Core.Log("切换系统代理失败: " + ex.Message); }
+            };
             cardBar.Controls.Add(swSys);
 
             labelAuto = Mk("自动切换", 9f, false, Ui.Txt); labelAuto.TextAlign = ContentAlignment.MiddleRight;
@@ -311,7 +328,7 @@ namespace NodePilot
                     return;
                 }
                 monitorRun = false;
-                try { Core.SetSystemProxy(false, null); } catch { }
+                try { Core.RestoreSystemProxy(); } catch { }
                 try { Core.StopKernel(); } catch { }
                 try { if (tray != null) tray.Visible = false; } catch { }
             };
@@ -789,12 +806,19 @@ namespace NodePilot
                     List<Node> old = Core.LoadNodes(Path.Combine(Core.DataDir, "saved-nodes.txt"));
                     HashSet<string> have = new HashSet<string>();
                     foreach (Node a in alive) have.Add(a.Type + "|" + a.Server + "|" + a.Port);
-                    int added = 0;
+                    List<Node> extra = new List<Node>();
                     foreach (Node o in old)
                     {
-                        if (have.Contains(o.Type + "|" + o.Server + "|" + o.Port)) continue;
-                        if (!Core.TcpOk(o.Server, o.Port, 1200)) continue;
-                        alive.Add(o); added++;
+                        string k2 = o.Type + "|" + o.Server + "|" + o.Port;
+                        if (have.Contains(k2)) continue;
+                        have.Add(k2);
+                        extra.Add(o);
+                    }
+                    int added = 0;
+                    if (extra.Count > 0)
+                    {
+                        // 并发探测历史节点，别再一个个串行等 1.2 秒
+                        foreach (Node o in Core.TcpFilter(extra, 1200)) { alive.Add(o); added++; }
                     }
                     Core.Log("[3/6] 并入历史可用节点 " + added + " 个，候选池 " + alive.Count);
                 }
@@ -879,6 +903,7 @@ namespace NodePilot
                         try
                         {
                             int pp = Core.FreePort(); int cc = Core.FreePort();
+                            if (cc == pp) { cc = Core.FreePort(); if (cc == pp) cc = pp + 1; }
                             List<Node> copy = new List<Node>(currentNodeCache);
                             string cfg2 = Core.BuildConfig(copy, "SEL", NamesOf(copy), pp, cc, false);
                             string f2 = Path.Combine(Core.DataDir, "test_par" + kk + ".yaml");
@@ -1496,15 +1521,19 @@ namespace NodePilot
         // 获取过程中：把刚通过测速的节点立刻显示到列表（边测边看）
         void LivePushSpeed(List<Node> src)
         {
-            try
+            // 由后台测速线程调用，必须切回 UI 线程再碰控件
+            Safe(delegate
             {
-                List<Node> live = new List<Node>(src);
-                live.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
-                if (live.Count <= 3 || live.Count % 3 == 0) LabelCountries(live);
-                nodes = live;
-                RefreshListLive();
-            }
-            catch { }
+                try
+                {
+                    List<Node> live = new List<Node>(src);
+                    live.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
+                    if (live.Count <= 3 || live.Count % 3 == 0) LabelCountries(live);
+                    nodes = live;
+                    RefreshListLive();
+                }
+                catch { }
+            });
         }
 
         // 测速过程中刷新列表（不做入场动画，避免闪烁）
@@ -1680,7 +1709,8 @@ namespace NodePilot
             Safe(delegate { if (btnStart != null) btnStart.Enabled = true; UpdatePower(); FillList(); });
             Status("已停止", SUB);
 
-            try { if (wasSys) Core.SetSystemProxy(false, null); } catch { }
+            // 不管之前勾没勾，只要系统代理还指着本机就还原，避免"停了代理就上不了网"
+            try { Core.RestoreSystemProxy(); } catch { }
             Thread t = new Thread(delegate()
             {
                 try { Core.StopKernel(); } catch { }
@@ -1846,8 +1876,8 @@ namespace NodePilot
             NodeList.Row sel = nodeList.SelectedRow;
             if (sel == null) return;
             if (sel.Auto) { ApplyAutoSelect(); return; }
-            autoFollow = false;
             if (!kernelUp) { MessageBox.Show("请先启动代理。"); return; }
+            autoFollow = false;
             if (autoSwitch || (swAutoList != null && swAutoList.Checked))
             {
                 autoSwitch = false;
@@ -1955,11 +1985,33 @@ namespace NodePilot
                 return FetchTest();
             if (args.Length > 0 && args[0] == "--selftest")
                 return SelfTest();
+            if (args.Length > 0 && args[0] == "--proxycheck")
+                return ProxyCheck();
             if (args.Length > 0 && args[0] == "--watchdog")
                 return WatchdogTest();
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            // 崩溃或被强杀时也必须把系统代理还原，否则整机断网（用户反馈过的现象）
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object es, System.Threading.ThreadExceptionEventArgs ee)
+            {
+                Core.Log("界面线程异常: " + ee.Exception);
+                try { Core.RestoreSystemProxy(); } catch { }
+                MessageBox.Show("程序遇到异常已中止：\n" + ee.Exception.Message + "\n\n网络设置已自动还原，可以直接上网。", "AirPort",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object es, UnhandledExceptionEventArgs ee)
+            {
+                Core.Log("未处理异常: " + ee.ExceptionObject);
+                try { Core.RestoreSystemProxy(); } catch { }
+            };
+            AppDomain.CurrentDomain.ProcessExit += delegate { try { Core.RestoreSystemProxy(); } catch { } };
+            Application.ApplicationExit += delegate { try { Core.RestoreSystemProxy(); } catch { } };
+
+            // 上次异常退出可能把系统代理留在了死端口：启动即自愈，避免"装了就连不上网"
+            try { Core.HealStaleSystemProxy(7897); } catch { }
 
             // 单实例：已经在托盘里运行时，再次双击 exe 直接把窗口叫出来
             bool created;
@@ -2111,6 +2163,55 @@ namespace NodePilot
                 Core.Log("自检异常: " + ex);
                 return 4;
             }
+        }
+
+        // 无界面自检：真实读写系统代理注册表，验证"设置→备份→还原"整条链路
+        static int ProxyCheck()
+        {
+            Core.Log("[proxycheck] ===== 开始系统代理链路自检 =====");
+            bool pass = false;
+            try
+            {
+                string bak = Path.Combine(Core.DataDir, "proxy-backup.bak");
+                string srv0;
+                bool local0 = Core.SystemProxyPointsToLocal(out srv0);
+                Core.Log("[proxycheck] 初始：指向本机=" + local0 + " server=" + srv0 + " 备份存在=" + File.Exists(bak));
+
+                Core.SetSystemProxy(true, "127.0.0.1:7897");
+                string srv1;
+                bool local1 = Core.SystemProxyPointsToLocal(out srv1);
+                bool bakOk = File.Exists(bak);
+                Core.Log("[proxycheck] 设置后：指向本机=" + local1 + " server=" + srv1 + " 备份已建=" + bakOk);
+
+                Core.RestoreSystemProxy();
+                string srv2;
+                bool local2 = Core.SystemProxyPointsToLocal(out srv2);
+                bool bakGone = !File.Exists(bak);
+                int en = -1;
+                try
+                {
+                    using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                        @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", false))
+                    {
+                        if (k != null) { object o = k.GetValue("ProxyEnable"); en = o == null ? 0 : Convert.ToInt32(o); }
+                    }
+                }
+                catch { }
+                Core.Log("[proxycheck] 还原后：指向本机=" + local2 + " ProxyEnable=" + en + " 备份已清=" + bakGone);
+
+                pass = local1 && bakOk && !local2 && en == 0 && bakGone;
+            }
+            catch (Exception ex)
+            {
+                Core.Log("[proxycheck] 异常: " + ex);
+            }
+            finally
+            {
+                // 无论如何不把机器留在代理状态
+                try { Core.RestoreSystemProxy(); } catch { }
+            }
+            Core.Log("[proxycheck] " + (pass ? "PASS" : "FAIL"));
+            return pass ? 0 : 9;
         }
 
         // 无界面自动化入口：真实跑一遍完整获取+测速流水线，用于自测耗时与结果

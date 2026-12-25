@@ -1208,30 +1208,179 @@ namespace NodePilot
         [System.Runtime.InteropServices.DllImport("wininet.dll", SetLastError = true)]
         static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
 
-        public static void SetSystemProxy(bool enable, string server)
+        const string INET_KEY = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+        static string ProxyBakPath { get { return Path.Combine(DataDir, "proxy-backup.bak"); } }
+
+        static string B64(string s)
+        {
+            if (s == null) return "~";
+            return Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(s));
+        }
+
+        static string UnB64(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.Trim() == "~") return null;
+            try { return System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(s.Trim())); }
+            catch { return null; }
+        }
+
+        /// 首次改写系统代理前，把用户原本的设置整份留底（含 PAC 地址），退出时原样回写
+        public static void BackupSystemProxy()
         {
             try
             {
-                Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
-                    @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", true);
-                if (key != null)
+                if (File.Exists(ProxyBakPath)) return;
+                string en = "", sv = null, ov = null, ac = null;
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(INET_KEY, false))
                 {
-                    if (enable)
+                    if (k != null)
                     {
-                        key.SetValue("ProxyEnable", 1, Microsoft.Win32.RegistryValueKind.DWord);
-                        key.SetValue("ProxyServer", server, Microsoft.Win32.RegistryValueKind.String);
-                        key.SetValue("ProxyOverride", "localhost;127.*;10.*;172.16.*;192.168.*;<local>", Microsoft.Win32.RegistryValueKind.String);
+                        object o = k.GetValue("ProxyEnable");
+                        en = o == null ? "0" : o.ToString();
+                        o = k.GetValue("ProxyServer"); sv = o == null ? null : o.ToString();
+                        o = k.GetValue("ProxyOverride"); ov = o == null ? null : o.ToString();
+                        o = k.GetValue("AutoConfigURL"); ac = o == null ? null : o.ToString();
                     }
-                    else
+                }
+                File.WriteAllText(ProxyBakPath, en + "\n" + B64(sv) + "\n" + B64(ov) + "\n" + B64(ac), System.Text.Encoding.UTF8);
+                Log("已备份系统代理原始设置");
+            }
+            catch (Exception ex) { Log("备份系统代理失败: " + ex.Message); }
+        }
+
+        public static void SetSystemProxy(bool enable, string server)
+        {
+            if (!enable) { RestoreSystemProxy(); return; }
+            try
+            {
+                BackupSystemProxy();
+                string ov = null;
+                try
+                {
+                    using (Microsoft.Win32.RegistryKey kb = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(INET_KEY, false))
                     {
-                        key.SetValue("ProxyEnable", 0, Microsoft.Win32.RegistryValueKind.DWord);
+                        if (kb != null) { object o = kb.GetValue("ProxyOverride"); ov = o == null ? null : o.ToString(); }
                     }
-                    key.Close();
+                }
+                catch { }
+                if (string.IsNullOrEmpty(ov)) ov = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
+                else if (ov.IndexOf("<local>") < 0) ov = ov + ";<local>";
+                using (Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(INET_KEY, true))
+                {
+                    if (key == null) { Log("系统代理设置失败：无注册表写入权限"); return; }
+                    key.SetValue("ProxyEnable", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                    key.SetValue("ProxyServer", server, Microsoft.Win32.RegistryValueKind.String);
+                    key.SetValue("ProxyOverride", ov, Microsoft.Win32.RegistryValueKind.String);
                 }
                 InternetSetOption(IntPtr.Zero, 39, IntPtr.Zero, 0);
                 InternetSetOption(IntPtr.Zero, 37, IntPtr.Zero, 0);
+                Log("系统代理已指向 " + server);
             }
             catch (Exception ex) { Log("系统代理设置失败: " + ex.Message); }
+        }
+
+        /// 还原用户原始代理设置（没有备份时退回直连），并把备份清掉
+        public static void RestoreSystemProxy()
+        {
+            try
+            {
+                bool restored = false;
+                if (File.Exists(ProxyBakPath))
+                {
+                    string[] lines = File.ReadAllLines(ProxyBakPath, System.Text.Encoding.UTF8);
+                    if (lines.Length >= 4)
+                    {
+                        string en = lines[0].Trim();
+                        string sv = UnB64(lines[1]);
+                        string ov = UnB64(lines[2]);
+                        string ac = UnB64(lines[3]);
+                        using (Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(INET_KEY, true))
+                        {
+                            if (key != null)
+                            {
+                                if (en == "1") key.SetValue("ProxyEnable", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                                else key.SetValue("ProxyEnable", 0, Microsoft.Win32.RegistryValueKind.DWord);
+
+                                if (sv == null) { try { key.DeleteValue("ProxyServer", false); } catch { } }
+                                else key.SetValue("ProxyServer", sv, Microsoft.Win32.RegistryValueKind.String);
+
+                                if (ov == null) { try { key.DeleteValue("ProxyOverride", false); } catch { } }
+                                else key.SetValue("ProxyOverride", ov, Microsoft.Win32.RegistryValueKind.String);
+
+                                if (ac == null) { try { key.DeleteValue("AutoConfigURL", false); } catch { } }
+                                else key.SetValue("AutoConfigURL", ac, Microsoft.Win32.RegistryValueKind.String);
+                                restored = true;
+                            }
+                        }
+                    }
+                }
+                if (!restored)
+                {
+                    using (Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(INET_KEY, true))
+                    {
+                        if (key != null) key.SetValue("ProxyEnable", 0, Microsoft.Win32.RegistryValueKind.DWord);
+                    }
+                }
+                InternetSetOption(IntPtr.Zero, 39, IntPtr.Zero, 0);
+                InternetSetOption(IntPtr.Zero, 37, IntPtr.Zero, 0);
+                try { File.Delete(ProxyBakPath); } catch { }
+                Log("系统代理已还原" + (restored ? "（原始设置已回写）" : "（无备份，已切直连）"));
+            }
+            catch (Exception ex) { Log("还原系统代理失败: " + ex.Message); }
+        }
+
+        /// 当前系统代理是否指向本机回环（即本程序写进去的那种形态）
+        public static bool SystemProxyPointsToLocal(out string server)
+        {
+            server = null;
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(INET_KEY, false))
+                {
+                    if (k == null) return false;
+                    object o = k.GetValue("ProxyEnable");
+                    if (o == null || o.ToString() != "1") return false;
+                    o = k.GetValue("ProxyServer");
+                    if (o == null) return false;
+                    server = o.ToString();
+                    return server.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) >= 0
+                        || server.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+            }
+            catch { return false; }
+        }
+
+        /// 启动自愈：上次崩溃/强杀把系统代理留在了死端口，开机就整机断网。这里检测端口是否真在监听，死了就还原。
+        public static bool HealStaleSystemProxy(int fallbackPort)
+        {
+            try
+            {
+                string srv;
+                if (!SystemProxyPointsToLocal(out srv)) return false;
+                int p = fallbackPort;
+                int idx = srv.LastIndexOf(':');
+                if (idx > 0)
+                {
+                    int q;
+                    if (int.TryParse(srv.Substring(idx + 1).Trim(), out q) && q > 0) p = q;
+                }
+                bool alive = false;
+                try
+                {
+                    using (System.Net.Sockets.TcpClient c = new System.Net.Sockets.TcpClient())
+                    {
+                        IAsyncResult ar = c.BeginConnect("127.0.0.1", p, null, null);
+                        alive = ar.AsyncWaitHandle.WaitOne(300) && c.Connected;
+                    }
+                }
+                catch { alive = false; }
+                if (alive) { Log("系统代理指向本机 " + p + "，端口在监听，保持现状"); return false; }
+                Log("系统代理残留在已关闭的本地端口 " + p + "，自动还原以恢复上网");
+                RestoreSystemProxy();
+                return true;
+            }
+            catch { return false; }
         }
 
         public static void SaveSettings(string json)
