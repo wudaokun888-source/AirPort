@@ -33,7 +33,7 @@ namespace NodePilot
         int page = 0;
         NotifyIcon tray;
 
-        const int NAVW = 172;
+        const int NAVW = 164;
 
         void BuildClash()
         {
@@ -49,7 +49,7 @@ namespace NodePilot
             logoNav.Image = LogoBitmap(96);
             cardNav.Controls.Add(logoNav);
 
-            lbBrand = Mk("AirPort", 15f, true, Ui.Txt);
+            lbBrand = Mk("AirPort", 14f, true, Ui.Txt);
             cardNav.Controls.Add(lbBrand);
 
             lbNavCap = Mk("免费节点 · 自动筛选", 8.5f, false, Ui.Sub2);
@@ -198,7 +198,7 @@ namespace NodePilot
             FillCountries();
             UpdatePower();
 
-            lbAbout = Mk("AirPort 1.16 · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
+            lbAbout = Mk("AirPort 1.17 · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
             cardSet.Controls.Add(lbAbout);
         }
 
@@ -210,7 +210,7 @@ namespace NodePilot
             b.Radius = 12f;
             b.BackColor = Color.White;
             b.UseOwnFont = true;
-            b.Font = Ui.F(12f, true);
+            b.Font = Ui.F(10.5f, true);
             cardNav.Controls.Add(b);
             return b;
         }
@@ -648,14 +648,14 @@ namespace NodePilot
 
             // 侧边导航
             cardNav.SetBounds(pad, 44, NAVW, h - 44 - pad);
-            logoNav.SetBounds(14, 12, 42, 42);
-            lbBrand.SetBounds(62, 12, NAVW - 72, 28);
-            lbNavCap.SetBounds(16, 50, NAVW - 32, 16);
-            int ny = 74, nw = NAVW - 24, nh = 46;
+            logoNav.SetBounds(14, 13, 40, 40);
+            lbBrand.SetBounds(62, 13, NAVW - 72, 26);
+            lbNavCap.SetBounds(16, 50, NAVW - 30, 16);
+            int ny = 72, nw = NAVW - 24, nh = 42;
             navHome.SetBounds(12, ny, nw, nh);
-            navNodes.SetBounds(12, ny + 52, nw, nh);
-            navFetch.SetBounds(12, ny + 104, nw, nh);
-            navSet.SetBounds(12, ny + 156, nw, nh);
+            navNodes.SetBounds(12, ny + 46, nw, nh);
+            navFetch.SetBounds(12, ny + 92, nw, nh);
+            navSet.SetBounds(12, ny + 138, nw, nh);
             lbNavFoot.SetBounds(16, cardNav.Height - 58, NAVW - 28, 44);
             navHome.Style = page == 0 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
             navNodes.Style = page == 1 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
@@ -814,6 +814,7 @@ namespace NodePilot
         }
     }
 }
+
 
 
 
