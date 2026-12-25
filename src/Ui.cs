@@ -1,0 +1,1166 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Text;
+using System.Windows.Forms;
+
+namespace NodePilot
+{
+    // ---------------- 主题与绘制工具（iOS 浅色系统风） ----------------
+    static class Ui
+    {
+        public static readonly Color Bg = Color.FromArgb(242, 242, 247);      // systemGroupedBackground
+        public static readonly Color CardBg = Color.White;
+        public static readonly Color Line = Color.FromArgb(229, 229, 234);    // separator
+        public static readonly Color Txt = Color.FromArgb(28, 28, 30);
+        public static readonly Color Sub = Color.FromArgb(142, 142, 147);
+        public static readonly Color Sub2 = Color.FromArgb(174, 174, 178);
+        public static readonly Color Accent = Color.FromArgb(0, 122, 255);    // systemBlue
+        public static readonly Color Green = Color.FromArgb(52, 199, 89);
+        public static readonly Color Orange = Color.FromArgb(255, 159, 10);
+        public static readonly Color Red = Color.FromArgb(255, 59, 48);
+        public static readonly Color Fill1 = Color.FromArgb(120, 120, 128);
+
+        public static readonly string FontCN = "Microsoft YaHei UI";
+
+        public static Font F(float size, bool bold)
+        {
+            return new Font(FontCN, size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point);
+        }
+
+        public static GraphicsPath Round(RectangleF r, float rad)
+        {
+            GraphicsPath p = new GraphicsPath();
+            if (rad <= 0.1f) { p.AddRectangle(r); return p; }
+            float d = rad * 2f;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        public static void FillRound(Graphics g, RectangleF r, float rad, Color c)
+        {
+            using (GraphicsPath p = Round(r, rad))
+            using (SolidBrush b = new SolidBrush(c))
+            {
+                Smooth(g);
+                g.FillPath(b, p);
+            }
+        }
+
+        public static void StrokeRound(Graphics g, RectangleF r, float rad, Color c, float w)
+        {
+            using (GraphicsPath p = Round(r, rad))
+            using (Pen pen = new Pen(c, w))
+            {
+                Smooth(g);
+                g.DrawPath(pen, p);
+            }
+        }
+
+        public static void Smooth(Graphics g)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        }
+
+        // 卡片阴影：叠几层低透明度圆角矩形，轻、干净
+        public static void Shadow(Graphics g, RectangleF r, float rad)
+        {
+            Smooth(g);
+            for (int i = 3; i >= 1; i--)
+            {
+                RectangleF rr = new RectangleF(r.X - i, r.Y - i + 1.5f, r.Width + i * 2, r.Height + i * 2);
+                using (GraphicsPath p = Round(rr, rad + i))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(6, 0, 0, 0)))
+                    g.FillPath(b, p);
+            }
+        }
+
+        public static Color Lerp(Color a, Color b, float t)
+        {
+            if (t < 0) t = 0; if (t > 1) t = 1;
+            return Color.FromArgb(
+                (int)(a.A + (b.A - a.A) * t),
+                (int)(a.R + (b.R - a.R) * t),
+                (int)(a.G + (b.G - a.G) * t),
+                (int)(a.B + (b.B - a.B) * t));
+        }
+
+        public static float EaseOut(float t) { return 1f - (float)Math.Pow(1f - t, 3); }
+        public static float EaseInOut(float t) { return t < 0.5f ? 4f * t * t * t : 1f - (float)Math.Pow(-2f * t + 2f, 3) / 2f; }
+
+        // 去掉 emoji 旗帜等非 BMP 字符（Windows 字体没有国旗字形，会显示成方框）
+        public static string Clean(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (char.IsSurrogate(s[i])) { i++; continue; }
+                if (s[i] == '\uFE0F' || s[i] == '\u200D') continue;
+                sb.Append(s[i]);
+            }
+            return sb.ToString().Trim();
+        }
+        public static void Text(Graphics g, string s, Font f, Color c, float x, float y)
+        {
+            using (SolidBrush b = new SolidBrush(c))
+                g.DrawString(s, f, b, x, y);
+        }
+
+        public static void TextRight(Graphics g, string s, Font f, Color c, float right, float y)
+        {
+            SizeF sz = g.MeasureString(s, f);
+            using (SolidBrush b = new SolidBrush(c))
+                g.DrawString(s, f, b, right - sz.Width, y);
+        }
+
+        public static void TextCenter(Graphics g, string s, Font f, Color c, RectangleF r)
+        {
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                using (SolidBrush b = new SolidBrush(c))
+                    g.DrawString(s, f, b, r, sf);
+            }
+        }
+    }
+
+    // ---------------- 白色卡片容器 ----------------
+    class Card : Panel
+    {
+        public float Radius = 14f;
+        public bool UseShadow = true;
+
+        public Card()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.Bg;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush b = new SolidBrush(Ui.Bg))
+                g.FillRectangle(b, ClientRectangle);
+            RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            if (UseShadow) Ui.Shadow(g, r, Radius);
+            Ui.FillRound(g, r, Radius, Ui.CardBg);
+            base.OnPaint(e);
+        }
+    }
+
+    // ---------------- 圆角输入框底座（iOS 搜索框样式） ----------------
+    class FieldBox : Control
+    {
+        public FieldBox()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.CardBg;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush b = new SolidBrush(Ui.CardBg)) g.FillRectangle(b, ClientRectangle);
+            Ui.FillRound(g, new RectangleF(0, 0, Width - 1, Height - 1), 8f, Color.FromArgb(242, 242, 247));
+        }
+    }
+    // ---------------- 速度曲线（迷你折线） ----------------
+    class Spark : Control
+    {
+        public float[] Values = new float[0];
+        public Color Line = Color.FromArgb(0, 122, 255);
+        public string Caption = "最近 40 次实测速度";
+
+        public Spark()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.CardBg;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+
+            RectangleF box = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            Ui.FillRound(g, box, 12f, Color.FromArgb(247, 247, 250));
+
+            float padL = 14f, padR = 14f, padT = 30f, padB = 12f;
+            float cw = Width - padL - padR, ch = Height - padT - padB;
+            if (cw < 8 || ch < 8) return;
+
+            if (Caption != null && Caption.Length > 0)
+                Ui.Text(g, Caption, Ui.F(8f, false), Ui.Sub2, padL, 9f);
+
+            using (Pen grid = new Pen(Color.FromArgb(18, 60, 60, 67), 1f))
+            {
+                g.DrawLine(grid, padL, padT + ch * 0.02f, padL + cw, padT + ch * 0.02f);
+                g.DrawLine(grid, padL, padT + ch * 0.5f, padL + cw, padT + ch * 0.5f);
+                g.DrawLine(grid, padL, padT + ch, padL + cw, padT + ch);
+            }
+
+            if (Values == null || Values.Length < 2)
+            {
+                Ui.TextCenter(g, "连接后显示实时速度", Ui.F(8.5f, false), Color.FromArgb(198, 198, 203),
+                    new RectangleF(padL, padT, cw, ch));
+                return;
+            }
+
+            float max = 1f;
+            foreach (float v in Values) if (v > max) max = v;
+            max = max * 1.18f;
+
+            PointF[] pts = new PointF[Values.Length];
+            for (int i = 0; i < Values.Length; i++)
+            {
+                float x = padL + cw * i / (Values.Length - 1);
+                float y = padT + ch - (ch * Values[i] / max);
+                pts[i] = new PointF(x, y);
+            }
+
+            GraphicsPath area = new GraphicsPath();
+            area.AddLines(pts);
+            area.AddLine(pts[pts.Length - 1].X, padT + ch, pts[0].X, padT + ch);
+            area.CloseFigure();
+            using (LinearGradientBrush lb = new LinearGradientBrush(
+                new RectangleF(0, padT, Math.Max(2, Width), Math.Max(2, ch)),
+                Color.FromArgb(46, Line), Color.FromArgb(0, Line), 90f))
+                g.FillPath(lb, area);
+
+            using (Pen pen = new Pen(Line, 1.7f))
+            {
+                pen.LineJoin = LineJoin.Round;
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                g.DrawLines(pen, pts);
+            }
+            using (SolidBrush dot = new SolidBrush(Color.White))
+                g.FillEllipse(dot, pts[pts.Length - 1].X - 3.4f, pts[pts.Length - 1].Y - 3.4f, 6.8f, 6.8f);
+            using (Pen ring = new Pen(Line, 1.7f))
+                g.DrawEllipse(ring, pts[pts.Length - 1].X - 3.4f, pts[pts.Length - 1].Y - 3.4f, 6.8f, 6.8f);
+        }
+    }
+
+    // ---------------- 状态胶囊（圆角底色 + 圆点 + 文本） ----------------
+    class StatusChip : Control
+    {
+        string text = "";
+        Color accent = Ui.Sub2;
+
+        public StatusChip()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.CardBg;
+        }
+
+        public new string Text { get { return text; } set { text = value == null ? "" : value; Invalidate(); } }
+
+        public Color Accent { get { return accent; } set { accent = value; Invalidate(); } }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+
+            RectangleF box = new RectangleF(0.5f, 2.5f, Width - 1.5f, Height - 5f);
+            Ui.FillRound(g, box, box.Height / 2f, Color.FromArgb(26, accent));
+            Ui.StrokeRound(g, box, box.Height / 2f, Color.FromArgb(40, accent), 1f);
+            using (SolidBrush dot = new SolidBrush(accent))
+                g.FillEllipse(dot, 11f, box.Y + box.Height / 2f - 3.2f, 6.4f, 6.4f);
+            using (SolidBrush tb = new SolidBrush(accent))
+            using (Font f = Ui.F(9f, true))
+            {
+                StringFormat sf = new StringFormat();
+                sf.LineAlignment = StringAlignment.Center;
+                g.DrawString(text, f, tb, new RectangleF(24f, box.Y, Width - 30f, box.Height), sf);
+            }
+        }
+    }
+
+    // ---------------- Windows 风格窗口按钮（最小化 / 最大化 / 关闭） ----------------
+    class WinButton : Control
+    {
+        public int Kind = 0;          // 0 最小化  1 最大化/还原  2 关闭
+        public bool Maximized = false;
+        bool hover = false, pressed = false;
+
+        public WinButton()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.Bg;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { pressed = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+
+            bool close = Kind == 2;
+            if (hover)
+            {
+                Color hb = close ? Color.FromArgb(232, 17, 35) : Color.FromArgb(229, 229, 234);
+                if (pressed) hb = close ? Color.FromArgb(196, 43, 28) : Color.FromArgb(209, 209, 214);
+                using (SolidBrush b = new SolidBrush(hb)) g.FillRectangle(b, ClientRectangle);
+            }
+
+            Color ink = (hover && close) ? Color.White : Ui.Txt;
+            float cx = Width / 2f, cy = Height / 2f;
+            using (Pen p = new Pen(ink, 1.15f))
+            {
+                p.StartCap = LineCap.Flat; p.EndCap = LineCap.Flat;
+                if (Kind == 0)
+                {
+                    g.DrawLine(p, cx - 5f, cy + 0.5f, cx + 5f, cy + 0.5f);
+                }
+                else if (Kind == 1)
+                {
+                    if (!Maximized)
+                    {
+                        g.DrawRectangle(p, cx - 4.5f, cy - 4.5f, 9f, 9f);
+                    }
+                    else
+                    {
+                        g.DrawRectangle(p, cx - 4.5f, cy - 2.5f, 7f, 7f);
+                        g.DrawLine(p, cx - 2.5f, cy - 2.5f, cx - 2.5f, cy - 5.5f);
+                        g.DrawLine(p, cx - 2.5f, cy - 5.5f, cx + 4.5f, cy - 5.5f);
+                        g.DrawLine(p, cx + 4.5f, cy - 5.5f, cx + 4.5f, cy + 1.5f);
+                    }
+                }
+                else
+                {
+                    g.DrawLine(p, cx - 4.5f, cy - 4.5f, cx + 4.5f, cy + 4.5f);
+                    g.DrawLine(p, cx + 4.5f, cy - 4.5f, cx - 4.5f, cy + 4.5f);
+                }
+            }
+        }
+    }
+
+    // 顶部圆形图标按钮（齿轮等）
+    class IconButton : Control
+    {
+        public int Kind = 0;   // 0 齿轮设置
+        bool hover = false, pressed = false;
+
+        public IconButton()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.Bg;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { pressed = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+
+            float cx = Width / 2f, cy = Height / 2f;
+            if (hover)
+            {
+                Color hb = pressed ? Color.FromArgb(209, 209, 214) : Color.FromArgb(229, 229, 234);
+                Ui.FillRound(g, new RectangleF(cx - 13f, cy - 13f, 26f, 26f), 8f, hb);
+            }
+
+            Color ink = hover ? Ui.Txt : Ui.Sub;
+            using (Pen p = new Pen(ink, 1.3f))
+            {
+                // 齿轮：一圈小齿 + 中心孔
+                for (int i = 0; i < 8; i++)
+                {
+                    double a = i * Math.PI / 4.0;
+                    float x1 = cx + (float)Math.Cos(a) * 5.4f, y1 = cy + (float)Math.Sin(a) * 5.4f;
+                    float x2 = cx + (float)Math.Cos(a) * 8.2f, y2 = cy + (float)Math.Sin(a) * 8.2f;
+                    g.DrawLine(p, x1, y1, x2, y2);
+                }
+                g.DrawEllipse(p, cx - 5.4f, cy - 5.4f, 10.8f, 10.8f);
+                g.DrawEllipse(p, cx - 2.2f, cy - 2.2f, 4.4f, 4.4f);
+            }
+        }
+    }
+    // ---------------- 胶囊按钮 ----------------
+    class PillButton : Control
+    {
+        public enum Kind { Primary, Tinted, Gray, Plain, Danger, Nav }
+
+        Kind kind = Kind.Gray;
+        float hover = 0f, press = 0f;
+        bool hoverOn = false, pressOn = false;
+        Timer anim;
+
+        public Kind Style { get { return kind; } set { kind = value; Invalidate(); } }
+        public float Radius = 10f;
+        public bool Square = false;     // true：直角矩形（不留圆角）
+        public bool Small = false;
+        public bool Big = false;
+        public float Progress = -1f;   // 0~1：进度（文字百分比 + 边框进度环）
+        public bool Busy = false;      // 进度环：沿边框按进度顺时针填充，红 → 绿
+        float shownP = 0f;             // 平滑后的显示进度
+        Timer busyTimer;
+
+        public PillButton()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.Bg;
+            ForeColor = Ui.Txt;
+            Cursor = Cursors.Hand;
+            Font = Ui.F(9.5f, false);
+            anim = new Timer();
+            anim.Interval = 15;
+            anim.Tick += delegate { Step(); };
+
+            busyTimer = new Timer();
+            busyTimer.Interval = 16;
+            busyTimer.Tick += delegate
+            {
+                float target = Busy ? Math.Max(0f, Math.Min(1f, Progress)) : 0f;
+                float diff = target - shownP;
+                if (Math.Abs(diff) > 0.0015f) shownP += diff * 0.28f;
+                else shownP = target;
+                Invalidate();
+                if (!Busy && shownP <= 0.0015f) { shownP = 0f; busyTimer.Stop(); }
+            };
+        }
+
+        void Step()
+        {
+            bool need = false;
+            float targetH = (hoverOn && Enabled) ? 1f : 0f;
+            float targetP = (pressOn && Enabled) ? 1f : 0f;
+            if (Math.Abs(hover - targetH) > 0.02f) { hover += (targetH - hover) * 0.35f; need = true; }
+            else hover = targetH;
+            if (Math.Abs(press - targetP) > 0.02f) { press += (targetP - press) * 0.45f; need = true; }
+            else press = targetP;
+            Invalidate();
+            if (!need) anim.Stop();
+        }
+
+        void Kick() { if (!anim.Enabled) anim.Start(); }
+
+        protected override void OnMouseEnter(EventArgs e) { hoverOn = true; Kick(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hoverOn = false; pressOn = false; Kick(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { pressOn = true; Kick(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { pressOn = false; Kick(); base.OnMouseUp(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Kick(); base.OnEnabledChanged(e); }
+
+        Color BaseColor()
+        {
+            if (kind == Kind.Primary) return Ui.Accent;
+            if (kind == Kind.Tinted) return Color.FromArgb(230, 240, 255);
+            if (kind == Kind.Gray) return Color.FromArgb(118, 118, 128);
+            if (kind == Kind.Danger) return Color.FromArgb(232, 60, 55);
+            return Color.Transparent;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush bg = new SolidBrush(BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+
+            float pad = 1f + press * 1f;
+            RectangleF r = new RectangleF(pad, pad, Width - pad * 2, Height - pad * 2);
+            float rad = Square ? 0f : Math.Min(Radius, r.Height / 2f);
+
+            Color fill, text;
+            if (kind == Kind.Primary)
+            {
+                fill = Ui.Lerp(Ui.Accent, Color.FromArgb(0, 100, 220), hover * 0.55f);
+                fill = Ui.Lerp(fill, Color.FromArgb(0, 88, 195), press * 0.5f);
+                text = Color.White;
+            }
+            else if (kind == Kind.Tinted)
+            {
+                fill = Ui.Lerp(Color.FromArgb(233, 242, 255), Color.FromArgb(220, 234, 252), hover * 0.8f);
+                fill = Ui.Lerp(fill, Color.FromArgb(205, 224, 250), press * 0.8f);
+                text = Ui.Accent;
+            }
+            else if (kind == Kind.Gray)
+            {
+                fill = Ui.Lerp(Color.FromArgb(255, 255, 255), Color.FromArgb(244, 244, 247), hover * 0.9f);
+                fill = Ui.Lerp(fill, Color.FromArgb(233, 233, 238), press * 0.9f);
+                text = Ui.Txt;
+            }
+            else if (kind == Kind.Danger)
+            {
+                fill = Ui.Lerp(Color.FromArgb(238, 86, 80), Color.FromArgb(214, 48, 44), hover * 0.75f);
+                fill = Ui.Lerp(fill, Color.FromArgb(190, 36, 33), press * 0.6f);
+                text = Color.White;
+            }
+            else if (kind == Kind.Nav)
+            {
+                fill = Ui.Lerp(BackColor, Color.FromArgb(238, 238, 243), hover * 0.9f);
+                fill = Ui.Lerp(fill, Color.FromArgb(228, 228, 234), press * 0.9f);
+                text = Ui.Txt;
+            }
+            else
+            {
+                fill = Ui.Lerp(Ui.Bg, Color.FromArgb(232, 232, 237), hover * 0.9f);
+                text = Ui.Accent;
+            }
+
+            if (!Enabled) { fill = Ui.Lerp(fill, Color.White, 0.55f); text = Color.FromArgb(120, text); }
+
+            if (fill.A > 0) Ui.FillRound(g, r, rad, fill);
+            if (kind == Kind.Gray)
+            {
+                // 上方 1px 高光 + 细边，显得干净
+                Ui.StrokeRound(g, r, rad, Color.FromArgb(Enabled ? 210 : 230, 210, 210, 215), 1f);
+            }
+
+            Font f = Big ? Ui.F(12.5f, true) : (Small ? Ui.F(9f, false) : Ui.F(9.5f, kind == Kind.Primary));
+            Ui.TextCenter(g, Text, f, text, r);
+
+            // 边框进度环：从正上方起顺时针按进度填充，颜色随进度由红渐变到绿
+            if (Busy || shownP > 0.002f)
+            {
+                if (!busyTimer.Enabled) busyTimer.Start();
+                DrawRing(g, Math.Max(0f, Math.Min(1f, shownP)));
+            }
+            else if (busyTimer.Enabled) busyTimer.Stop();
+        }
+
+        // 直角按钮：进度就是一圈笔直的四条边，任何缩放下都不会有锯齿
+        void DrawRingRect(Graphics g, float p)
+        {
+            float x = 1.5f, y = 1.5f;
+            float w = Width - 3f, h = Height - 3f;
+            if (w <= 5f || h <= 5f) return;
+
+            if (p <= 0.002f) return;
+
+            float left = 2f * (w + h) * Math.Min(1f, p);
+            Color arc = ColorFromHsv(2f + 150f * p, 0.78f, 0.93f - 0.21f * p);
+
+            using (Pen pen = new Pen(arc, 2f))
+            {
+                pen.StartCap = System.Drawing.Drawing2D.LineCap.Flat;
+                pen.EndCap = System.Drawing.Drawing2D.LineCap.Flat;
+                pen.LineJoin = System.Drawing.Drawing2D.LineJoin.Miter;
+
+                float take = Math.Min(left, w);
+                if (take > 0f) g.DrawLine(pen, x, y, x + take, y);          // 上边 →
+                left -= take;
+                if (left > 0f)
+                {
+                    take = Math.Min(left, h);
+                    g.DrawLine(pen, x + w, y, x + w, y + take);             // 右边 ↓
+                    left -= take;
+                }
+                if (left > 0f)
+                {
+                    take = Math.Min(left, w);
+                    g.DrawLine(pen, x + w, y + h, x + w - take, y + h);     // 下边 ←
+                    left -= take;
+                }
+                if (left > 0f)
+                {
+                    take = Math.Min(left, h);
+                    g.DrawLine(pen, x, y + h, x, y + h - take);             // 左边 ↑
+                    left -= take;
+                }
+
+                // 四个角用同色小方块补一下，接缝干净
+                using (SolidBrush cb = new SolidBrush(arc))
+                {
+                    g.FillRectangle(cb, x - 1f, y - 1f, 2f, 2f);
+                    if (p > 0.26f) g.FillRectangle(cb, x + w - 1f, y - 1f, 2f, 2f);
+                    if (p > 0.51f) g.FillRectangle(cb, x + w - 1f, y + h - 1f, 2f, 2f);
+                    if (p > 0.76f) g.FillRectangle(cb, x - 1f, y + h - 1f, 2f, 2f);
+                }
+            }
+        }
+
+        void DrawRing(Graphics g, float p)
+        {
+            if (Square) { DrawRingRect(g, p); return; }
+
+            float inset = 1f;
+            RectangleF pr = new RectangleF(inset, inset, Width - inset * 2f, Height - inset * 2f);
+            if (pr.Width <= 7f || pr.Height <= 7f) return;
+            float rad = Math.Min(Radius, pr.Height / 2f);
+
+            // 底槽：极淡一圈，只在未填充部分留一点边界感
+            using (GraphicsPath track = Ui.Round(pr, rad))
+            using (Pen bp = new Pen(Color.FromArgb(40, 60, 60, 67), 1.2f))
+                g.DrawPath(bp, track);
+
+            if (p <= 0.002f) return;
+
+            float halfTop = Math.Max(0.5f, pr.Width / 2f - rad);
+            float side = Math.Max(0.5f, pr.Height - rad * 2f);
+            float quarter = (float)(Math.PI * rad / 2.0);
+            float[] seg = new float[] { halfTop, quarter, side, quarter, halfTop * 2f, quarter, side, quarter, halfTop };
+
+            float total = 0f;
+            for (int i = 0; i < seg.Length; i++) total += seg[i];
+            if (total <= 2f) return;
+
+            float left = total * Math.Min(1f, p);
+
+            // 红 → 橙 → 黄绿 → 绿（走色相，不经过发灰的过渡色）
+            Color arc = ColorFromHsv(2f + 150f * p, 0.78f, 0.93f - 0.21f * p);
+            Color arcHead = Ui.Lerp(arc, Color.White, 0.12f);
+            System.Drawing.Drawing2D.LineCap cap = System.Drawing.Drawing2D.LineCap.Round;
+
+            float x0 = pr.X, y0 = pr.Y, w = pr.Width, h = pr.Height;
+            float cx = x0 + w / 2f;
+            float r2 = rad * 2f;
+            float headX = cx, headY = y0;
+
+            using (Pen pen = new Pen(arc, 2.0f))
+            {
+                pen.StartCap = cap; pen.EndCap = cap;
+                pen.LineJoin = System.Drawing.Drawing2D.LineJoin.Round;
+
+                for (int i = 0; i < seg.Length; i++)
+                {
+                    if (left <= 0.0004f) break;
+                    float take = Math.Min(left, seg[i]);
+                    float t = seg[i] <= 0.0001f ? 0f : take / seg[i];
+                    float adeg, hcx, hcy;
+
+                    switch (i)
+                    {
+                        case 0:   // 上边：中心 → 右上
+                            g.DrawLine(pen, cx, y0, cx + halfTop * t, y0);
+                            headX = cx + halfTop * t; headY = y0;
+                            break;
+                        case 1:   // 右上圆角
+                            g.DrawArc(pen, x0 + w - r2, y0, r2, r2, 270f, 90f * t);
+                            adeg = 270f + 90f * t;
+                            hcx = x0 + w - rad; hcy = y0 + rad;
+                            headX = hcx + rad * (float)Math.Cos(adeg * Math.PI / 180.0);
+                            headY = hcy + rad * (float)Math.Sin(adeg * Math.PI / 180.0);
+                            break;
+                        case 2:   // 右边：向下
+                            g.DrawLine(pen, x0 + w, y0 + rad, x0 + w, y0 + rad + side * t);
+                            headX = x0 + w; headY = y0 + rad + side * t;
+                            break;
+                        case 3:   // 右下圆角
+                            g.DrawArc(pen, x0 + w - r2, y0 + h - r2, r2, r2, 0f, 90f * t);
+                            adeg = 90f * t;
+                            hcx = x0 + w - rad; hcy = y0 + h - rad;
+                            headX = hcx + rad * (float)Math.Cos(adeg * Math.PI / 180.0);
+                            headY = hcy + rad * (float)Math.Sin(adeg * Math.PI / 180.0);
+                            break;
+                        case 4:   // 下边：右 → 左
+                            g.DrawLine(pen, x0 + w - rad, y0 + h, x0 + w - rad - halfTop * 2f * t, y0 + h);
+                            headX = x0 + w - rad - halfTop * 2f * t; headY = y0 + h;
+                            break;
+                        case 5:   // 左下圆角
+                            g.DrawArc(pen, x0, y0 + h - r2, r2, r2, 90f, 90f * t);
+                            adeg = 90f + 90f * t;
+                            hcx = x0 + rad; hcy = y0 + h - rad;
+                            headX = hcx + rad * (float)Math.Cos(adeg * Math.PI / 180.0);
+                            headY = hcy + rad * (float)Math.Sin(adeg * Math.PI / 180.0);
+                            break;
+                        case 6:   // 左边：向上
+                            g.DrawLine(pen, x0, y0 + h - rad, x0, y0 + h - rad - side * t);
+                            headX = x0; headY = y0 + h - rad - side * t;
+                            break;
+                        case 7:   // 左上圆角
+                            g.DrawArc(pen, x0, y0, r2, r2, 180f, 90f * t);
+                            adeg = 180f + 90f * t;
+                            hcx = x0 + rad; hcy = y0 + rad;
+                            headX = hcx + rad * (float)Math.Cos(adeg * Math.PI / 180.0);
+                            headY = hcy + rad * (float)Math.Sin(adeg * Math.PI / 180.0);
+                            break;
+                        default:  // 上边：左上 → 中心
+                            g.DrawLine(pen, x0 + rad, y0, x0 + rad + halfTop * t, y0);
+                            headX = x0 + rad + halfTop * t; headY = y0;
+                            break;
+                    }
+                    left -= take;
+                }
+            }
+
+            // 进度头部一点点柔光，指示推进方向（接近满环时不再画，避免出现亮缺口）
+            if (p > 0.02f && p < 0.92f)
+            {
+                using (SolidBrush gb = new SolidBrush(Color.FromArgb(34, arcHead)))
+                    g.FillEllipse(gb, headX - 2.8f, headY - 2.8f, 5.6f, 5.6f);
+            }
+        }
+
+        static Color ColorFromHsv(float h, float s, float v)
+        {
+            h = ((h % 360f) + 360f) % 360f;
+            float c = v * s;
+            float x = c * (1f - Math.Abs((h / 60f) % 2f - 1f));
+            float m = v - c;
+            float r = 0f, gg = 0f, b = 0f;
+            int seg = (int)(h / 60f);
+            if (seg <= 0) { r = c; gg = x; }
+            else if (seg == 1) { r = x; gg = c; }
+            else if (seg == 2) { gg = c; b = x; }
+            else if (seg == 3) { gg = x; b = c; }
+            else if (seg == 4) { r = x; b = c; }
+            else { r = c; b = x; }
+            return Color.FromArgb(255,
+                (int)((r + m) * 255f + 0.5f),
+                (int)((gg + m) * 255f + 0.5f),
+                (int)((b + m) * 255f + 0.5f));
+        }
+    }
+
+    // ---------------- iOS 开关 ----------------
+    class ToggleSwitch : Control
+    {
+        bool on = false, hoverOn = false;
+        float t = 0f, hover = 0f;
+        Timer anim;
+
+        public event EventHandler CheckedChanged;
+
+        public bool Checked
+        {
+            get { return on; }
+            set
+            {
+                if (on == value) return;
+                on = value;
+                if (!anim.Enabled) anim.Start();
+                Invalidate();
+                if (CheckedChanged != null) CheckedChanged(this, EventArgs.Empty);
+            }
+        }
+
+        public ToggleSwitch()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.CardBg;
+            Size = new Size(51, 31);
+            Cursor = Cursors.Hand;
+            t = 0f;
+            anim = new Timer();
+            anim.Interval = 15;
+            anim.Tick += delegate
+            {
+                float target = on ? 1f : 0f;
+                float targetH = hoverOn ? 1f : 0f;
+                if (Math.Abs(t - target) > 0.01f) t += (target - t) * 0.32f; else t = target;
+                if (Math.Abs(hover - targetH) > 0.02f) hover += (targetH - hover) * 0.3f; else hover = targetH;
+                Invalidate();
+                if (t == target && hover == targetH) anim.Stop();
+            };
+        }
+
+        protected override void OnClick(EventArgs e) { Checked = !Checked; base.OnClick(e); }
+        protected override void OnMouseEnter(EventArgs e) { hoverOn = true; if (!anim.Enabled) anim.Start(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hoverOn = false; if (!anim.Enabled) anim.Start(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+
+            float pad = 1.5f;
+            RectangleF track = new RectangleF(pad, pad, Width - pad * 2, Height - pad * 2);
+            float rad = track.Height / 2f;
+            Color off = Ui.Lerp(Color.FromArgb(233, 233, 235), Color.FromArgb(220, 220, 224), hover * 0.8f);
+            Color trackColor = Ui.Lerp(off, Ui.Lerp(Ui.Green, Color.FromArgb(48, 185, 82), hover * 0.35f), t);
+            Ui.FillRound(g, track, rad, trackColor);
+
+            float knob = track.Height - 4f;
+            float x = track.X + 2f + (track.Width - knob - 4f) * t;
+            RectangleF kr = new RectangleF(x, track.Y + 2f, knob, knob);
+            // 轻微投影
+            using (SolidBrush sh = new SolidBrush(Color.FromArgb(26, 0, 0, 0)))
+                g.FillEllipse(sh, kr.X, kr.Y + 1.2f, kr.Width, kr.Height);
+            using (SolidBrush wb = new SolidBrush(Color.White))
+                g.FillEllipse(wb, kr);
+        }
+    }
+
+    // ---------------- 细进度条 ----------------
+    class LineProgress : Control
+    {
+        float shown = 0f, target = 0f;
+        Timer anim;
+
+        public LineProgress()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.CardBg;
+            Height = 6;
+            anim = new Timer();
+            anim.Interval = 15;
+            anim.Tick += delegate
+            {
+                float d = target - shown;
+                if (Math.Abs(d) < 0.4f) { shown = target; anim.Stop(); }
+                else shown += d * 0.22f;
+                Invalidate();
+            };
+        }
+
+        public int Value
+        {
+            get { return (int)Math.Round(target); }
+            set
+            {
+                target = Math.Max(0, Math.Min(100, value));
+                if (!anim.Enabled) anim.Start();
+            }
+        }
+
+        // 不确定进度：来回滑动
+        public bool Indeterminate = false;
+
+        // 渐变填充（蓝→绿），用于获取页的主进度条
+        public bool Gradient = false;
+        float phase = 0f;
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+            RectangleF track = new RectangleF(0, 0, Width, Height);
+            Ui.FillRound(g, track, Height / 2f, Color.FromArgb(233, 233, 237));
+            if (target <= 0 && !Indeterminate) return;
+            float w = Math.Max(Height, Width * (shown / 100f));
+            if (Indeterminate)
+            {
+                phase += 0.06f;
+                float pos = (float)((Math.Sin(phase) + 1) / 2) * (Width - Width * 0.35f);
+                w = Width * 0.35f;
+                RectangleF ir = new RectangleF(pos, 0, w, Height);
+                Ui.FillRound(g, ir, Height / 2f, Ui.Accent);
+            }
+            else if (Gradient)
+            {
+                RectangleF fr = new RectangleF(0, 0, Math.Max(1f, w), Height);
+                RectangleF full = new RectangleF(0, 0, Math.Max(2f, Width), Height);
+                using (GraphicsPath rp = Ui.Round(fr, Height / 2f))
+                using (System.Drawing.Drawing2D.LinearGradientBrush gb =
+                       new System.Drawing.Drawing2D.LinearGradientBrush(full, Ui.Accent, Ui.Green, 0f))
+                    g.FillPath(gb, rp);
+            }
+            else
+            {
+                Ui.FillRound(g, new RectangleF(0, 0, w, Height), Height / 2f, Ui.Accent);
+            }
+        }
+    }
+
+    // ---------------- 自绘节点列表 ----------------
+    class NodeList : Control
+    {
+        public class Row
+        {
+            public string Name, Type, Server, Region;
+            public int Port, Delay;
+            public double Speed;
+            public bool Current;
+            public int State;      // 0 正常 · 1 正在测速 · 2 失效
+            public bool Auto;      // 自动选择（虚拟行，跟随最快节点）
+        }
+
+        List<Row> rows = new List<Row>();
+        int hoverRow = -1, selected = -1, scroll = 0;
+        float appearT = 1f;
+        Timer anim;
+        public event EventHandler RowActivated;
+
+        public int RowHeight = 56;
+
+        public NodeList()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            BackColor = Ui.CardBg;
+            anim = new Timer();
+            anim.Interval = 15;
+            anim.Tick += delegate
+            {
+                if (appearT < 1f) appearT = Math.Min(1f, appearT + 0.09f);
+                else anim.Stop();
+                Invalidate();
+            };
+        }
+
+        public void SetRows(List<Row> list, bool animate)
+        {
+            rows = list;
+            selected = -1;
+            if (scroll > Math.Max(0, rows.Count * RowHeight - Height)) scroll = Math.Max(0, rows.Count * RowHeight - Height);
+            if (animate) { appearT = 0f; if (!anim.Enabled) anim.Start(); }
+            Invalidate();
+        }
+
+        public Row SelectedRow { get { return selected >= 0 && selected < rows.Count ? rows[selected] : null; } }
+
+        public void SelectRow(int index)
+        {
+            if (index < 0 || index >= rows.Count) return;
+            selected = index;
+            Invalidate();
+        }
+        public int Count { get { return rows.Count; } }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int idx = (e.Y + scroll) / RowHeight;
+            int nh = (idx >= 0 && idx < rows.Count) ? idx : -1;
+            if (nh != hoverRow) { hoverRow = nh; Invalidate(); }
+            Cursor = nh >= 0 ? Cursors.Hand : Cursors.Default;
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { hoverRow = -1; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            int idx = (e.Y + scroll) / RowHeight;
+            if (idx >= 0 && idx < rows.Count && rows[idx].Auto)
+            {
+                selected = idx;
+                Invalidate();
+                if (RowActivated != null) RowActivated(this, EventArgs.Empty);
+                base.OnMouseDown(e);
+                return;
+            }
+            if (idx >= 0 && idx < rows.Count) { selected = idx; Invalidate(); }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseDoubleClick(MouseEventArgs e)
+        {
+            int idx = (e.Y + scroll) / RowHeight;
+            if (idx >= 0 && idx < rows.Count) { selected = idx; Invalidate(); if (RowActivated != null) RowActivated(this, EventArgs.Empty); }
+            base.OnMouseDoubleClick(e);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            int total = rows.Count * RowHeight;
+            int max = Math.Max(0, total - Height);
+            scroll -= e.Delta / 2;
+            if (scroll < 0) scroll = 0;
+            if (scroll > max) scroll = max;
+            Invalidate();
+            base.OnMouseWheel(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush bg = new SolidBrush(Ui.CardBg)) g.FillRectangle(bg, ClientRectangle);
+
+            if (rows.Count == 0)
+            {
+                Ui.TextCenter(g, "还没有节点 · 点上方「获取免费节点」", Ui.F(9.5f, false), Ui.Sub2, ClientRectangle);
+                return;
+            }
+
+            Font fName = Ui.F(10f, true);
+            Font fSub = Ui.F(8.5f, false);
+            Font fSpeed = Ui.F(11f, true);
+            Font fUnit = Ui.F(8f, false);
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                int y = i * RowHeight - scroll;
+                if (y > Height || y + RowHeight < 0) continue;
+                Row r = rows[i];
+                RectangleF rowRect = new RectangleF(2, y + 2, Width - 6, RowHeight - 4);
+
+                // 出现动画：每行稍作延迟
+                float rowT = appearT * 1.4f - i * 0.05f;
+                rowT = Math.Max(0f, Math.Min(1f, rowT));
+                int alpha = (int)(255 * Ui.EaseOut(rowT));
+
+                if (r.Auto)
+                {
+                    Ui.FillRound(g, rowRect, 10f, Color.FromArgb((int)(24 * rowT), Ui.Accent));
+                    float acy = rowRect.Y + rowRect.Height / 2f;
+                    using (SolidBrush ab = new SolidBrush(Color.FromArgb((int)(255 * rowT), Ui.Accent)))
+                        g.FillEllipse(ab, rowRect.X + 12, acy - 3.5f, 7f, 7f);
+                    Ui.Text(g, "自动选择", fName, Color.FromArgb(alpha, Ui.Accent), rowRect.X + 28, y + 10);
+                    float anw = g.MeasureString("自动选择", fName).Width;
+                    Ui.Text(g, "跟随最快节点 · 掉速自动切换", fSub,
+                        Color.FromArgb((int)(alpha * 0.8f), Ui.Accent), rowRect.X + 28 + anw + 8, y + 15);
+                    Ui.TextRight(g, "自动", fSub, Color.FromArgb((int)(alpha * 0.9f), Ui.Accent), rowRect.Right - 14, y + 18);
+                    if (i < rows.Count - 1)
+                        using (Pen ap = new Pen(Color.FromArgb((int)(110 * rowT), Ui.Line), 1f))
+                            g.DrawLine(ap, rowRect.X + 28, y + RowHeight - 1, rowRect.Right - 12, y + RowHeight - 1);
+                    continue;
+                }
+
+                if (r.Current)
+                    Ui.FillRound(g, rowRect, 10f, Color.FromArgb((int)(40 * rowT), Ui.Green));
+                else if (i == selected)
+                    Ui.FillRound(g, rowRect, 10f, Color.FromArgb((int)(26 * rowT), Ui.Accent));
+                else if (i == hoverRow)
+                    Ui.FillRound(g, rowRect, 10f, Color.FromArgb((int)(18 * rowT), 120, 120, 128));
+
+                // 左侧状态点
+                float cy = rowRect.Y + rowRect.Height / 2f;
+                Color dot;
+                if (r.State == 2) dot = Ui.Red;
+                else if (r.State == 1) dot = Ui.Accent;
+                else dot = r.Current ? Ui.Green : (r.Speed >= 300 ? Ui.Accent : Ui.Sub2);
+                using (SolidBrush db = new SolidBrush(Color.FromArgb((int)(255 * rowT), dot)))
+                    g.FillEllipse(db, rowRect.X + 12, cy - 3f, 6f, 6f);
+
+                float tx = rowRect.X + 28;
+                Color nameCol = r.State == 2 ? Color.FromArgb((int)(alpha * 0.55f), Ui.Txt) : Color.FromArgb(alpha, Ui.Txt);
+                Ui.Text(g, Ui.Clean(r.Name), fName, nameCol, tx, y + 10);
+                // 国家/地区：名字后面的浅灰小字
+                if (r.Region != null && r.Region.Length > 0)
+                {
+                    float nw = g.MeasureString(Ui.Clean(r.Name), fName).Width;
+                    Ui.Text(g, r.Region, fSub, Color.FromArgb((int)(alpha * 0.62f), 140, 140, 148), tx + nw + 8, y + 15);
+                }
+                Ui.Text(g, r.Type + " · " + r.Server + ":" + r.Port, fSub,
+                    Color.FromArgb(alpha, Ui.Sub), tx, y + 31);
+
+                // 右侧速度 / 测速中 / 失效
+                float right = rowRect.Right - 14;
+                if (r.State == 1)
+                {
+                    Ui.TextRight(g, "测速中…", fSub, Color.FromArgb(alpha, Ui.Accent), right, y + 12);
+                    Ui.TextRight(g, "—", fSub, Color.FromArgb(alpha, Ui.Sub2), right, y + 32);
+                }
+                else if (r.State == 2)
+                {
+                    Ui.TextRight(g, "失效", fName, Color.FromArgb(alpha, Ui.Red), right, y + 10);
+                    Ui.TextRight(g, "连不上", fSub, Color.FromArgb((int)(alpha * 0.8f), Ui.Red), right, y + 32);
+                }
+                else
+                {
+                    string sp = r.Speed > 0 ? Math.Round(r.Speed).ToString() : "握手可用";
+                    Font fSp = r.Speed > 0 ? fSpeed : fSub;
+                    Color spc = r.Speed >= 300 ? Ui.Accent : (r.Speed >= 120 ? Ui.Txt : Ui.Sub);
+                    if (r.Speed > 0)
+                    {
+                        SizeF ssz = g.MeasureString(sp + " KB/s", fUnit);
+                        Ui.TextRight(g, sp, fSp, Color.FromArgb(alpha, spc), right - ssz.Width - 2, y + 10);
+                        Ui.Text(g, "KB/s", fUnit, Color.FromArgb(alpha, Ui.Sub), right - ssz.Width + 2, y + 16);
+                    }
+                    else
+                    {
+                        Ui.TextRight(g, sp, fSp, Color.FromArgb(alpha, Ui.Sub2), right, y + 14);
+                    }
+
+                    string dl = r.Delay > 0 ? r.Delay + " ms" : "—";
+                    Ui.TextRight(g, dl, fSub, Color.FromArgb(alpha, Ui.Sub2), right, y + 32);
+                }
+
+                // 分隔线
+                if (i < rows.Count - 1)
+                    using (Pen p = new Pen(Color.FromArgb((int)(120 * rowT), Ui.Line), 1f))
+                        g.DrawLine(p, tx, y + RowHeight - 1, rowRect.Right - 12, y + RowHeight - 1);
+            }
+
+            if (rows.Count <= 1)
+                Ui.Text(g, "还没有节点 · 点上方「获取免费节点」", fSub, Ui.Sub2, 34, RowHeight + 12);
+
+            // 细滚动条
+            int total = rows.Count * RowHeight;
+            if (total > Height)
+            {
+                int barH = Math.Max(28, Height * Height / total);
+                int barY = (int)((float)(Height - barH) * scroll / Math.Max(1, total - Height));
+                Ui.FillRound(g, new RectangleF(Width - 4, barY, 3, barH), 1.5f, Color.FromArgb(60, 60, 60, 67));
+            }
+        }
+    }
+
+    // ---------------- 顶部浮层提示（滑入 + 淡出） ----------------
+    class Toast : Control
+    {
+        Timer anim;
+        float t = 0f;
+        bool showing = false;
+        string msg = "";
+        Color tint = Ui.Txt;
+
+        public Toast()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Visible = false;
+            anim = new Timer();
+            anim.Interval = 15;
+            anim.Tick += delegate
+            {
+                if (showing)
+                {
+                    if (t < 1f) t = Math.Min(1f, t + 0.12f);
+                    else if (t >= 1f)
+                    {
+                        // 停留后由 Rested 计时关闭
+                    }
+                }
+                else
+                {
+                    t -= 0.1f;
+                    if (t <= 0f) { t = 0f; Visible = false; anim.Stop(); }
+                }
+                Invalidate();
+            };
+        }
+
+        public void Show(string text, Color tintColor, int holdMs)
+        {
+            msg = text; tint = tintColor; showing = true; t = 0f;
+            Visible = true;
+            if (!anim.Enabled) anim.Start();
+            Timer hold = new Timer();
+            hold.Interval = holdMs;
+            hold.Tick += delegate
+            {
+                hold.Stop();
+                hold.Dispose();
+                showing = false;
+                if (!anim.Enabled) anim.Start();
+            };
+            hold.Start();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            float ease = Ui.EaseOut(Math.Max(0f, Math.Min(1f, t)));
+            int alpha = (int)(235 * ease);
+            float y = -22 + 22 * ease;
+            RectangleF r = new RectangleF(8, y, Width - 16, Height - 8);
+            Ui.Shadow(g, r, 12f);
+            Ui.FillRound(g, r, 12f, Color.FromArgb(alpha, 30, 32, 36));
+            using (SolidBrush db = new SolidBrush(Color.FromArgb(alpha, tint)))
+                g.FillEllipse(db, r.X + 14, r.Y + r.Height / 2f - 3f, 6f, 6f);
+            Ui.Text(g, Ui.Clean(msg), Ui.F(9.5f, false), Color.FromArgb(alpha, Color.White), r.X + 28, r.Y + (r.Height - 18) / 2f - 1);
+        }
+    }
+}

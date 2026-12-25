@@ -1,0 +1,1253 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+
+namespace NodePilot
+{
+    public class Node
+    {
+        public string Name = "";
+        public string Type = "";
+        public string Server = "";
+        public int Port = 0;
+        public string Block = "";      // 规范化后的 YAML 节点块（name 会被重写）
+        public int Delay = -1;
+        public double SpeedKB = 0;
+        public bool Alive = false;
+        public int TcpMs = 0;      // TCP 建连耗时（端口预筛时测到，用来优先测最可能活的节点）
+
+        public string Key { get { return Type + "|" + Server + "|" + Port; } }
+    }
+
+    public static class Core
+    {
+        public static readonly object LogLock = new object();
+        public static string AppDir;
+        public static string DataDir;
+        public static string LogPath;
+        public static Action<string> OnLog;
+
+        public static void Init(string appDir)
+        {
+            AppDir = appDir;
+            DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NodePilot");
+            Directory.CreateDirectory(DataDir);
+            LogPath = Path.Combine(DataDir, "app.log");
+            try
+            {
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;
+                ServicePointManager.DefaultConnectionLimit = 64;
+                ServicePointManager.Expect100Continue = false;
+            }
+            catch { }
+        }
+
+        // ---------------- 手机订阅上传 ----------------
+        // 依次尝试 litterbox（72 小时）→ paste.rs（长期），成功返回可直接导入的 URL
+        public static string UploadSubscription(string yamlPath, out string note)
+        {
+            note = "";
+            try
+            {
+                string u = PostFile("https://litterbox.catbox.moe/resources/internals/api.php", yamlPath, true);
+                if (OkUrl(u)) { note = "链接 72 小时内有效"; Log("订阅上传成功(litterbox): " + u.Trim()); return u.Trim(); }
+                Log("litterbox 上传失败: " + (u == null ? "无返回" : Snip(u)));
+            }
+            catch (Exception ex) { Log("litterbox 异常: " + ex.Message); }
+
+            try
+            {
+                string u = PostFile("https://paste.rs", yamlPath, false);
+                if (OkUrl(u)) { note = "长期有效（无 .yaml 后缀，Clash 可直接导入）"; Log("订阅上传成功(paste.rs): " + u.Trim()); return u.Trim(); }
+                Log("paste.rs 上传失败: " + (u == null ? "无返回" : Snip(u)));
+            }
+            catch (Exception ex) { Log("paste.rs 异常: " + ex.Message); }
+
+            note = "上传失败，请检查网络后点「重新生成」";
+            return "";
+        }
+
+        static bool OkUrl(string s)
+        {
+            return s != null && s.Trim().StartsWith("http", StringComparison.OrdinalIgnoreCase) && s.Trim().Length > 12;
+        }
+
+        static string Snip(string s)
+        {
+            s = (s ?? "").Replace("\r", " ").Replace("\n", " ");
+            return s.Length > 120 ? s.Substring(0, 120) : s;
+        }
+
+        static string PostFile(string url, string path, bool asMultipart)
+        {
+            byte[] data = File.ReadAllBytes(path);
+            string boundary = "----np" + DateTime.Now.Ticks.ToString("x");
+            byte[] body;
+            if (asMultipart)
+            {
+                System.IO.MemoryStream ms = new System.IO.MemoryStream();
+                Action<string> w = delegate(string s)
+                {
+                    byte[] b = Encoding.UTF8.GetBytes(s);
+                    ms.Write(b, 0, b.Length);
+                };
+                w("--" + boundary + "\r\nContent-Disposition: form-data; name=\"reqtype\"\r\n\r\nfileupload\r\n");
+                w("--" + boundary + "\r\nContent-Disposition: form-data; name=\"time\"\r\n\r\n72h\r\n");
+                w("--" + boundary + "\r\nContent-Disposition: form-data; name=\"fileToUpload\"; filename=\"np.yaml\"\r\nContent-Type: text/yaml\r\n\r\n");
+                ms.Write(data, 0, data.Length);
+                w("\r\n--" + boundary + "--\r\n");
+                body = ms.ToArray();
+            }
+            else
+            {
+                body = data;
+            }
+
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "POST";
+            req.Proxy = null;
+            req.Timeout = 40000;
+            req.ReadWriteTimeout = 40000;
+            req.UserAgent = "NodePilot/1.2";
+            if (asMultipart) req.ContentType = "multipart/form-data; boundary=" + boundary;
+            else req.ContentType = "text/plain";
+            req.ContentLength = body.Length;
+            using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+            using (HttpWebResponse r = (HttpWebResponse)req.GetResponse())
+            using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8))
+                return sr.ReadToEnd();
+        }
+
+        public static void Log(string msg)
+        {
+            string line = DateTime.Now.ToString("HH:mm:ss") + "  " + msg;
+            lock (LogLock)
+            {
+                try { File.AppendAllText(LogPath, line + Environment.NewLine, Encoding.UTF8); } catch { }
+            }
+            if (OnLog != null) { try { OnLog(line); } catch { } }
+        }
+
+        // ---------------- 内核 ----------------
+        public static string FindKernel()
+        {
+            string[] cand = new string[] {
+                Path.Combine(AppDir, "kernel", "verge-mihomo.exe"),
+                Path.Combine(AppDir, "verge-mihomo.exe"),
+                @"C:\Program Files\Clash Verge\verge-mihomo.exe",
+                @"C:\Program Files\Clash Verge\mihomo.exe"
+            };
+            foreach (string c in cand) if (File.Exists(c)) return c;
+            return null;
+        }
+
+        public static void EnsureGeo()
+        {
+            string verge = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                                        "io.github.clash-verge-rev.clash-verge-rev");
+            string[] files = new string[] { "Country.mmdb", "geosite.dat", "geoip.dat" };
+            foreach (string f in files)
+            {
+                string dst = Path.Combine(DataDir, f);
+                if (File.Exists(dst)) continue;
+                string src = Path.Combine(verge, f);
+                if (File.Exists(src)) { try { File.Copy(src, dst, true); } catch { } }
+            }
+        }
+
+        public static bool HasGeo()
+        {
+            return File.Exists(Path.Combine(DataDir, "geosite.dat")) && File.Exists(Path.Combine(DataDir, "Country.mmdb"));
+        }
+
+        // ---------------- 抓取 ----------------
+        public static readonly string[] Sources = new string[] {
+            // —— 内置 16 个公开 Clash 订阅源（均已实测可抓取） ——
+            "https://raw.githubusercontent.com/haiwanai/free-nodes/main/sub.yaml",
+            "https://raw.githubusercontent.com/awesome-vpn/awesome-vpn/master/clash.yaml",
+            "https://raw.githubusercontent.com/free18/v2ray/main/c.yaml",
+            "https://raw.githubusercontent.com/snakem982/proxypool/main/source/clash-meta-2.yaml",
+            "https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/clash.yml",
+            "https://raw.githubusercontent.com/ripaojiedian/freenode/main/clash",
+            "https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml",
+            "https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/clashmeta.yaml",
+            "https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.yml",
+            "https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge_yaml.yml",
+            "https://raw.githubusercontent.com/ermaozi01/free_clash_vpn/main/subscribe/clash.yml",
+            "https://raw.githubusercontent.com/mahdibland/ShadowsocksAggregator/master/Eternity.yml",
+            "https://raw.githubusercontent.com/ts-sf/fly/main/clash",
+            "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml",
+            "https://raw.githubusercontent.com/zhangkaiitugithub/passcro/main/speednodes.yaml",
+            "https://raw.githubusercontent.com/pojiezhiyuanjun/freev2/master/0528clash.yml"        };
+
+        public static string HttpGet(string url, int timeoutMs)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NodePilot/1.0";
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.Proxy = null;
+            req.KeepAlive = false;
+            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream s = resp.GetResponseStream())
+            using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
+                return sr.ReadToEnd();
+        }
+
+        static string MirrorOf(string url, int which)
+        {
+            Match m = Regex.Match(url, @"^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$");
+            if (!m.Success) return null;
+            string o = m.Groups[1].Value, r = m.Groups[2].Value, b = m.Groups[3].Value, p = m.Groups[4].Value;
+            if (which == 0) return "https://ghproxy.net/" + url;
+            if (which == 1) return "https://cdn.jsdelivr.net/gh/" + o + "/" + r + "@" + b + "/" + p;
+            return null;
+        }
+
+        public static string FetchSource(string url)
+        {
+            // 镜像与原址同时竞速：谁先返回有效内容用谁，不再串行等超时
+            string[] tries = new string[] { MirrorOf(url, 0), MirrorOf(url, 1), url };
+            List<string> cand = new List<string>();
+            foreach (string u in tries) if (!string.IsNullOrEmpty(u)) cand.Add(u);
+            if (cand.Count == 0) return null;
+
+            object gate = new object();
+            string winner = null;
+            int pending = cand.Count;
+            foreach (string u in cand)
+            {
+                string uu = u;
+                Thread t = new Thread(delegate()
+                {
+                    try
+                    {
+                        string txt = HttpGet(uu, 8000);
+                        if (txt != null && txt.Length > 200)
+                        {
+                            lock (gate) { if (winner == null) winner = txt; }
+                        }
+                    }
+                    catch { }
+                    finally { lock (gate) { pending--; } }
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+            int waited = 0;
+            while (waited < 9000)
+            {
+                lock (gate) { if (winner != null || pending <= 0) break; }
+                Thread.Sleep(100); waited += 100;
+            }
+            string got;
+            lock (gate) { got = winner; }
+            if (got == null) Log("  源全失败 " + Short(url));
+            return got;
+        }
+
+        public static string Short(string url)
+        {
+            if (url == null) return "";
+            if (url.Length <= 60) return url;
+            return url.Substring(0, 57) + "...";
+        }
+
+        // 从 Clash 配置里抽出 proxies 段
+        public static List<string> ExtractBlocks(string text)
+        {
+            List<string> res = new List<string>();
+            if (string.IsNullOrEmpty(text)) return res;
+            string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            int start = -1;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (Regex.IsMatch(lines[i], @"^proxies:\s*$")) { start = i + 1; break; }
+            }
+            if (start < 0) return res;
+
+            List<string> block = new List<string>();
+            for (int i = start; i < lines.Length; i++)
+            {
+                string ln = lines[i];
+                if (Regex.IsMatch(ln, @"^[A-Za-z][\w-]*:")) break;   // 段结束
+                if (Regex.IsMatch(ln, @"^\s{0,3}-\s"))              // 新节点
+                {
+                    if (block.Count > 0) res.Add(Normalize(block));
+                    block = new List<string>();
+                    block.Add(ln);
+                    continue;
+                }
+                if (block.Count > 0) block.Add(ln);
+            }
+            if (block.Count > 0) res.Add(Normalize(block));
+            return res;
+        }
+
+        // 把跨行的 {a: 1 \n b: 2} 收拢成一行；把 - {..} 展开成块
+        static string Normalize(List<string> lines)
+        {
+            List<string> outp = new List<string>();
+            int i = 0;
+            while (i < lines.Count)
+            {
+                string ln = lines[i];
+                Match mi = Regex.Match(ln, @"^(\s*)-\s*\{(.*)$");
+                if (mi.Success)
+                {
+                    string ind = mi.Groups[1].Value;
+                    string body = mi.Groups[2].Value;
+                    while (body.IndexOf('}') < 0 && i + 1 < lines.Count) { i++; body += " " + lines[i].Trim(); }
+                    int cut = body.LastIndexOf('}');
+                    if (cut >= 0) body = body.Substring(0, cut);
+                    string[] parts = SplitTop(body, ',');
+                    bool first = true;
+                    foreach (string p in parts)
+                    {
+                        string[] kv = SplitKey(p);
+                        if (kv == null) continue;
+                        outp.Add((first ? ind + "- " : ind + "  ") + kv[0] + ": " + kv[1]);
+                        first = false;
+                    }
+                    i++;
+                    continue;
+                }
+                Match mk = Regex.Match(ln, @"^(\s*)([A-Za-z0-9_-]+):\s*\{(.*)$");
+                if (mk.Success && mk.Groups[3].Value.IndexOf('}') < 0)
+                {
+                    string ind = mk.Groups[1].Value, key = mk.Groups[2].Value;
+                    string body = mk.Groups[3].Value;
+                    while (body.IndexOf('}') < 0 && i + 1 < lines.Count) { i++; body += " " + lines[i].Trim(); }
+                    int cut = body.LastIndexOf('}');
+                    if (cut >= 0) body = body.Substring(0, cut);
+                    outp.Add(ind + key + ": {" + body.Trim() + "}");
+                    i++;
+                    continue;
+                }
+                outp.Add(ln);
+                i++;
+            }
+            return string.Join("\n", outp.ToArray()).TrimEnd();
+        }
+
+        static string[] SplitTop(string s, char sep)
+        {
+            List<string> r = new List<string>();
+            bool q = false; int depth = 0; StringBuilder sb = new StringBuilder();
+            foreach (char c in s)
+            {
+                if (c == '"') q = !q;
+                if (!q)
+                {
+                    if (c == '{' || c == '[') depth++;
+                    if (c == '}' || c == ']') depth--;
+                    if (c == sep && depth == 0) { r.Add(sb.ToString()); sb.Length = 0; continue; }
+                }
+                sb.Append(c);
+            }
+            if (sb.Length > 0) r.Add(sb.ToString());
+            return r.ToArray();
+        }
+
+        static string[] SplitKey(string kv)
+        {
+            bool q = false;
+            for (int i = 0; i < kv.Length; i++)
+            {
+                char c = kv[i];
+                if (c == '"') q = !q;
+                if (c == ':' && !q)
+                {
+                    string k = kv.Substring(0, i).Trim();
+                    string v = kv.Substring(i + 1).Trim();
+                    if (k.Length == 0) return null;
+                    return new string[] { k, v };
+                }
+            }
+            return null;
+        }
+
+        // 统一缩进：列表项固定在行首 "- "，其下字段缩进 2 空格
+        // 强制把块的首行 name 改成指定名字，保证 proxies 里的名字和 proxy-groups 引用完全一致
+        public static string ForceName(string block, string name)
+        {
+            string safe = (name == null ? "" : name).Replace("\\", "").Replace("\"", "").Trim();
+            if (safe.Length == 0) safe = "node";
+            string[] lines = block.Replace("\r\n", "\n").Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string t = lines[i].TrimStart();
+                if (t.Length == 0 || t.StartsWith("#")) continue;
+                string body = t.StartsWith("-") ? t.Substring(1).Trim() : t;
+                int dash = lines[i].IndexOf('-');
+                string prefix;
+                if (dash >= 0 && dash <= 2) prefix = new string(' ', dash) + "- ";
+                else if (dash < 0) prefix = "  ";
+                else continue;
+                if (body.StartsWith("name:"))
+                {
+                    lines[i] = prefix + "name: \"" + safe + "\"";
+                    // 丢掉块内重复的 name 行，避免 YAML 出现重复键
+                    List<string> keep = new List<string>();
+                    for (int j = 0; j < lines.Length; j++)
+                    {
+                        if (j != i)
+                        {
+                            string t2 = lines[j].TrimStart();
+                            string b2 = t2.StartsWith("-") ? t2.Substring(1).Trim() : t2;
+                            int ind2 = lines[j].Length - t2.Length;
+                            if (b2.StartsWith("name:") && ind2 <= 2) continue;
+                        }
+                        keep.Add(lines[j]);
+                    }
+                    return string.Join("\n", keep.ToArray());
+                }
+                break; // 首行不是 name，走下面的插入逻辑
+            }
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string t = lines[i].TrimStart();
+                if (t.Length == 0) continue;
+                int dash = lines[i].IndexOf('-');
+                string ind = dash >= 0 && dash <= 2 ? new string(' ', dash) : "";
+                string body = t.StartsWith("-") ? t.Substring(1).Trim() : t;
+                lines[i] = ind + "- name: \"" + safe + "\"\n" + ind + "  " + body;
+                return string.Join("\n", lines);
+            }
+            return "- name: \"" + safe + "\"";
+        }
+
+        public static string BlockForYaml(string block)
+        {
+            Match m = Regex.Match(block, @"^([ \t]*)-");
+            if (!m.Success)
+            {
+                // 没有列表前缀的块，补成单条列表项，避免粘到上一个节点上
+                string[] raw = block.Replace("\r\n", "\n").Split('\n');
+                StringBuilder sb2 = new StringBuilder();
+                for (int i = 0; i < raw.Length; i++)
+                {
+                    string l = raw[i].TrimEnd();
+                    if (l.Trim().Length == 0) continue;
+                    if (sb2.Length == 0) sb2.Append("- ").Append(l.TrimStart());
+                    else sb2.Append("\n").Append("  ").Append(l.TrimStart());
+                }
+                return sb2.ToString();
+            }
+            string ind = m.Groups[1].Value;
+            string[] lines = block.Replace("\r\n", "\n").Split('\n');
+            StringBuilder sb = new StringBuilder();
+            sb.Append(lines[0].Substring(ind.Length));
+            for (int i = 1; i < lines.Length; i++)
+            {
+                string l = lines[i];
+                if (l.Trim().Length == 0) continue;
+                if (l.StartsWith(ind) && l.Length > ind.Length)
+                {
+                    l = l.Substring(ind.Length);
+                    if (!l.StartsWith(" ")) l = "  " + l;
+                }
+                else if (!l.StartsWith(" "))
+                {
+                    l = "  " + l;
+                }
+                sb.Append("\n").Append(l);
+            }
+            return sb.ToString();
+        }
+
+        public static string Field(string block, string key)
+        {
+            Match m = Regex.Match(block, @"(?m)^\s*" + Regex.Escape(key) + @"\s*:\s*(.+?)\s*$");
+            if (!m.Success) return null;
+            return m.Groups[1].Value.Trim().Trim('"').Trim('\'');
+        }
+
+        public static string NodeName(string block)
+        {
+            Match m = Regex.Match(block, @"(?m)^\s*-\s*name\s*:\s*""?([^""\r\n]+)""?");
+            return m.Success ? m.Groups[1].Value.Trim() : "";
+        }
+
+        public static string RetagBlock(string block, string newName)
+        {
+            string safe = newName.Replace("\\", "").Replace("\"", "");
+            string[] lines = block.Replace("\r", "").Split('\n');
+            StringBuilder sb = new StringBuilder();
+            bool renamed = false;
+            int nameIndent = -1;
+            foreach (string raw in lines)
+            {
+                string line = raw.TrimEnd();
+                Match mk = Regex.Match(line, @"^(\s*)(-\s*)?name\s*:");
+                if (mk.Success && !renamed)
+                {
+                    nameIndent = mk.Groups[1].Value.Length + mk.Groups[2].Value.Length;
+                    sb.AppendLine(mk.Groups[1].Value + (mk.Groups[2].Success ? mk.Groups[2].Value : "") + "name: \"" + safe + "\"");
+                    renamed = true;
+                    continue;
+                }
+                if (mk.Success && (mk.Groups[1].Value.Length + mk.Groups[2].Value.Length) == nameIndent) continue;
+                sb.AppendLine(line);
+            }
+            return sb.ToString().TrimEnd();
+        }
+
+        // 结构体检：不启动内核，检查必备字段与重复键（重复 name 会让整份 YAML 非法）
+        static bool StructuralOk(string block)
+        {
+            string[] lines = block.Replace("\r", "").Split('\n');
+            List<int> inds = new List<int>();
+            List<string> keys = new List<string>();
+            foreach (string raw in lines)
+            {
+                Match m = Regex.Match(raw, @"^(\s*)(-\s*)?([A-Za-z][A-Za-z0-9_\-]*)\s*:");
+                if (!m.Success) continue;
+                int ind = m.Groups[1].Value.Length + m.Groups[2].Value.Length;
+                inds.Add(ind);
+                keys.Add(m.Groups[3].Value);
+            }
+            if (inds.Count == 0) return false;
+            int minInd = inds[0];
+            foreach (int i in inds) if (i < minInd) minInd = i;
+            HashSet<string> seen = new HashSet<string>();
+            for (int i = 0; i < inds.Count; i++)
+            {
+                if (inds[i] != minInd) continue;
+                if (!seen.Add(keys[i])) return false;
+            }
+            return seen.Contains("type") && seen.Contains("server") && seen.Contains("port") && seen.Contains("name");
+        }
+
+
+        // 解析所有源 -> 节点（去重）
+        public static List<Node> BuildNodes(List<string> texts, out int raw, out int dup)
+        {
+            raw = 0; dup = 0;
+            List<Node> list = new List<Node>();
+            HashSet<string> seen = new HashSet<string>();
+            foreach (string t in texts)
+            {
+                if (string.IsNullOrEmpty(t)) continue;
+                foreach (string b in ExtractBlocks(t))
+                {
+                    raw++;
+                    string srv = Field(b, "server");
+                    string portS = Field(b, "port");
+                    string ty = Field(b, "type");
+                    if (string.IsNullOrEmpty(srv) || string.IsNullOrEmpty(portS) || string.IsNullOrEmpty(ty)) continue;
+                    int port;
+                    if (!int.TryParse(portS.Trim(), out port) || port <= 0 || port > 65535) continue;
+                    if (srv.Contains(" ")) continue;
+                    if (!IsCleanBlock(b)) continue;
+                    Node n = new Node();
+                    n.Type = ty; n.Server = srv; n.Port = port;
+                    n.Name = NodeName(b);
+                    if (n.Name.Length == 0) n.Name = ty + "-" + srv;
+                    n.Block = b;
+                    if (!seen.Add(n.Key)) { dup++; continue; }
+                    list.Add(n);
+                }
+            }
+            return list;
+        }
+
+        // TCP 端口预筛：256 线程并发，顺带记录建连耗时，按快慢排序返回
+        public static List<Node> TcpFilter(List<Node> nodes, int timeoutMs)
+        {
+            List<Node> ok = new List<Node>();
+            object lk = new object();
+            int idx = -1;
+            int workerCount = 384;
+            List<Thread> ts = new List<Thread>();
+            for (int w = 0; w < workerCount; w++)
+            {
+                Thread th = new Thread(new ThreadStart(delegate
+                {
+                    while (true)
+                    {
+                        int i = Interlocked.Increment(ref idx);
+                        if (i >= nodes.Count) return;
+                        Node n = nodes[i];
+                        int rtt = TcpRtt(n.Server, n.Port, timeoutMs);
+                        if (rtt > 0) { n.TcpMs = rtt; lock (lk) ok.Add(n); }
+                    }
+                }));
+                th.IsBackground = true; th.Start(); ts.Add(th);
+            }
+            foreach (Thread t in ts) t.Join();
+            ok.Sort(delegate(Node a, Node b) { return a.TcpMs.CompareTo(b.TcpMs); });
+            return ok;
+        }
+
+        // 返回建连毫秒数，失败返回 0
+        public static int TcpRtt(string host, int port, int timeoutMs)
+        {
+            try
+            {
+                DateTime t0 = DateTime.Now;
+                using (TcpClient c = new TcpClient())
+                {
+                    IAsyncResult ar = c.BeginConnect(host, port, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) return 0;
+                    c.EndConnect(ar);
+                    if (!c.Connected) return 0;
+                    return (int)Math.Max(1, DateTime.Now.Subtract(t0).TotalMilliseconds);
+                }
+            }
+            catch { return 0; }
+        }
+
+        public static bool TcpOk(string host, int port, int timeoutMs)
+        {
+            try
+            {
+                using (TcpClient c = new TcpClient())
+                {
+                    IAsyncResult ar = c.BeginConnect(host, port, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) return false;
+                    c.EndConnect(ar);
+                    return c.Connected;
+                }
+            }
+            catch { return false; }
+        }
+
+        // ---------------- 内核进程 ----------------
+        public static Process KernelProc;
+        public static int CtrlPort = 9099;
+
+        public static int FreePort()
+        {
+            for (int i = 0; i < 30; i++)
+            {
+                try
+                {
+                    TcpListener l = new TcpListener(IPAddress.Loopback, 0);
+                    l.Start();
+                    int p = ((IPEndPoint)l.LocalEndpoint).Port;
+                    l.Stop();
+                    if (p > 1024) return p;
+                }
+                catch { }
+            }
+            Random r = new Random();
+            return 20000 + r.Next(0, 20000);
+        }
+
+        // 清掉上次异常退出留下的自家内核（命令行里带本程序数据目录的）
+        public static void KillStaleKernels()
+        {
+            // 先按进程名快速判断：本机压根没有内核进程时直接返回，
+            // 不加这一步每次启动都要走一次 WMI 查询（首次可达数十秒）
+            try
+            {
+                Process[] quick = Process.GetProcessesByName("verge-mihomo");
+                if (quick.Length == 0) return;
+            }
+            catch { }
+            try
+            {
+                HashSet<int> keep = new HashSet<int>();
+                try { if (KernelProc != null && !KernelProc.HasExited) keep.Add(KernelProc.Id); } catch { }
+                foreach (Process p in ExtraKernels) { try { if (p != null && !p.HasExited) keep.Add(p.Id); } catch { } }
+
+                System.Management.ManagementObjectSearcher searcher =
+                    new System.Management.ManagementObjectSearcher(
+                        "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='verge-mihomo.exe'");
+                foreach (System.Management.ManagementObject mo in searcher.Get())
+                {
+                    string cmd = mo["CommandLine"] as string;
+                    if (cmd == null || !cmd.Contains(DataDir)) continue;
+                    int pid = Convert.ToInt32(mo["ProcessId"]);
+                    if (keep.Contains(pid)) continue;       // 正在用的内核不能误杀
+                    try { Process.GetProcessById(pid).Kill(); Log("清理残留内核 pid=" + pid); } catch { }
+                }
+            }
+            catch (Exception ex) { Log("清理残留内核失败: " + ex.Message); }
+        }
+
+        // 给内核注入内存上限与回收策略（Go 运行时参数），并把进程压到低优先级避免抢界面
+        static void TuneKernel(ProcessStartInfo psi, bool lowPriority)
+        {
+            try { psi.EnvironmentVariables["GOMEMLIMIT"] = "256MiB"; } catch { }
+            try { psi.EnvironmentVariables["GODEBUG"] = "madvdontneed=1"; } catch { }
+            if (lowPriority) { try { psi.EnvironmentVariables["NP_LOW"] = "1"; } catch { } }
+        }
+
+        // 每个附加内核用独立工作目录，只共享 geo 数据，避免多个进程抢同一个 cache.db
+        public static string ExtraWorkDir(int idx)
+        {
+            string d = Path.Combine(DataDir, "wk" + idx);
+            try { Directory.CreateDirectory(d); } catch { }
+            string[] files = new string[] { "Country.mmdb", "geosite.dat", "geoip.dat", "geoip.metadb", "GeoSite.dat", "GeoIP.dat", "ASN.mmdb" };
+            foreach (string f in files)
+            {
+                string src = Path.Combine(DataDir, f);
+                string dst = Path.Combine(d, f);
+                if (!File.Exists(src) || File.Exists(dst)) continue;
+                try { File.Copy(src, dst, false); } catch { }
+            }
+            return d;
+        }
+
+        // 单块 YAML 合法性检查：任何一行不是 key: value（含行内映射/列表）就直接丢弃整块
+        public static bool IsCleanBlock(string block)
+        {
+            if (string.IsNullOrEmpty(block)) return false;
+            bool hasName = false;
+            string[] lines = block.Replace("\r\n", "\n").Split('\n');
+            foreach (string raw in lines)
+            {
+                string l = raw.TrimEnd();
+                if (l.Trim().Length == 0) continue;
+                if (l.IndexOf('\t') >= 0) return false;
+                string t = l.TrimStart();
+                if (t.StartsWith("#")) continue;
+                if (t.StartsWith("-"))
+                {
+                    t = t.Substring(1).Trim();
+                    if (t.Length == 0) return false;
+                }
+                if (t.StartsWith("#")) continue;
+                int ci = -1; bool q = false;
+                for (int i = 0; i < t.Length; i++)
+                {
+                    char c = t[i];
+                    if (c == '"') q = !q;
+                    else if (c == ':' && !q) { ci = i; break; }
+                }
+                if (ci <= 0) return false;                      // 形如 "- http/1.1" 这类非法行
+                string k = t.Substring(0, ci).Trim();
+                string v = t.Substring(ci + 1).Trim();
+                if (k.Length == 0 || k.IndexOf(' ') >= 0) return false;
+                if (k == "name") hasName = true;
+                if (v.Length == 0) continue;
+                bool quoted = v[0] == '"' || v[0] == '\'';
+                if (!quoted)
+                {
+                    if (v.IndexOf(": ") >= 0) return false;      // 未加引号的值里出现 ": " 会让 YAML 报错
+                    if (v.IndexOf(" #") >= 0) return false;
+                    if (v[0] == '{' || v[0] == '[')
+                    {
+                        int op = 0, cl = 0;
+                        foreach (char c in v) { if (c == '{' || c == '[') op++; else if (c == '}' || c == ']') cl++; }
+                        if (op != cl) return false;
+                        if (v.IndexOf("xhttp") >= 0) return false;
+                    }
+                }
+            }
+            return hasName;
+        }
+
+        // 用内核自身做配置体检（-t），能拦住 YAML 结构错误导致的启动失败
+        public static bool ValidateConfig(string cfgPath, out string msg)
+        {
+            msg = "";
+            string exe = FindKernel();
+            if (exe == null) { msg = "找不到内核"; return false; }
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(exe);
+                psi.Arguments = "-d \"" + DataDir + "\" -f \"" + cfgPath + "\" -t";
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardError = true;
+                psi.RedirectStandardOutput = true;
+                StringBuilder eb = new StringBuilder();
+                StringBuilder ob = new StringBuilder();
+                using (Process p = Process.Start(psi))
+                {
+                    // 两个流都要异步读，先同步读一边会在缓冲区写满时互相等死
+                    p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) lock (eb) eb.AppendLine(e.Data); };
+                    p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) lock (ob) ob.AppendLine(e.Data); };
+                    p.BeginErrorReadLine();
+                    p.BeginOutputReadLine();
+                    if (!p.WaitForExit(12000))
+                    {
+                        try { p.Kill(); } catch { }
+                        msg = "校验超时";
+                        return false;
+                    }
+                    p.WaitForExit();                        // 等异步读回调收尾，避免拿到半截输出
+                    lock (eb) lock (ob) msg = (eb.ToString() + ob.ToString()).Trim();
+                    return p.ExitCode == 0 && msg.IndexOf("test failed") < 0
+                        && msg.IndexOf("level=error") < 0 && msg.IndexOf("level=fatal") < 0;
+                }
+            }
+            catch (Exception ex) { msg = ex.Message; return false; }
+        }
+
+        // 逐个节点体检，剔除会让整份配置报错的坏节点
+        public static List<Node> FilterValidNodes(List<Node> nodes, string groupName)
+        {
+            List<Node> ok = new List<Node>();
+            foreach (Node n in nodes)
+            {
+                n.Name = "p0";
+                n.Block = RetagBlock(n.Block, n.Name);
+                if (StructuralOk(n.Block)) ok.Add(n);
+                else Log("剔除坏节点 " + n.Type + " " + n.Server + ":" + n.Port + " -> 结构非法");
+            }
+            Log("结构体检后剩余 " + ok.Count + " / " + nodes.Count);
+            return ok;
+        }
+        public static bool StartKernel(string cfgPath, int ctrlPort)
+        {
+            string exe = FindKernel();
+            if (exe == null) { Log("找不到内核 verge-mihomo.exe"); return false; }
+            StopKernel();
+            KillStaleKernels();
+            ProcessStartInfo psi = new ProcessStartInfo(exe);
+            psi.Arguments = "-d \"" + DataDir + "\" -f \"" + cfgPath + "\"";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardError = true;
+            psi.RedirectStandardOutput = true;
+            try
+            {
+                TuneKernel(psi, false);
+                KernelProc = Process.Start(psi);
+                KernelProc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (!string.IsNullOrEmpty(e.Data)) Log("内核: " + e.Data); };
+                KernelProc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { };
+                KernelProc.BeginErrorReadLine();
+                KernelProc.BeginOutputReadLine();
+            }
+            catch (Exception ex) { Log("内核启动失败: " + ex.Message); return false; }
+            CtrlPort = ctrlPort;
+            return true;
+        }
+
+        // 并行测速时额外开的内核（不互相杀）
+        public static List<Process> ExtraKernels = new List<Process>();
+
+        public static bool StartKernelExtra(string cfgPath, int ctrlPort)
+        {
+            return StartKernelExtra(cfgPath, ctrlPort, DataDir);
+        }
+
+        public static bool StartKernelExtra(string cfgPath, int ctrlPort, string workDir)
+        {
+            string exe = FindKernel();
+            if (exe == null) { Log("找不到内核 verge-mihomo.exe"); return false; }
+            ProcessStartInfo psi = new ProcessStartInfo(exe);
+            psi.Arguments = "-d \"" + workDir + "\" -f \"" + cfgPath + "\"";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardError = true;
+            psi.RedirectStandardOutput = true;
+            try
+            {
+                TuneKernel(psi, true);
+                Process p = Process.Start(psi);
+                p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { };
+                p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { };
+                p.BeginErrorReadLine();
+                p.BeginOutputReadLine();
+                try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+                ExtraKernels.Add(p);
+                return true;
+            }
+            catch (Exception ex) { Log("附加内核启动失败: " + ex.Message); return false; }
+        }
+
+        public static void StopExtraKernels()
+        {
+            foreach (Process p in ExtraKernels)
+            {
+                try { if (p != null && !p.HasExited) { p.Kill(); p.WaitForExit(2000); } } catch { }
+            }
+            ExtraKernels.Clear();
+        }
+
+        public static void StopKernel()
+        {
+            try
+            {
+                if (KernelProc != null && !KernelProc.HasExited)
+                {
+                    KernelProc.Kill();
+                    KernelProc.WaitForExit(3000);
+                }
+            }
+            catch { }
+            KernelProc = null;
+            StopExtraKernels();
+        }
+
+        public static bool WaitKernel(int ctrlPort, int ms)
+        {
+            int waited = 0;
+            while (waited < ms)
+            {
+                try
+                {
+                    string r = Rest("http://127.0.0.1:" + ctrlPort + "/version", "GET", null, "np", 800);
+                    if (r != null) return true;
+                }
+                catch { }
+                Thread.Sleep(80); waited += 80;     // 80ms 轮询，内核就绪即可返回，平均省 200ms 以上
+            }
+            return false;
+        }
+
+        public static bool KernelAlive()
+        {
+            try { return KernelProc != null && !KernelProc.HasExited; } catch { return false; }
+        }
+
+        // 内核异常退出后的统一恢复动作：重启内核并把节点选回去，失败重试一次
+        public static bool RestartKernel(string cfgPath, int ctrlPort, string group, string nodeName)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                try
+                {
+                    if (StartKernel(cfgPath, ctrlPort) && WaitKernel(ctrlPort, 12000))
+                    {
+                        if (string.IsNullOrEmpty(nodeName) || SwitchNode(ctrlPort, group, nodeName, "np")) return true;
+                    }
+                }
+                catch (Exception ex) { Log("重启内核异常: " + ex.Message); }
+                Thread.Sleep(1200);
+            }
+            return false;
+        }
+
+        public static void KillKernelForTest()
+        {
+            try { if (KernelProc != null && !KernelProc.HasExited) KernelProc.Kill(); } catch { }
+        }
+
+        // 读取组当前选中的节点，用于避免"切换没生效却按新节点记速度"
+        public static string NowNode(int ctrlPort, string group, string secret)
+        {
+            try
+            {
+                string r = Rest("http://127.0.0.1:" + ctrlPort + "/proxies/" + Uri.EscapeDataString(group), "GET", null, secret, 3000);
+                Match m = Regex.Match(r, "\"now\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+                if (m.Success) return Regex.Unescape(m.Groups[1].Value);
+            }
+            catch { }
+            return null;
+        }
+
+        // ---------------- REST ----------------
+        public static string Rest(string url, string method, string body, string secret, int timeoutMs)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = method;
+            req.Proxy = null;
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.KeepAlive = false;
+            if (!string.IsNullOrEmpty(secret)) req.Headers["Authorization"] = "Bearer " + secret;
+            if (body != null)
+            {
+                byte[] data = Encoding.UTF8.GetBytes(body);
+                req.ContentType = "application/json";
+                req.ContentLength = data.Length;
+                using (Stream s = req.GetRequestStream()) s.Write(data, 0, data.Length);
+            }
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream s = resp.GetResponseStream())
+            using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
+                return sr.ReadToEnd();
+        }
+
+        public static bool SwitchNode(int ctrlPort, string group, string nodeName, string secret)
+        {
+            try
+            {
+                string body = "{\"name\":\"" + nodeName.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}";
+                Rest("http://127.0.0.1:" + ctrlPort + "/proxies/" + Uri.EscapeDataString(group), "PUT", body, secret, 4000);
+                return true;
+            }
+            catch (Exception ex) { Log("切换节点失败: " + ex.Message); return false; }
+        }
+
+        public static int GetDelay(int ctrlPort, string group, int timeoutMs)
+        {
+            try
+            {
+                string url = "http://127.0.0.1:" + ctrlPort + "/proxies/" + Uri.EscapeDataString(group) +
+                             "/delay?timeout=" + timeoutMs + "&url=" + Uri.EscapeDataString("http://www.gstatic.com/generate_204");
+                string r = Rest(url, "GET", null, "np", timeoutMs + 2000);
+                Match m = Regex.Match(r, "\"delay\"\\s*:\\s*(\\d+)");
+                if (m.Success) return int.Parse(m.Groups[1].Value);
+            }
+            catch { }
+            return -1;
+        }
+
+        // 直接测某个节点（不切换组），可多线程并发
+        public static int DelayOf(int ctrlPort, string nodeName, int timeoutMs)
+        {
+            try
+            {
+                string url = "http://127.0.0.1:" + ctrlPort + "/proxies/" + Uri.EscapeDataString(nodeName) +
+                             "/delay?timeout=" + timeoutMs + "&url=" + Uri.EscapeDataString("http://www.gstatic.com/generate_204");
+                string r = Rest(url, "GET", null, "np", timeoutMs + 2500);
+                Match m = Regex.Match(r, "\"delay\"\\s*:\\s*(\\d+)");
+                if (m.Success) return int.Parse(m.Groups[1].Value);
+            }
+            catch { }
+            return -1;
+        }
+        // ---------------- 测速 ----------------
+        public static double MeasureSpeed(int proxyPort, long bytes, int timeoutMs, out string err)
+        {
+            return MeasureSpeed(proxyPort, bytes, timeoutMs, out err, 120);
+        }
+
+        // passKBps：达标线。明显快（>2 倍达标线）的节点 1.5 秒就够判定，慢速节点 2.5 秒仍拿不到 60KB 也能提前放弃，
+        // 这样大量节点不必各自耗满 8 秒预算，总耗时下降但判据仍是真实下载吞吐
+        public static double MeasureSpeed(int proxyPort, long bytes, int timeoutMs, out string err, int passKBps)
+        {
+            err = "";
+            string[] urls = new string[] {
+                "https://speed.cloudflare.com/__down?bytes=" + bytes.ToString(),
+                "https://cachefly.cachefly.net/3mb.test",
+                "http://cachefly.cachefly.net/3mb.test"
+            };
+            Stopwatch all = Stopwatch.StartNew();
+            foreach (string u in urls)
+            {
+                if (all.ElapsedMilliseconds >= timeoutMs) break;      // 整个节点的预算用完就不再试下一个镜像
+                int left = (int)Math.Max(1500, timeoutMs - all.ElapsedMilliseconds);
+                try
+                {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(u);
+                    req.Proxy = new WebProxy("http://127.0.0.1:" + proxyPort);
+                    // Timeout 只覆盖"建连 + 拿到响应头"，死节点 3.5 秒就放弃，不必耗满整个预算
+                    req.Timeout = Math.Min(left, 3500);
+                    req.ReadWriteTimeout = left;
+                    req.UserAgent = "Mozilla/5.0 NodePilot";
+                    req.KeepAlive = false;
+                    req.ServicePoint.ConnectionLimit = 64;
+                    Stopwatch sw = Stopwatch.StartNew();
+                    long total = 0;
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (Stream s = resp.GetResponseStream())
+                    {
+                        byte[] buf = new byte[65536];
+                        while (true)
+                        {
+                            int n = s.Read(buf, 0, buf.Length);
+                            if (n <= 0) break;
+                            total += n;
+                            if (total >= bytes || sw.ElapsedMilliseconds > left) break;
+                            double el = sw.Elapsed.TotalSeconds;
+                            // 早停：已经明显达标就不必跑满样本；明显死慢的也不必死等
+                            if (el > 1.5 && passKBps > 0 && (total / 1024.0 / el) >= passKBps * 6.0 && total > 512 * 1024) break;
+                            if (el > 2.5 && total < 61440) break;
+                        }
+                    }
+                    sw.Stop();
+                    if (total <= 0) continue;
+                    double kb = total / 1024.0;
+                    double sec = Math.Max(0.05, sw.Elapsed.TotalSeconds);
+                    return kb / sec;
+                }
+                catch (Exception ex) { err = ex.Message; }
+            }
+            return 0;
+        }
+
+        // 把上一次筛选结果连节点块一起存下来，下次启动可免重新拉取
+        public static void SaveNodes(string path, List<Node> nodes)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (Node n in nodes)
+            {
+                sb.AppendLine("###NODE " + n.Type + " " + n.Server + " " + n.Port + " "
+                    + Math.Round(n.SpeedKB) + " " + n.Delay);
+                sb.AppendLine(n.Block);
+            }
+            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+        }
+
+        public static List<Node> LoadNodes(string path)
+        {
+            List<Node> list = new List<Node>();
+            if (!File.Exists(path)) return list;
+            string[] lines = File.ReadAllLines(path);
+            Node cur = null;
+            StringBuilder blk = null;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string l = lines[i];
+                if (l.StartsWith("###NODE "))
+                {
+                    if (cur != null && blk != null)
+                    {
+                        cur.Block = blk.ToString().TrimEnd();
+                        if (cur.Block.Length > 0) list.Add(cur);
+                    }
+                    string[] p = l.Substring(8).Split(' ');
+                    cur = new Node();
+                    cur.Type = p.Length > 0 ? p[0] : "";
+                    cur.Server = p.Length > 1 ? p[1] : "";
+                    int port = 0; if (p.Length > 2) int.TryParse(p[2], out port);
+                    cur.Port = port;
+                    double sp = 0; if (p.Length > 3) double.TryParse(p[3], out sp);
+                    cur.SpeedKB = sp;
+                    int dl = 0; if (p.Length > 4) int.TryParse(p[4], out dl);
+                    cur.Delay = dl;
+                    blk = new StringBuilder();
+                    continue;
+                }
+                if (blk != null) blk.AppendLine(l);
+            }
+            if (cur != null && blk != null)
+            {
+                cur.Block = blk.ToString().TrimEnd();
+                if (cur.Block.Length > 0) list.Add(cur);
+            }
+            foreach (Node n in list)
+            {
+                string nm = NodeName(n.Block);
+                n.Name = nm.Length > 0 ? nm : n.Type + "-" + n.Server;
+            }
+            return list;
+        }
+
+        // ---------------- 配置生成 ----------------
+        public static string BuildConfig(List<Node> nodes, string groupName, List<string> groupMembers,
+                                        int mixedPort, int ctrlPort, bool withGeo)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("mixed-port: " + mixedPort);
+            sb.AppendLine("allow-lan: false");
+            sb.AppendLine("mode: rule");
+            sb.AppendLine("log-level: warning");                 // 运行期只记告警，减少磁盘与 UI 开销
+            sb.AppendLine("ipv6: false");
+            sb.AppendLine("unified-delay: true");
+            sb.AppendLine("tcp-concurrent: true");                 // 多 IP 并发建连，首包更快
+            sb.AppendLine("find-process-mode: off");              // 不再逐连接枚举进程
+            sb.AppendLine("geo-auto-update: false");
+            sb.AppendLine("keep-alive-interval: 30");
+            sb.AppendLine("keep-alive-idle: 600");
+            sb.AppendLine("external-controller: 127.0.0.1:" + ctrlPort);
+            sb.AppendLine("secret: \"np\"");
+            sb.AppendLine("profile:");
+            sb.AppendLine("  store-selected: false");
+            sb.AppendLine("  store-fakeip: false");
+            sb.AppendLine("dns:");
+            sb.AppendLine("  enable: true");
+            sb.AppendLine("  ipv6: false");
+            sb.AppendLine("  enhanced-mode: fake-ip");
+            sb.AppendLine("  fake-ip-range: 198.18.0.1/16");
+            sb.AppendLine("  use-hosts: false");
+            sb.AppendLine("  nameserver: [\"223.5.5.5\", \"119.29.29.29\"]");
+            sb.AppendLine("  proxy-server-nameserver: [\"223.5.5.5\", \"119.29.29.29\"]");
+            sb.AppendLine("  fake-ip-filter:");
+            sb.AppendLine("    - \"*.lan\"");
+            sb.AppendLine("    - \"*.local\"");
+            sb.AppendLine("    - \"+.msftconnecttest.com\"");
+            sb.AppendLine("    - \"+.msftncsi.com\"");
+            sb.AppendLine("    - \"localhost.ptlogin2.qq.com\"");
+            sb.AppendLine("    - \"+.stun.*.*\"");
+            // 协议嗅探：让走 IP 的连接也能命中域名规则，回流直连更准
+            sb.AppendLine("sniffer:");
+            sb.AppendLine("  enable: true");
+            sb.AppendLine("  parse-pure-ip: true");
+            sb.AppendLine("  override-destination: true");
+            sb.AppendLine("  sniff:");
+            sb.AppendLine("    TLS:");
+            sb.AppendLine("      ports: [443, 8443]");
+            sb.AppendLine("    HTTP:");
+            sb.AppendLine("      ports: [80, 8080-8880]");
+            sb.AppendLine("    QUIC:");
+            sb.AppendLine("      ports: [443, 8443]");
+            sb.AppendLine("  force-domain:");
+            sb.AppendLine("    - \"+.v2ex.com\"");
+            sb.AppendLine("  skip-domain:");
+            sb.AppendLine("    - \"Mijia Cloud\"");
+            sb.AppendLine("    - \"dlg.io.mi.com\"");
+            sb.AppendLine("proxies:");
+            HashSet<string> used = new HashSet<string>();
+            List<string> names = new List<string>();
+            foreach (Node n in nodes)
+            {
+                string nm = n.Name == null ? "" : n.Name.Trim();
+                if (nm.Length == 0) nm = n.Type + "-" + n.Server;
+                string baseName = nm;
+                int k = 2;
+                while (!used.Add(nm)) { nm = baseName + " #" + k; k++; }
+                n.Name = nm;
+                names.Add(nm);
+                sb.AppendLine(BlockForYaml(RetagBlock(n.Block, nm)));
+            }
+            if (groupMembers == null || groupMembers.Count != nodes.Count) groupMembers = names;
+            sb.AppendLine("proxy-groups:");
+            sb.AppendLine("  - name: \"" + groupName + "\"");
+            sb.AppendLine("    type: select");
+            sb.AppendLine("    proxies:");
+            foreach (string g in names) sb.AppendLine("      - \"" + g.Replace("\"", "") + "\"");
+            sb.AppendLine("rules:");
+            sb.AppendLine("  - DOMAIN-SUFFIX,cn,DIRECT");
+            if (withGeo)
+            {
+                sb.AppendLine("  - GEOSITE,cn,DIRECT");
+                sb.AppendLine("  - GEOIP,LAN,DIRECT,no-resolve");
+                sb.AppendLine("  - GEOIP,CN,DIRECT");
+            }
+            sb.AppendLine("  - MATCH," + groupName);
+            return sb.ToString();
+        }
+
+        // ---------------- 系统代理 ----------------
+        [System.Runtime.InteropServices.DllImport("wininet.dll", SetLastError = true)]
+        static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
+
+        public static void SetSystemProxy(bool enable, string server)
+        {
+            try
+            {
+                Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", true);
+                if (key != null)
+                {
+                    if (enable)
+                    {
+                        key.SetValue("ProxyEnable", 1, Microsoft.Win32.RegistryValueKind.DWord);
+                        key.SetValue("ProxyServer", server, Microsoft.Win32.RegistryValueKind.String);
+                        key.SetValue("ProxyOverride", "localhost;127.*;10.*;172.16.*;192.168.*;<local>", Microsoft.Win32.RegistryValueKind.String);
+                    }
+                    else
+                    {
+                        key.SetValue("ProxyEnable", 0, Microsoft.Win32.RegistryValueKind.DWord);
+                    }
+                    key.Close();
+                }
+                InternetSetOption(IntPtr.Zero, 39, IntPtr.Zero, 0);
+                InternetSetOption(IntPtr.Zero, 37, IntPtr.Zero, 0);
+            }
+            catch (Exception ex) { Log("系统代理设置失败: " + ex.Message); }
+        }
+
+        public static void SaveSettings(string json)
+        {
+            try { File.WriteAllText(Path.Combine(DataDir, "settings.json"), json, Encoding.UTF8); } catch { }
+        }
+
+        public static string LoadSettings()
+        {
+            try
+            {
+                string p = Path.Combine(DataDir, "settings.json");
+                if (File.Exists(p)) return File.ReadAllText(p, Encoding.UTF8);
+            }
+            catch { }
+            return null;
+        }
+    }
+}
