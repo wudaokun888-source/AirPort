@@ -40,7 +40,6 @@ object Fetch {
         private set
 
     private val ui = Handler(Looper.getMainLooper())
-    private val HF = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
 
     private fun sources(): List<String> {
         val n = Guard.sourceCount()
@@ -168,7 +167,8 @@ object Fetch {
     }
 
     private fun log(cb: Cb, m: String) {
-        val line = HF.format(Date()) + "  " + m
+        // SimpleDateFormat 不是线程安全的，这里在多个工作线程里并发调用，必须每次新建
+        val line = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date()) + "  " + m
         ui.post { cb.log(line) }
     }
 
@@ -222,9 +222,9 @@ object Fetch {
             Collections.shuffle(all)
             all = ArrayList(all.subList(0, 2600))
         }
-        log(cb, "[3/6] 端口预筛：${all.size} 个节点，448 线程并发，单点 0.7 秒")
+        log(cb, "[3/6] 端口预筛：${all.size} 个节点，300 线程并发，单点 0.7 秒")
         val okList = Collections.synchronizedList(ArrayList<Node>())
-        val tp = Executors.newFixedThreadPool(448)
+        val tp = Executors.newFixedThreadPool(300)
         val idx = AtomicInteger()
         for (n in all) {
             tp.submit {
@@ -272,9 +272,9 @@ object Fetch {
         }
 
         prog(cb, 38, "握手测延迟")
-        log(cb, "[4/6] 握手测延迟：${cand.size} 个候选，320 线程并发")
+        log(cb, "[4/6] 握手测延迟：${cand.size} 个候选，200 线程并发")
         val passed = Collections.synchronizedList(ArrayList<Node>())
-        val dp = Executors.newFixedThreadPool(320)
+        val dp = Executors.newFixedThreadPool(200)
         val tested = AtomicInteger()
         for (n in cand) {
             dp.submit {
@@ -321,7 +321,7 @@ object Fetch {
         val finalOk = Collections.synchronizedList(ArrayList<Node>())
         val si = AtomicInteger()
         val total = byDelay.size
-        val latch = CountDownLatch(total)
+        val doneCnt = AtomicInteger()
         val stopFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         for (pair in cfgs) {
             val k = pair.first
@@ -336,7 +336,7 @@ object Fetch {
                     // 会把好节点的成绩记到坏节点上，必须跳过
                     if (!k.selectVerified("TEST", n.name)) {
                         n.speed = 0.0
-                        latch.countDown()
+                        doneCnt.incrementAndGet()
                         continue
                     }
                     try {
@@ -354,13 +354,21 @@ object Fetch {
                         log(cb, "  ${n.name} ${sp.toInt()} KB/s · ${n.delay} ms · 偏慢")
                     }
                     if (finalOk.size >= 40) stopFlag.set(true)
-                    val doneCount = (total - latch.count + 1).toInt()
+                    val doneCount = doneCnt.incrementAndGet()
                     prog(cb, 60 + minOf(30, doneCount * 30 / maxOf(1, total)), "真实下载测速 $doneCount/$total")
-                    latch.countDown()
                 }
             }.start()
         }
-        latch.await(240, TimeUnit.SECONDS)
+        // 达标即停（finalOk 到 40）时会提前 break，这些线程不会再计数；
+        // 不能死等计数到 total，必须同时看 stopFlag，并按截止时间兜底
+        val dl = System.currentTimeMillis() + 240_000L
+        while (!stopFlag.get() && doneCnt.get() < total && System.currentTimeMillis() < dl) {
+            try {
+                Thread.sleep(120)
+            } catch (ignored: InterruptedException) {
+                break
+            }
+        }
 
         var result = finalOk.sortedByDescending { it.speed }
         if (result.size > 40) result = result.subList(0, 40)

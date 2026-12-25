@@ -80,6 +80,10 @@ object Prefs {
         sp(c).edit().putString("free_day", today()).putInt("free_used", 0).apply()
     }
 
+    /** 免费版单次 30 分钟的计时起点（持久化，避免杀进程重连就重新计时） */
+    fun freeStart(c: Context) = sp(c).getLong("free_start", 0L)
+    fun setFreeStart(c: Context, v: Long) = sp(c).edit().putLong("free_start", v).apply()
+
     // 免费版单次 30 分钟到期标记（服务到期置位，UI 读取后清掉）
     fun freeExpired(c: Context) = sp(c).getBoolean("free_expired", false)
     fun setFreeExpired(c: Context, v: Boolean) = sp(c).edit().putBoolean("free_expired", v).apply()

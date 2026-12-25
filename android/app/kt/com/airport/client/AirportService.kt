@@ -26,6 +26,8 @@ class AirportService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent != null && ACTION_STOP == intent.action) {
+            // 用户主动停止才算一次免费时长结束，异常退出不清起点，重连继续累加
+            Prefs.setFreeStart(this, 0L)
             shuttingDown()
             stopSelf()
             return START_NOT_STICKY
@@ -239,6 +241,9 @@ class AirportService : VpnService() {
             }
             active = true
             connectedAt = System.currentTimeMillis()
+            if (Prefs.freeStart(this@AirportService) <= 0L) {
+                Prefs.setFreeStart(this@AirportService, System.currentTimeMillis())
+            }
             NetFloat.attach(this)
             slog("vpn up, node=" + pick.name)
             notifyForeground("当前节点 ${pick.name}")
@@ -287,8 +292,9 @@ class AirportService : VpnService() {
                     }
 
                     // 免费版单次时长上限 30 分钟，到点自动断开
-                    if (!Prefs.isPro(this@AirportService) && connectedAt > 0) {
-                        val used = System.currentTimeMillis() - connectedAt
+                    val fsStart = Prefs.freeStart(this@AirportService)
+                    if (!Prefs.isPro(this@AirportService) && fsStart > 0L && connectedAt > 0) {
+                        val used = System.currentTimeMillis() - fsStart
                         val limitMs = 30L * 60L * 1000L
                         if (used >= limitMs) {
                             slog("free 30min limit reached, shutting down")

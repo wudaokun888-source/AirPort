@@ -9,6 +9,10 @@ import java.net.URL
 /** 订阅生成与上传 */
 object Sub {
 
+    /** 节点名可能带冒号、#、引号等 YAML 特殊字符，必须整体加引号并转义 */
+    private fun yamlName(n: String): String =
+        "\"" + n.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
     fun build(nodes: List<Node>): String {
         val sb = StringBuilder()
         sb.append("mixed-port: 7890\n")
@@ -22,12 +26,23 @@ object Sub {
         sb.append("proxy-groups:\n")
         sb.append("  - name: 自动选择\n    type: url-test\n    url: http://www.gstatic.com/generate_204\n")
         sb.append("    interval: 300\n    tolerance: 60\n    proxies:\n")
-        for (n in nodes) sb.append("      - ").append(n.name).append("\n")
-        sb.append("  - name: PROXY\n    type: select\n    proxies:\n      - 自动选择\n")
-        for (n in nodes) sb.append("      - ").append(n.name).append("\n")
+        for (n in nodes) sb.append("      - ").append(yamlName(n.name)).append("\n")
+        sb.append("  - name: \"PROXY\"\n    type: select\n    proxies:\n      - \"自动选择\"\n")
+        for (n in nodes) sb.append("      - ").append(yamlName(n.name)).append("\n")
         sb.append("      - DIRECT\n")
         sb.append("rules:\n")
         sb.append("  - DOMAIN-SUFFIX,cn,DIRECT\n")
+        sb.append("  - DOMAIN-SUFFIX,local,DIRECT\n")
+        sb.append("  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n")
+        sb.append("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n")
+        sb.append("  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve\n")
+        sb.append("  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n")
+        sb.append("  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve\n")
+        sb.append("  - IP-CIDR,169.254.0.0/16,DIRECT,no-resolve\n")
+        sb.append("  - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve\n")
+        // 不用 GEOIP 规则：订阅方缺少 geoip 数据时会直接加载失败（小火箭/Clash 都一样），
+        // 改成显式域名列表，零数据依赖
+        for (d in Rules.CN_DOMAINS) sb.append("  - DOMAIN-SUFFIX,").append(d).append(",DIRECT\n")
         sb.append("  - MATCH,PROXY\n")
         return sb.toString()
     }

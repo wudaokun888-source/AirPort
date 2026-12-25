@@ -13,7 +13,7 @@ import java.net.URL
 object Rules {
 
     /** 常见国内站点，规则库未就绪时也能把常用国内服务直连 */
-    private val CN_DOMAINS = listOf(
+    val CN_DOMAINS = listOf(
         "cn", "qq.com", "weixin.qq.com", "wechat.com", "tencent.com", "gtimg.cn",
         "baidu.com", "bdstatic.com", "bdimg.com", "taobao.com", "tmall.com", "alicdn.com",
         "alipay.com", "aliyun.com", "alibaba.com", "jd.com", "360buyimg.com", "163.com",
@@ -87,6 +87,12 @@ object Rules {
             out.add("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
             out.add("IP-CIDR,172.16.0.0/12,DIRECT,no-resolve")
             out.add("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve")
+            // 组播、CGNAT、链路本地不该被代理，否则投屏、DLNA、智能家居会失效
+            out.add("IP-CIDR,100.64.0.0/10,DIRECT,no-resolve")
+            out.add("IP-CIDR,169.254.0.0/16,DIRECT,no-resolve")
+            out.add("IP-CIDR,224.0.0.0/4,DIRECT,no-resolve")
+            out.add("DOMAIN-SUFFIX,local,DIRECT")
+            out.add("DOMAIN-SUFFIX,lan,DIRECT")
             return out
         }
         // 2. 国内域名直连
@@ -99,6 +105,11 @@ object Rules {
         out.add("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
         out.add("IP-CIDR,172.16.0.0/12,DIRECT,no-resolve")
         out.add("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve")
+        out.add("IP-CIDR,100.64.0.0/10,DIRECT,no-resolve")
+        out.add("IP-CIDR,169.254.0.0/16,DIRECT,no-resolve")
+        out.add("IP-CIDR,224.0.0.0/4,DIRECT,no-resolve")
+        out.add("DOMAIN-SUFFIX,local,DIRECT")
+        out.add("DOMAIN-SUFFIX,lan,DIRECT")
         out.add("GEOIP,PRIVATE,DIRECT")
         return out
     }

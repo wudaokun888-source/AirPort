@@ -250,6 +250,9 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     override fun onDestroy() {
         FetchHub.detach(this)
         SpeedTest.detach(this)
+        // ticker 是无限自 post 的 runnable，不在这里清掉会一直持有 Activity 造成泄漏
+        ui.removeCallbacksAndMessages(null)
+        chatOpen = false
         super.onDestroy()
     }
 

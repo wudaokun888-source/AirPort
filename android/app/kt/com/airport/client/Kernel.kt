@@ -193,17 +193,29 @@ class Kernel(val ctrlPort: Int, val secret: String) {
             val bin = File(ctx.filesDir, "bin/mihomo")
             bin.parentFile?.mkdirs()
             if (!bin.exists() || bin.length() < 1000000L) {
-                val raw = java.util.zip.GZIPInputStream(ctx.assets.open("kernel/mihomo.gz"), 65536)
-                raw.use { ins ->
-                    FileOutputStream(bin).use { out ->
-                        val buf = ByteArray(65536)
-                        var n = ins.read(buf)
-                        while (n > 0) {
-                            out.write(buf, 0, n)
-                            n = ins.read(buf)
+                var hasPack = false
+                try {
+                    ctx.assets.open("kernel/mihomo.gz").close()
+                    hasPack = true
+                } catch (ignored: Throwable) {
+                }
+                if (hasPack) {
+                    val raw = java.util.zip.GZIPInputStream(ctx.assets.open("kernel/mihomo.gz"), 65536)
+                    raw.use { ins ->
+                        FileOutputStream(bin).use { out ->
+                            val buf = ByteArray(65536)
+                            var n = ins.read(buf)
+                            while (n > 0) {
+                                out.write(buf, 0, n)
+                                n = ins.read(buf)
+                            }
                         }
                     }
                 }
+            }
+            if (!bin.exists() || bin.length() < 1000000L) {
+                dlog(ctx, "no usable kernel: lib not executable and no assets/kernel/mihomo.gz")
+                throw IllegalStateException("内核不可用：libmihomo.so 无法执行，且 APK 内没有备用内核")
             }
             bin.setExecutable(true, false)
             dlog(ctx, "fallback=" + bin.absolutePath + " canExec=" + bin.canExecute() + " len=" + bin.length())
@@ -284,7 +296,11 @@ class Kernel(val ctrlPort: Int, val secret: String) {
             }
         }
 
-        fun buildConfig(
+        /** YAML 双引号字符串：节点名里出现冒号、井号、引号时不做转义会把配置写坏 */
+    fun quoteYaml(v: String): String =
+        "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    fun buildConfig(
             nodes: List<Node>,
             groupName: String,
             mixedPort: Int,
@@ -326,10 +342,10 @@ class Kernel(val ctrlPort: Int, val secret: String) {
             sb.append("proxies:\n")
             for (n in nodes) sb.append(indentBlock(n.block)).append("\n")
             sb.append("proxy-groups:\n")
-            sb.append("  - name: ").append(groupName).append("\n")
+            sb.append("  - name: ").append(quoteYaml(groupName)).append("\n")
             sb.append("    type: select\n")
             sb.append("    proxies:\n")
-            for (n in nodes) sb.append("      - ").append(n.name).append("\n")
+            for (n in nodes) sb.append("      - ").append(quoteYaml(n.name)).append("\n")
             sb.append("rules:\n")
             if (rules != null) {
                 for (r in rules) sb.append("  - ").append(r).append("\n")
