@@ -1667,6 +1667,11 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     /** 设置一级目录：功能一项没少，按类归到二级页，先看目录再进细节 */
     private var setSub = 0
+    /** 一次只跑一个安装包下载 */
+    private var downloading = false
+    /** 后台线程用它判断要不要停 */
+    @Volatile
+    private var dlCancel = false
 
     private fun pageSettings(): View {
         val col = LinearLayout(this)
@@ -2109,58 +2114,172 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }.apply { isDaemon = true }.start()
     }
 
+    /** 程序内下载安装包：自己拉流、就在界面上显示进度，下载完直接拉起系统安装器 */
     private fun downloadApk(apkUrl: String?, pageUrl: String, version: String) {
         if (apkUrl == null || apkUrl.isEmpty()) {
             toast("这个版本没有安装包资产，去发布页下载")
             openUrl(pageUrl)
             return
         }
-        try {
-            val dm = getSystemService(android.app.DownloadManager::class.java)
-            val name = "AirPort-" + version + ".apk"
-            // 走通的是哪条出口，下载安装包也走同一条
-            val real = if (Updater.mirror.isEmpty()) apkUrl else Updater.mirror + "/" + apkUrl
-            val req = android.app.DownloadManager.Request(Uri.parse(real))
-                .setTitle("AirPort " + version)
-                .setDescription("正在下载新版本")
-                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalFilesDir(this, android.os.Environment.DIRECTORY_DOWNLOADS, name)
-            val id = dm.enqueue(req)
-            toast("开始下载，完成后会提示安装")
-            val done = object : android.content.BroadcastReceiver() {
-                override fun onReceive(c: android.content.Context?, i: Intent?) {
-                    if (i == null || i.action != android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
-                    if (i.getLongExtra(android.app.DownloadManager.EXTRA_DOWNLOAD_ID, -1L) != id) return
+        if (downloading) {
+            toast("正在下载，等这次下完")
+            return
+        }
+        downloading = true
+        val path = apkUrl
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22f), dp(18f), dp(22f), dp(4f))
+        }
+        val tip = tv("正在连接下载地址…", 13, SUB)
+        tip.setPadding(0, 0, 0, dp(12f))
+        val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        bar.max = 100
+        bar.progress = 0
+        box.addView(tip, LinearLayout.LayoutParams(-1, -2))
+        box.addView(bar, LinearLayout.LayoutParams(-1, dp(6f)))
+        dlCancel = false
+        val dlg = android.app.AlertDialog.Builder(this)
+            .setTitle("下载 AirPort " + version)
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton("取消") { _, _ -> dlCancel = true }
+            .create()
+        dlg.show()
+
+        Thread {
+            fun ui(p: Int, msg: String) = runOnUiThread { bar.progress = p; tip.text = msg }
+            // 先走检查更新走通的那条出口，再挨个换出口重试，最后才直连
+            val urls = ArrayList<String>()
+            if (Updater.mirror.isNotEmpty()) urls.add(Updater.mirror + "/" + path)
+            for (h in Updater.HOSTS) if (h.isNotEmpty()) urls.add(h + "/" + path)
+            urls.add(path)
+            val dir = java.io.File(getExternalFilesDir(null), "apk").apply { mkdirs() }
+            val out = java.io.File(dir, "AirPort-" + version + ".apk")
+            var ok = false
+            var err = "连接不上下载地址"
+            for (u in urls.distinct()) {
+                if (dlCancel) break
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    ui(0, "正在连接 " + Uri.parse(u).host + "…")
+                    conn = (java.net.URL(u).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 25000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "AirPort/1.0")
+                        setRequestProperty("Accept", "*/*")
+                    }
+                    val code = conn.responseCode
+                    if (code < 200 || code > 299) {
+                        err = "服务器返回 HTTP " + code
+                        continue
+                    }
+                    val total = conn.contentLengthLong
+                    var got = 0L
+                    var lastP = -1
+                    java.io.BufferedInputStream(conn.inputStream, 1 shl 16).use { ins ->
+                        java.io.FileOutputStream(out).use { fos ->
+                            val buf = ByteArray(1 shl 16)
+                            while (true) {
+                                if (dlCancel) throw java.io.IOException("cancel")
+                                val n = ins.read(buf)
+                                if (n <= 0) break
+                                fos.write(buf, 0, n)
+                                got += n
+                                val p = if (total > 0) ((got * 100) / total).toInt().coerceIn(0, 100) else 0
+                                if (p != lastP) {
+                                    lastP = p
+                                    val msg = if (total > 0)
+                                        "已下载 " + mb(got) + " / " + mb(total) + " MB"
+                                    else
+                                        "已下载 " + mb(got) + " MB"
+                                    ui(p, msg)
+                                }
+                            }
+                        }
+                    }
+                    if (got > 1024L * 512L) {
+                        ok = true
+                        ui(100, "下载完成，正在校验…")
+                        break
+                    }
+                    err = "下载的文件不完整"
+                    out.delete()
+                } catch (t: Throwable) {
+                    err = if (dlCancel) "已取消" else (t.message ?: "网络中断").take(40)
+                    out.delete()
+                } finally {
                     try {
-                        unregisterReceiver(this)
+                        conn?.disconnect()
                     } catch (ignored: Throwable) {
                     }
-                    runOnUiThread { installApk(id) }
                 }
             }
-            registerReceiver(done, android.content.IntentFilter(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE))
-        } catch (t: Throwable) {
-            toast("下载失败：" + (t.message ?: "未知错误") + "，改去发布页")
-            openUrl(pageUrl)
-        }
+            runningOnUi {
+                downloading = false
+                try {
+                    dlg.dismiss()
+                } catch (ignored: Throwable) {
+                }
+                if (dlCancel) {
+                    toast("已取消下载")
+                    return@runningOnUi
+                }
+                if (!ok) {
+                    toast("下载失败：" + err)
+                    openUrl(pageUrl)
+                    return@runningOnUi
+                }
+                askInstall(out, pageUrl)
+            }
+        }.apply { isDaemon = true }.start()
     }
 
-    private fun installApk(id: Long) {
+    private fun mb(v: Long): String = String.format(java.util.Locale.US, "%.1f", v / 1048576.0)
+
+    private fun runningOnUi(f: () -> Unit) = runOnUiThread(f)
+
+    /** 下载完先问一句再装，装不了就把原因说清楚 */
+    private fun askInstall(f: java.io.File, pageUrl: String) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("下载完成")
+            .setMessage("AirPort 安装包已存到程序内目录（" + mb(f.length()) + " MB）。安装时如果系统提示「未知来源」，选允许即可。")
+            .setPositiveButton("立即安装") { _, _ -> installApkFile(f, pageUrl) }
+            .setNegativeButton("稍后", null)
+            .show()
+    }
+
+    private fun installApkFile(f: java.io.File, pageUrl: String) {
         try {
-            val dm = getSystemService(android.app.DownloadManager::class.java)
-            val uri: Uri? = dm.getUriForDownloadedFile(id)
-            if (uri == null) {
-                toast("下载的文件找不到，去发布页手动下载")
-                openUrl(Updater.PAGE)
+            if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("先允许安装应用")
+                    .setMessage("系统还没允许 AirPort 安装应用。去打开这个开关，回来再点一次「立即安装」。")
+                    .setPositiveButton("去开启") { _, _ ->
+                        try {
+                            startActivity(
+                                Intent(
+                                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + packageName)
+                                )
+                            )
+                        } catch (ignored: Throwable) {
+                            toast("请到系统设置里允许 AirPort 安装应用")
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
                 return
             }
+            val uri = Uri.parse("content://" + ApkProvider.AUTHORITY + "/" + f.name)
             val it = Intent(Intent.ACTION_VIEW)
             it.setDataAndType(uri, "application/vnd.android.package-archive")
             it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(it)
         } catch (t: Throwable) {
-            toast("拉起安装失败，去发布页手动下载")
-            openUrl(Updater.PAGE)
+            toast("拉起安装器失败：" + (t.message ?: "未知原因"))
+            openUrl(pageUrl)
         }
     }
 

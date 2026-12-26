@@ -17,7 +17,7 @@ object Updater {
     private const val API_PATH = "/repos/$REPO/releases?per_page=30"
 
     /** 空串代表直连，其余是反代前缀 */
-    private val HOSTS = arrayOf("", "https://gh-proxy.com", "https://ghproxy.net")
+    val HOSTS = arrayOf("", "https://gh-proxy.com", "https://ghproxy.net")
 
     /** 最近一次检查的结论：正常时为「已是最新」或空，失败时是原因 */
     @Volatile
