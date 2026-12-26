@@ -25,6 +25,16 @@ namespace AirPortSetup
         public const string PayloadName = "payload.bin";
     }
 
+    // 自绘控件先铺一层“父容器底色”，圆角外侧才不会有控件自身底色的方块
+    static class Bk
+    {
+        public static Color ParentBk(Control c)
+        {
+            Control p = c == null ? null : c.Parent;
+            if (p == null) return S.Bg;
+            return p.BackColor;
+        }
+    }
     static class S
     {
         public static Color Bg = Color.FromArgb(242, 242, 247);
@@ -112,14 +122,14 @@ namespace AirPortSetup
         {
             Graphics g = e.Graphics;
             S.Smooth(g);
-            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+            using (SolidBrush b = new SolidBrush(Bk.ParentBk(this))) g.FillRectangle(b, ClientRectangle);
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
             Color fill, fg;
             if (Kind == "primary") { fill = Enabled ? (down ? Color.FromArgb(10, 132, 255) : S.Accent) : Color.FromArgb(180, 200, 235); fg = Color.White; }
             else if (Kind == "gray") { fill = down ? Color.FromArgb(224, 224, 229) : (hover ? Color.FromArgb(236, 236, 241) : Color.FromArgb(242, 242, 247)); fg = S.Txt; }
             else { fill = hover ? Color.FromArgb(240, 240, 245) : S.Card; fg = Enabled ? S.Txt : S.Sub2; }
             S.FillRound(g, r, S.Z(11), fill);
-            TextRenderer.DrawText(g, Text, S.F(10.5f, Kind == "primary"),
+            TextRenderer.DrawText(g, Text, S.F(11.5f, Kind == "primary"),
                 new Rectangle(0, 0, Width, Height), fg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
@@ -144,15 +154,15 @@ namespace AirPortSetup
         {
             Graphics g = e.Graphics;
             S.Smooth(g);
-            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
-            int box = S.Z(18);
+            using (SolidBrush b = new SolidBrush(Bk.ParentBk(this))) g.FillRectangle(b, ClientRectangle);
+            int box = S.Z(20);
             int y = (Height - box) / 2;
             RectangleF r = new RectangleF(1, y, box, box);
-            if (on) S.FillRound(g, r, S.Z(5), S.Accent);
+            if (on) S.FillRound(g, r, S.Z(6), S.Accent);
             else
             {
-                S.FillRound(g, r, S.Z(5), Color.White);
-                using (GraphicsPath p = S.Round(r, S.Z(5)))
+                S.FillRound(g, r, S.Z(6), Color.White);
+                using (GraphicsPath p = S.Round(r, S.Z(6)))
                 using (Pen pen = new Pen(Color.FromArgb(200, 200, 206), Math.Max(1f, 1.2f * S.K)))
                     g.DrawPath(pen, p);
             }
@@ -166,8 +176,8 @@ namespace AirPortSetup
                     g.DrawLine(pen, r.X + box * 0.44f, r.Y + box * 0.70f, r.X + box * 0.76f, r.Y + box * 0.30f);
                 }
             }
-            TextRenderer.DrawText(g, Text, S.F(9.5f, false),
-                new Rectangle(box + S.Z(10), 0, Width - box - S.Z(10), Height), S.Txt,
+            TextRenderer.DrawText(g, Text, S.F(10.5f, false),
+                new Rectangle(box + S.Z(11), 0, Width - box - S.Z(11), Height), S.Txt,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
     }
@@ -185,7 +195,7 @@ namespace AirPortSetup
             Box.BorderStyle = BorderStyle.None;
             Box.BackColor = S.Bg;
             Box.ForeColor = S.Txt;
-            Box.Font = S.F(9.5f, false);
+            Box.Font = S.F(10.5f, false);
             Controls.Add(Box);
         }
 
@@ -199,7 +209,7 @@ namespace AirPortSetup
         {
             Graphics g = e.Graphics;
             S.Smooth(g);
-            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+            using (SolidBrush b = new SolidBrush(Bk.ParentBk(this))) g.FillRectangle(b, ClientRectangle);
             S.FillRound(g, new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), S.Z(9), S.Bg);
         }
     }
@@ -240,7 +250,7 @@ namespace AirPortSetup
         {
             Graphics g = e.Graphics;
             S.Smooth(g);
-            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+            using (SolidBrush b = new SolidBrush(Bk.ParentBk(this))) g.FillRectangle(b, ClientRectangle);
             if (hover) S.FillRound(g, new RectangleF(0, 0, Width, Height), Width / 2f, Color.FromArgb(20, 60, 60, 67));
             using (Pen p = new Pen(hover ? S.Txt : S.Sub, Math.Max(1.2f, 1.4f * S.K)))
             {
@@ -492,6 +502,26 @@ namespace AirPortSetup
         }
     }
 
+    // 自绘圆角卡片：圆角用 GraphicsPath 抗锯齿填充，边缘不会毛刺
+    class Card : Panel
+    {
+        public Card()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = S.Card;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            S.Smooth(g);
+            using (SolidBrush bg = new SolidBrush(S.Bg)) g.FillRectangle(bg, ClientRectangle);
+            using (GraphicsPath p = S.Round(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), S.Z(16)))
+            using (SolidBrush b = new SolidBrush(S.Card))
+                g.FillPath(b, p);
+        }
+    }
     class SetupForm : Form
     {
         readonly bool silent;
@@ -517,7 +547,7 @@ namespace AirPortSetup
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = S.Bg;
-            ClientSize = new Size(S.Z(560), S.Z(460));
+            ClientSize = new Size(S.Z(600), S.Z(500));
             ShowInTaskbar = true;
             KeyPreview = true;
             DoubleBuffered = true;
@@ -527,39 +557,48 @@ namespace AirPortSetup
             BuildUi();
         }
 
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        // 无边框窗口也要有系统投影
+        protected override CreateParams CreateParams
+        {
+            get { CreateParams cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // Win11 由 DWM 给抗锯齿圆角；Win10 上这次调用会失败，无害
+            try { int pref = 2; DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int)); } catch { }
+        }
+
         void BuildUi()
         {
-            // 白色卡片
-            Panel card = new Panel();
-            card.BackColor = S.Card;
-            card.SetBounds(S.Z(14), S.Z(14), S.Z(532), S.Z(366));
-            card.Paint += delegate (object s, PaintEventArgs e)
-            {
-                S.Smooth(e.Graphics);
-                using (GraphicsPath p = S.Round(new RectangleF(0, 0, card.Width, card.Height), S.Z(16)))
-                    card.Region = new Region(p);
-            };
+            // 白色卡片：自绘圆角（抗锯齿），不用 Region 硬裁，否则四角全是锯齿
+            Card card = new Card();
+            card.SetBounds(S.Z(14), S.Z(14), S.Z(572), S.Z(402));
             Controls.Add(card);
 
             PictureBox logo = new PictureBox();
             logo.SizeMode = PictureBoxSizeMode.Zoom;
             try { logo.Image = Icon.ToBitmap(); } catch { }
-            logo.SetBounds(S.Z(24), S.Z(22), S.Z(34), S.Z(34));
+            logo.SetBounds(S.Z(24), S.Z(20), S.Z(40), S.Z(40));
             logo.BackColor = S.Card;
             card.Controls.Add(logo);
 
-            lbTitle = Lbl(card, uninstallMode ? "卸载 " + Info.App : "安装 " + Info.App, 15f, true, S.Txt);
-            lbTitle.SetBounds(S.Z(70), S.Z(18), S.Z(380), S.Z(26));
-            lbSub = Lbl(card, uninstallMode ? ("版本 " + Info.Version + " · " + Info.Author) : ("版本 " + Info.Version + " · " + Info.Author + " · 单机安装，无需管理员权限"), 8.5f, false, S.Sub);
-            lbSub.SetBounds(S.Z(70), S.Z(44), S.Z(430), S.Z(18));
+            lbTitle = Lbl(card, uninstallMode ? "卸载 " + Info.App : "安装 " + Info.App, 17f, true, S.Txt);
+            lbTitle.SetBounds(S.Z(76), S.Z(16), S.Z(360), S.Z(30));
+            lbSub = Lbl(card, uninstallMode ? ("版本 " + Info.Version + " · " + Info.Author) : ("版本 " + Info.Version + " · " + Info.Author + " · 单机安装，无需管理员权限"), 9.5f, false, S.Sub);
+            lbSub.SetBounds(S.Z(76), S.Z(48), S.Z(470), S.Z(20));
 
             if (!uninstallMode)
             {
-                lbPath = Lbl(card, "安装位置", 9f, true, S.Txt);
-                lbPath.SetBounds(S.Z(24), S.Z(88), S.Z(200), S.Z(20));
+                lbPath = Lbl(card, "安装位置", 10.5f, true, S.Txt);
+                lbPath.SetBounds(S.Z(24), S.Z(100), S.Z(200), S.Z(22));
 
                 fieldDir = new Field();
-                fieldDir.SetBounds(S.Z(24), S.Z(112), S.Z(374), S.Z(38));
+                fieldDir.SetBounds(S.Z(24), S.Z(128), S.Z(392), S.Z(42));
                 fieldDir.BackColor = S.Card;
                 fieldDir.Box.Text = (silentDir != null && silentDir.Length > 0) ? silentDir : Setup.DefaultDir();
                 card.Controls.Add(fieldDir);
@@ -567,105 +606,96 @@ namespace AirPortSetup
                 btnBrowse = new Pill();
                 btnBrowse.Kind = "gray";
                 btnBrowse.Text = "浏览…";
-                btnBrowse.SetBounds(S.Z(408), S.Z(112), S.Z(96), S.Z(38));
+                btnBrowse.SetBounds(S.Z(424), S.Z(128), S.Z(124), S.Z(42));
                 btnBrowse.Click += delegate { Browse(); };
                 card.Controls.Add(btnBrowse);
 
                 ckDesk = new Chk();
                 ckDesk.Text = "创建桌面快捷方式";
                 ckDesk.Checked = true;
-                ckDesk.SetBounds(S.Z(24), S.Z(166), S.Z(240), S.Z(24));
+                ckDesk.SetBounds(S.Z(24), S.Z(182), S.Z(250), S.Z(26));
                 card.Controls.Add(ckDesk);
 
                 ckStart = new Chk();
                 ckStart.Text = "添加到开始菜单";
                 ckStart.Checked = true;
-                ckStart.SetBounds(S.Z(276), S.Z(166), S.Z(220), S.Z(24));
+                ckStart.SetBounds(S.Z(300), S.Z(182), S.Z(250), S.Z(26));
                 card.Controls.Add(ckStart);
 
                 ckLaunch = new Chk();
                 ckLaunch.Text = "安装完成后启动 AirPort";
                 ckLaunch.Checked = true;
-                ckLaunch.SetBounds(S.Z(24), S.Z(198), S.Z(300), S.Z(24));
+                ckLaunch.SetBounds(S.Z(24), S.Z(214), S.Z(330), S.Z(26));
                 card.Controls.Add(ckLaunch);
 
                 string oldV = Setup.InstalledVersion();
                 lbHint = Lbl(card, oldV.Length > 0 && oldV != Info.Version
                         ? ("已安装 " + oldV + "，本次将原地升级到 " + Info.Version + "，设置与节点都会保留")
                         : ("装到 " + Setup.DefaultDir()),
-                        8.5f, false, oldV.Length > 0 && oldV != Info.Version ? S.Accent : S.Sub);
-                lbHint.SetBounds(S.Z(24), S.Z(232), S.Z(486), S.Z(18));
+                        9.5f, false, oldV.Length > 0 && oldV != Info.Version ? S.Accent : S.Sub);
+                lbHint.SetBounds(S.Z(24), S.Z(278), S.Z(524), S.Z(20));
             }
             else
             {
-                Label t = Lbl(card, "将删除以下位置的程序文件：", 9f, true, S.Txt);
-                t.SetBounds(S.Z(24), S.Z(88), S.Z(300), S.Z(20));
+                Label t = Lbl(card, "将删除以下位置的程序文件：", 10.5f, true, S.Txt);
+                t.SetBounds(S.Z(24), S.Z(100), S.Z(300), S.Z(22));
                 string dir = Setup.InstalledDir();
-                Label d = Lbl(card, dir.Length > 0 ? dir : "（未检测到已安装的 AirPort）", 9f, false, S.Sub);
-                d.SetBounds(S.Z(24), S.Z(112), S.Z(480), S.Z(22));
+                Label d = Lbl(card, dir.Length > 0 ? dir : "（未检测到已安装的 AirPort）", 10f, false, S.Sub);
+                d.SetBounds(S.Z(24), S.Z(128), S.Z(524), S.Z(24));
 
                 ckData = new Chk();
                 ckData.Text = "同时删除设置、节点与日志数据（" + Setup.DataDir() + "）";
                 ckData.Checked = false;
-                ckData.SetBounds(S.Z(24), S.Z(156), S.Z(486), S.Z(24));
+                ckData.SetBounds(S.Z(24), S.Z(176), S.Z(524), S.Z(26));
                 card.Controls.Add(ckData);
 
-                Label tip = Lbl(card, "不勾选则保留配置，以后重装可以直接接着用。", 8.5f, false, S.Sub);
-                tip.SetBounds(S.Z(24), S.Z(188), S.Z(480), S.Z(18));
+                Label tip = Lbl(card, "不勾选则保留配置，以后重装可以直接接着用。", 9.5f, false, S.Sub);
+                tip.SetBounds(S.Z(24), S.Z(212), S.Z(524), S.Z(20));
             }
 
             bar = new Bar();
             bar.Value = 0;
-            bar.SetBounds(S.Z(24), S.Z(272), S.Z(480), S.Z(6));
+            bar.SetBounds(S.Z(24), S.Z(312), S.Z(524), S.Z(6));
             card.Controls.Add(bar);
 
-            lbStatus = Lbl(card, "", 8.5f, false, S.Sub);
-            lbStatus.SetBounds(S.Z(24), S.Z(286), S.Z(330), S.Z(18));
+            lbStatus = Lbl(card, "", 9.5f, false, S.Sub);
+            lbStatus.SetBounds(S.Z(24), S.Z(326), S.Z(360), S.Z(20));
             card.Controls.Add(lbStatus);
 
-            lbProg = Lbl(card, "", 8.5f, false, S.Sub2);
-            lbProg.SetBounds(S.Z(360), S.Z(286), S.Z(144), S.Z(18));
+            lbProg = Lbl(card, "", 9.5f, false, S.Sub2);
+            lbProg.SetBounds(S.Z(392), S.Z(326), S.Z(156), S.Z(20));
             lbProg.TextAlign = ContentAlignment.MiddleRight;
             card.Controls.Add(lbProg);
 
             Label foot = Lbl(card, uninstallMode ? "卸载后如需重装，重新运行安装包即可。" : "安装包内置主程序，离线可装；升级不需要先卸载旧版本。",
-                8.5f, false, S.Sub2);
-            foot.SetBounds(S.Z(24), S.Z(318), S.Z(486), S.Z(18));
+                9.5f, false, S.Sub2);
+            foot.SetBounds(S.Z(24), S.Z(362), S.Z(524), S.Z(20));
             card.Controls.Add(foot);
 
             btnCancel = new Pill();
             btnCancel.Kind = "gray";
             btnCancel.Text = "取消";
-            btnCancel.SetBounds(S.Z(300), S.Z(392), S.Z(100), S.Z(44));
+            btnCancel.SetBounds(S.Z(306), S.Z(436), S.Z(110), S.Z(46));
             btnCancel.Click += delegate { Close(); };
             Controls.Add(btnCancel);
 
             btnMain = new Pill();
             btnMain.Kind = "primary";
             btnMain.Text = uninstallMode ? "卸载" : "安装";
-            btnMain.SetBounds(S.Z(412), S.Z(392), S.Z(134), S.Z(44));
+            btnMain.SetBounds(S.Z(428), S.Z(436), S.Z(158), S.Z(46));
             btnMain.Click += delegate { Go(); };
             Controls.Add(btnMain);
 
             close = new CloseBtn();
-            close.SetBounds(S.Z(520), S.Z(24), S.Z(20), S.Z(20));
+            close.SetBounds(S.Z(558), S.Z(26), S.Z(22), S.Z(22));
             close.Click += delegate { Close(); };
             Controls.Add(close);
             close.BringToFront();
-
-            // 整窗圆角 + 拖动
-            try
-            {
-                using (GraphicsPath p = S.Round(new RectangleF(0, 0, ClientSize.Width, ClientSize.Height), S.Z(18)))
-                    Region = new Region(p);
-            }
-            catch { }
 
             MouseDown += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { lastPoint = e.Location; dragging = true; } };
             MouseMove += delegate (object s, MouseEventArgs e) { if (dragging) { Left += e.X - lastPoint.X; Top += e.Y - lastPoint.Y; } };
             MouseUp += delegate { dragging = false; };
         }
-
         Point lastPoint;
         bool dragging;
 

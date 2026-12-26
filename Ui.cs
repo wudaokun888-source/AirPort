@@ -499,14 +499,13 @@ namespace AirPort
             };
         }
 
-        /// <summary>按当前圆角半径裁剪控件外形。不裁剪时，控件自身的方形底色会在四角露成一小块，跟圆角对不上。</summary>
+        /// <summary>
+        /// 不再用 Region 硬裁外形：Region 是没有抗锯齿的二进制裁剪，圆角处会留锯齿和残留色块。
+        /// 现在统一「先铺父容器底色，再画抗锯齿圆角」，四角就干净了。
+        /// </summary>
         void ApplyShape()
         {
-            if (Width <= 0 || Height <= 0) { Region = null; return; }
-            float rad = square ? 0f : Math.Min(radius, Height / 2f);
-            if (rad < 0.6f) { Region = null; return; }
-            using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(new RectangleF(0f, 0f, Width, Height), rad))
-                Region = new Region(p);
+            Region = null;
         }
 
         protected override void OnResize(EventArgs e) { base.OnResize(e); ApplyShape(); }
@@ -547,10 +546,22 @@ namespace AirPort
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            // 底色用父容器的颜色，别用固定的页面灰：按钮放在白色卡片上时，灰底会在圆角外圈显出一层色块
-            Color bgc = (Parent != null) ? Parent.BackColor : BackColor;
-            using (SolidBrush bg = new SolidBrush(bgc))
-                g.FillRectangle(bg, ClientRectangle);
+            // 圆角外侧不猜颜色：直接请父容器把这一块重画一遍（卡片是自绘的白色，BackColor 可能是页面灰，
+            // 只按 BackColor 铺底就会在四个角露出生硬的灰块）
+            if (Parent != null)
+            {
+                System.Drawing.Drawing2D.GraphicsState st = g.Save();
+                g.TranslateTransform(-Left, -Top);
+                Rectangle pr = new Rectangle(Left, Top, Width, Height);
+                PaintEventArgs pe = new PaintEventArgs(g, pr);
+                InvokePaintBackground(Parent, pe);
+                InvokePaint(Parent, pe);
+                g.Restore(st);
+            }
+            else
+            {
+                using (SolidBrush bg = new SolidBrush(BackColor)) g.FillRectangle(bg, ClientRectangle);
+            }
 
             float pad = 1f + press * 1f;
             RectangleF r = new RectangleF(pad, pad, Width - pad * 2, Height - pad * 2);
@@ -1379,6 +1390,14 @@ namespace AirPort
             ClientSize = new Size(o.Width, rowH * o.Items.Count + padY * 2);
         }
 
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        protected override CreateParams CreateParams
+        {
+            get { CreateParams cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; }   // 投影
+        }
+
         public void ShowPopup()
         {
             Point at = owner.PointToScreen(new Point(0, owner.Height + Ui.Z(6)));
@@ -1390,12 +1409,8 @@ namespace AirPort
             if (at.Y < wa.Top) at = new Point(at.X, wa.Top + Ui.Z(8));
             if (at.X + Width > wa.Right) at = new Point(wa.Right - Width, at.Y);
             Location = at;
-            try
-            {
-                using (GraphicsPath p = Ui.Round(new RectangleF(0, 0, Width, Height), Ui.Z(12)))
-                    Region = new Region(p);
-            }
-            catch { }
+            // 弹层同样不硬裁：交给 DWM 的圆角（Win11 抗锯齿），Win10 退回直角也不会出锯齿
+            try { int pref = 2; DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int)); } catch { }
             owner.Popup = this;
             Show(owner.FindForm());
             Activate();
