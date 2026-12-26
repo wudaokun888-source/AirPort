@@ -1,4 +1,4 @@
-﻿# 编译 AirPort（Windows，无需 Visual Studio）
+# 编译 AirPort（Windows，无需 Visual Studio）
 # 内核 mihomo.exe.gz 作为资源编译进 exe，运行时解压到 %LOCALAPPDATA%\AirPort\core\mihomo.exe
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -10,11 +10,11 @@ $refs = @('System.dll','System.Core.dll','System.Windows.Forms.dll','System.Draw
         ForEach-Object { "/r:$fw\$_" }
 
 # MakeIcon.cs 是单独生成 app.ico 的小工具，自带 Main，不能一起编进主程序
-$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs') |
+$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs','FloatSpeed.cs') |
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver = '1.25'
+$ver = '1.26'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
@@ -52,4 +52,5 @@ if ($env:AIRPORT_CERT_PFX -and (Test-Path $env:AIRPORT_CERT_PFX)) {
 } else {
     Write-Host "未设置 AIRPORT_CERT_PFX，跳过代码签名"
 }
+
 

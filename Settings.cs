@@ -50,6 +50,13 @@ namespace AirPort
             public bool AutoCheckUpdate = true; // 启动后自动检查新版本
             // ---- 选节点偏好 ----
             public string PreferCountry = "";   // 优先连接地区：空=不限（全球最快），否则填 US/JP/HK 这类两位代码
+            // ---- 悬浮速度窗 ----
+            public bool FloatSpeed = false;     // 显示悬浮速度窗
+            public int FloatOpacity = 88;       // 悬浮窗透明度 %
+            public int FloatSize = 100;         // 悬浮窗大小 %
+            public string FloatColor = "#FFFFFF"; // 悬浮窗文字颜色
+            public int FloatX = -10000;         // 上次位置（-10000 = 没存过）
+            public int FloatY = -10000;
             // ---- 诊断 ----
             public int LogLevel = 2;          // 1 精简 / 2 标准 / 3 详细（带毫秒）
             public int LogDays = 7;           // 日志文件保留天数
@@ -481,6 +488,32 @@ namespace AirPort
             }, "切换 策略 最快 故障转移 failover", btnSMMode1, btnSMMode2, lbSwitchHint);
 
             // ================= 4 高级与诊断 =================
+            // ---- 悬浮速度窗 ----
+            AddSw(4, "悬浮速度窗（置顶小窗显示实时速度）", false,
+                  delegate { return set.FloatSpeed; }, delegate(bool v) { set.FloatSpeed = v; },
+                  "悬浮 悬浮窗 速度 实时 小窗 浮条");
+            AddNum(4, "悬浮窗透明度", "%", 88, 30, 100,
+                   delegate { return set.FloatOpacity; }, delegate(int v) { set.FloatOpacity = v; }, "透明度 悬浮 不透明 变淡");
+            AddNum(4, "悬浮窗大小", "%", 100, 70, 160,
+                   delegate { return set.FloatSize; }, delegate(int v) { set.FloatSize = v; }, "大小 缩放 悬浮 尺寸");
+
+            btnFloatC1 = FloatColorPill("白", "#FFFFFF");
+            btnFloatC2 = FloatColorPill("蓝", "#4DA3FF");
+            btnFloatC3 = FloatColorPill("绿", "#34C759");
+            btnFloatC4 = FloatColorPill("橙", "#FF9F0A");
+            btnFloatC5 = FloatColorPill("黑", "#1C1C1E");
+            Label lbFloatC = Mk("文字颜色", 9f, false, Ui.Txt);
+            AddCustom(4, "悬浮窗文字颜色", 34, delegate(int x, int y, int w)
+            {
+                lbFloatC.SetBounds(x, y + Z(5), Z(84), Z(24));
+                int pw = 58;
+                btnFloatC1.SetBounds(x + Z(88), y, pw, Z(30));
+                btnFloatC2.SetBounds(x + Z(88) + (pw + Z(8)), y, pw, Z(30));
+                btnFloatC3.SetBounds(x + Z(88) + (pw + Z(8)) * 2, y, pw, Z(30));
+                btnFloatC4.SetBounds(x + Z(88) + (pw + Z(8)) * 3, y, pw, Z(30));
+                btnFloatC5.SetBounds(x + Z(88) + (pw + Z(8)) * 4, y, pw, Z(30));
+            }, "颜色 文字 悬浮 白色 蓝色 绿色", lbFloatC, btnFloatC1, btnFloatC2, btnFloatC3, btnFloatC4, btnFloatC5);
+
             btnLog1 = ModeStylePill("精简");
             btnLog2 = ModeStylePill("标准");
             btnLog3 = ModeStylePill("详细");
@@ -710,6 +743,36 @@ namespace AirPort
             b.Radius = 11f;
             b.Small = true;
             return b;
+        }
+
+        // ---- 悬浮窗文字颜色 ----
+        PillButton btnFloatC1, btnFloatC2, btnFloatC3, btnFloatC4, btnFloatC5;
+
+        PillButton FloatColorPill(string text, string hex)
+        {
+            PillButton b = new PillButton();
+            b.Text = text;
+            b.Style = PillButton.Kind.Gray;
+            b.Radius = 10f;
+            b.Small = true;
+            b.Click += delegate
+            {
+                set.FloatColor = hex;
+                UpdateFloatColorButtons();
+                AutoApply();
+            };
+            return b;
+        }
+
+        void UpdateFloatColorButtons()
+        {
+            if (btnFloatC1 == null) return;
+            string c = set.FloatColor == null ? "#FFFFFF" : set.FloatColor.ToUpperInvariant();
+            btnFloatC1.Style = c == "#FFFFFF" ? PillButton.Kind.Tinted : PillButton.Kind.Gray;
+            btnFloatC2.Style = c == "#4DA3FF" ? PillButton.Kind.Tinted : PillButton.Kind.Gray;
+            btnFloatC3.Style = c == "#34C759" ? PillButton.Kind.Tinted : PillButton.Kind.Gray;
+            btnFloatC4.Style = c == "#FF9F0A" ? PillButton.Kind.Tinted : PillButton.Kind.Gray;
+            btnFloatC5.Style = c == "#1C1C1E" ? PillButton.Kind.Tinted : PillButton.Kind.Gray;
         }
 
         // ---------------- 摆位 ----------------
@@ -953,6 +1016,7 @@ namespace AirPort
                 UpdateModeButtons();
                 UpdateSwitchButtons();
                 UpdateLogButtons();
+                UpdateFloatColorButtons();
                 UpdateLanAddr();
                 UpdateKernelInfo();
                 if (swBoot != null && swBoot.Checked != set.AutoStart) swBoot.Checked = set.AutoStart;
@@ -1211,6 +1275,7 @@ namespace AirPort
                 if (oldDomestic != set.DomesticDirect) Core.Log("国内直连: " + (set.DomesticDirect ? "开" : "关"));
             }
             SaveSet();
+            ApplyFloatUi();
             // 关掉「接管系统代理」就把顶栏那个开关一起关掉并还原注册表，别留着代理停了还断网
             if (swSys != null && !set.TakeSystemProxy && swSys.Checked) swSys.Checked = false;
             // 分流相关的改动立刻热重载内核，不用重新拉节点、也不用手动停开代理
@@ -1323,6 +1388,11 @@ namespace AirPort
                 if (set.LogLevel > 3) set.LogLevel = 3;
                 if (set.LogDays < 1) set.LogDays = 7;
                 if (set.LogDays > 90) set.LogDays = 90;
+                if (set.FloatOpacity < 30) set.FloatOpacity = 30;
+                if (set.FloatOpacity > 100) set.FloatOpacity = 100;
+                if (set.FloatSize < 70) set.FloatSize = 70;
+                if (set.FloatSize > 160) set.FloatSize = 160;
+                if (set.FloatColor == null || set.FloatColor.Length == 0) set.FloatColor = "#FFFFFF";
                 Core.LogLevel = set.LogLevel;
                 Core.LogDays = set.LogDays;
                 Core.Log("载入设置: 门槛 " + set.MinSpeed + " 保底 " + set.TargetCount + " 上限 " + set.MaxKeep);

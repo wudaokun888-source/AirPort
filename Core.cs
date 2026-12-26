@@ -373,6 +373,35 @@ namespace AirPort
             return File.Exists(Path.Combine(DataDir, "geosite.dat")) && File.Exists(Path.Combine(DataDir, "Country.mmdb"));
         }
 
+        /// <summary>缺分流库就在后台补齐（国内 CDN 优先），返回补齐后是否可用。</summary>
+        public static bool FetchGeoIfMissing()
+        {
+            if (HasGeo()) return true;
+            Log("缺少分流库，开始后台下载（国内 CDN 优先）");
+            try { UpdateGeo(); } catch (Exception ex) { Log("分流库补齐异常: " + ex.Message); }
+            bool ok = HasGeo();
+            Log("分流库补齐结果: " + (ok ? "已就绪" : "仍缺失，国内直连继续降级"));
+            return ok;
+        }
+
+        /// <summary>读内核累计流量（字节），用两次差值算实时速度。</summary>
+        public static bool TrafficTotals(int ctrlPort, out long down, out long up)
+        {
+            down = 0; up = 0;
+            try
+            {
+                string r = Rest("http://127.0.0.1:" + ctrlPort + "/connections", "GET", null, "np", 1200);
+                if (r == null || r.Length < 10) return false;
+                Match md = Regex.Match(r, "\"downloadTotal\"\\s*:\\s*(\\d+)");
+                if (!md.Success) return false;
+                Match mu = Regex.Match(r, "\"uploadTotal\"\\s*:\\s*(\\d+)");
+                down = long.Parse(md.Groups[1].Value);
+                up = mu.Success ? long.Parse(mu.Groups[1].Value) : 0;
+                return true;
+            }
+            catch { return false; }
+        }
+
         /// <summary>下载一个二进制文件，按候选地址依次试，成功返回地址，全失败返回 null。</summary>
         static string DownloadFirst(string[] urls, string dst, long minBytes)
         {
@@ -413,10 +442,16 @@ namespace AirPort
         {
             string[] mmdb = new string[] {
                 "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+                "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+                "https://gcore.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+                "https://gh-proxy.cn/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/country.mmdb",
                 "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/country.mmdb",
                 "https://ghproxy.net/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/country.mmdb" };
             string[] site = new string[] {
                 "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+                "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+                "https://gcore.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+                "https://gh-proxy.cn/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geosite.dat",
                 "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geosite.dat",
                 "https://ghproxy.net/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geosite.dat" };
             string a = DownloadFirst(mmdb, Path.Combine(DataDir, "Country.mmdb"), 200 * 1024);
@@ -1903,6 +1938,10 @@ namespace AirPort
                     {
                         string en = lines[0].Trim();
                         string sv = UnB64(lines[1]);
+                        // 备份里存的本来就是本机代理地址，说明那是上一次运行留下的残值，
+                        // 再写回去就成了"永远清不掉的 127.0.0.1:789x"，360 会一直报浏览器代理配置异常
+                        if (sv != null && (sv.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) >= 0
+                                           || sv.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) >= 0)) sv = null;
                         string ov = UnB64(lines[2]);
                         string ac = UnB64(lines[3]);
                         using (Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(INET_KEY, true))
@@ -1957,6 +1996,42 @@ namespace AirPort
                     return server.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) >= 0
                         || server.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) >= 0;
                 }
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// 残留清理：ProxyEnable 已经关了，但 ProxyServer 还指着 127.0.0.1:789x。
+        /// 这种残留不影响上网，可 360 断网急救箱会把「浏览器配置」判成异常；顺手清掉，别让用户被弹窗吓到。
+        /// </summary>
+        public static bool CleanProxyLeftover()
+        {
+            try
+            {
+                string srv;
+                if (SystemProxyPointsToLocal(out srv)) return false;   // 代理还开着，不动
+                bool cleaned = false;
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(INET_KEY, true))
+                {
+                    if (k != null)
+                    {
+                        object o = k.GetValue("ProxyServer");
+                        string v = o == null ? null : o.ToString();
+                        if (v != null && (v.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) >= 0
+                                          || v.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) >= 0))
+                        {
+                            try { k.DeleteValue("ProxyServer", false); cleaned = true; } catch { }
+                            try { if (k.GetValue("ProxyOverride") != null) k.DeleteValue("ProxyOverride", false); } catch { }
+                        }
+                    }
+                }
+                if (cleaned)
+                {
+                    InternetSetOption(IntPtr.Zero, 39, IntPtr.Zero, 0);
+                    InternetSetOption(IntPtr.Zero, 37, IntPtr.Zero, 0);
+                    Log("清理了系统代理残留项（ProxyEnable 已关，ProxyServer 仍指向本机），避免安全软件报浏览器代理异常");
+                }
+                return cleaned;
             }
             catch { return false; }
         }

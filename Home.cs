@@ -116,9 +116,11 @@ namespace AirPort
             if (kernelUp && connectAt != DateTime.MinValue)
             {
                 TimeSpan ts = DateTime.Now.Subtract(connectAt);
-                lbS2Val.Text = ((int)ts.TotalMinutes).ToString("00") + ":" + ts.Seconds.ToString("00");
+                lbS2Val.Text = ts.TotalHours >= 1
+                    ? ((int)ts.TotalHours).ToString("00") + ":" + ts.Minutes.ToString("00") + ":" + ts.Seconds.ToString("00")
+                    : ((int)ts.TotalMinutes).ToString("00") + ":" + ts.Seconds.ToString("00");
             }
-            else lbS2Val.Text = "—";
+            else lbS2Val.Text = "未连接";
             lbS3Val.Text = nodes.Count.ToString();
         }
 
@@ -136,7 +138,11 @@ namespace AirPort
         void SetDelay(int ms)
         {
             curDelay = ms;
-            Safe(delegate { lbS1Val.Text = ms > 0 ? ms + " ms" : "—"; });
+            Safe(delegate
+            {
+                if (ms > 0) lbS1Val.Text = ms + " ms";
+                else lbS1Val.Text = kernelUp ? "检测中" : "未连接";
+            });
         }
 
         List<Node> SortedNodes()

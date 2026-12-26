@@ -440,6 +440,15 @@ namespace AirPort
                 LoadMeta();
                 RefreshSub();
                 txtPort.Text = set.Port.ToString();
+                ApplyFloatUi();               // 上次开着悬浮速度窗就自动还原，位置也照上次
+                if (!Core.HasGeo())
+                {
+                    // 分流库缺失会让「国内直连」规则降级，启动就在后台补，补上后下次启用代理即生效
+                    ShowToast("正在后台下载分流库（国内直连需要它）", Ui.Orange);
+                    Thread gt = new Thread(new ThreadStart(delegate { Core.FetchGeoIfMissing(); }));
+                    gt.IsBackground = true;
+                    gt.Start();
+                }
                 if (set.AutoProxy) swSys.Checked = true;
                 // 启动后自动检查新版本：只查不装，发现新版本先问用户
                 AutoCheckUpdateOnce();
@@ -968,6 +977,122 @@ namespace AirPort
             });
         }
 
+        // ---------------- 实时速度：直接读内核流量，0.4 秒一跳，没有测速延迟 ----------------
+        volatile bool speedRun = false;
+        volatile bool probingSpeed = false;
+        double lastLiveSpeed = 0;
+        FloatSpeedForm floatForm;
+
+        static Color SpeedColor(double kb)
+        {
+            if (kb < 1) return Ui.Sub;
+            if (kb < 60) return Ui.Orange;
+            return Ui.Txt;
+        }
+
+        void SpeedLoop()
+        {
+            long lastD = -1, lastU = -1;
+            DateTime lastT = DateTime.Now;
+            double shown = 0;
+            while (speedRun)
+            {
+                long d, u;
+                if (Core.TrafficTotals(ctrlPort, out d, out u))
+                {
+                    DateTime now = DateTime.Now;
+                    if (lastD >= 0)
+                    {
+                        long dd = d - lastD, du = u - lastU;
+                        if (dd < 0) dd = 0;
+                        if (du < 0) du = 0;
+                        double sec = now.Subtract(lastT).TotalSeconds;
+                        if (sec < 0.05) sec = 0.05;
+                        double kb = (dd + du) / 1024.0 / sec;
+                        shown = shown * 0.25 + kb * 0.75;   // 轻微平滑，数字不至于乱跳
+                        if (!probingSpeed)
+                        {
+                            lastLiveSpeed = shown;
+                            double v = shown;
+                            Safe(delegate { SetHeroSpeed(Math.Round(v).ToString("0"), SpeedColor(v)); });
+                            if (floatForm != null && floatForm.Visible) floatForm.SetSpeed(shown);
+                        }
+                    }
+                    lastD = d; lastU = u; lastT = now;
+                }
+                Thread.Sleep(400);
+            }
+            lastLiveSpeed = 0;
+        }
+
+        void StartSpeedLoop()
+        {
+            speedRun = true;
+            Thread t = new Thread(new ThreadStart(SpeedLoop));
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        static Color ParseColor(string s, Color def)
+        {
+            try
+            {
+                if (s == null) return def;
+                s = s.Trim();
+                if (s.StartsWith("#") && s.Length == 7)
+                    return Color.FromArgb(Convert.ToInt32(s.Substring(1, 2), 16),
+                                          Convert.ToInt32(s.Substring(3, 2), 16),
+                                          Convert.ToInt32(s.Substring(5, 2), 16));
+            }
+            catch { }
+            return def;
+        }
+
+        /// <summary>按设置显示/隐藏悬浮速度窗，并把透明度、大小、颜色应用上去。</summary>
+        void ApplyFloatUi()
+        {
+            if (set.FloatSpeed)
+            {
+                if (floatForm == null || floatForm.IsDisposed)
+                {
+                    floatForm = new FloatSpeedForm();
+                    floatForm.DragEnded += delegate
+                    {
+                        if (set != null)
+                        {
+                            set.FloatX = floatForm.Left;
+                            set.FloatY = floatForm.Top;
+                            SaveSet();
+                        }
+                    };
+                    floatForm.HideRequested += delegate
+                    {
+                        set.FloatSpeed = false;
+                        SaveSet();
+                        ApplyFloatUi();
+                        ApplySetToUI();
+                    };
+                }
+                floatForm.ApplyLook(set.FloatSize, set.FloatOpacity, ParseColor(set.FloatColor, Color.White));
+                Point want = new Point(set.FloatX, set.FloatY);
+                bool bad = want.X <= -5000 || want.Y <= -5000 || want.X < -Width || want.Y > Screen.PrimaryScreen.WorkingArea.Bottom - 20
+                           || want.X > Screen.PrimaryScreen.WorkingArea.Right - 20 || want.Y < -40;
+                if (bad)
+                {
+                    Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                    want = new Point(wa.Right - floatForm.Width - Ui.Z(24), wa.Top + Ui.Z(24));
+                }
+                floatForm.Location = want;
+                if (!floatForm.Visible) floatForm.Show();
+                floatForm.SetSpeed(lastLiveSpeed);
+                floatForm.BringToFront();
+            }
+            else if (floatForm != null && !floatForm.IsDisposed)
+            {
+                floatForm.Hide();
+            }
+        }
+
         void ShowToast(string s, Color kind)
         {
             Safe(delegate { toast.Show(s, kind, 2400); });
@@ -1363,6 +1488,7 @@ namespace AirPort
                     Status("第二轮精确复测（" + rough.Count + " 个逐个独占带宽）…", TXT);
                     Core.Log("[5/6] 第二轮精测：" + rough.Count + " 个，单车道串行，2 条连接同时下载，样本 6 MB / 窗口 6.5 秒");
                     int pi = 0;
+                    DateTime precStart = DateTime.Now;
                     foreach (Node n in rough)
                     {
                         if (fetchCancel) break;
@@ -1403,7 +1529,17 @@ namespace AirPort
                             }
                             kept.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
                         }
-                        Report("精测 " + pi + "/" + rough.Count + "  " + Math.Round(sp2) + " KB/s", 72 + pi * 22 / Math.Max(1, rough.Count));
+                        // 进度带上剩余时间估算，免得卡在 7x% 看着像死掉了
+                        int leftCnt = Math.Max(0, rough.Count - pi);
+                        string etaTxt = "";
+                        if (leftCnt > 0)
+                        {
+                            double avg = DateTime.Now.Subtract(precStart).TotalSeconds / Math.Max(1, pi);
+                            int eta = (int)Math.Round(avg * leftCnt);
+                            etaTxt = "  剩约 " + (eta >= 60 ? (eta / 60) + " 分 " + (eta % 60) + " 秒" : eta + " 秒");
+                        }
+                        Report("精测 " + pi + "/" + rough.Count + "  " + Math.Round(sp2) + " KB/s" + etaTxt,
+                               72 + (int)Math.Round(pi * 26.0 / Math.Max(1, rough.Count)));
                         if (pi <= 3 || pi % 5 == 0)
                             Core.Log("  精测 " + pi + "/" + rough.Count + " " + Ui.Clean(n.Name) + "：" + Math.Round(sp2) + " KB/s · " + n.Delay + " ms" + (kicked ? " · 已顶掉最慢节点" : ""));
                         if (kept.Count > 0) LivePushSpeed(new List<Node>(kept));   // 边测边刷新：快的往上顶，慢的掉出列表
@@ -2235,16 +2371,19 @@ namespace AirPort
                     UpdatePower();
                     FillList();
                 });
-                SetHeroNode(best, true, "127.0.0.1:" + port + (swSys.Checked && set.TakeSystemProxy ? " · 系统代理已开启" : " · 仅本机代理") + (geo ? "" : " · geo 缺失，国内直连已降级"));
+                SetHeroNode(best, true, "127.0.0.1:" + port + (swSys.Checked && set.TakeSystemProxy ? " · 系统代理已开启" : " · 仅本机代理"));
                 SetDelay(bestNode != null ? bestNode.Delay : 0);
                 if (swSys.Checked && set.TakeSystemProxy) Core.SetSystemProxy(true, "127.0.0.1:" + port);
-                Status("代理已启动 · " + best + (geo ? "" : " · 未找到 geo 文件，国内直连规则已降级"), OK);
+                Status("代理已启动 · " + best, OK);
                 Core.Log("代理已启动: " + best);
 
                 monitorRun = true;
                 monitor = new Thread(new ThreadStart(MonitorLoop));
                 monitor.IsBackground = true;
                 monitor.Start();
+
+                speedRun = false;
+                StartSpeedLoop();
             }
             catch (Exception ex)
             {
@@ -2261,7 +2400,8 @@ namespace AirPort
         void StopProxy(bool notify)
         {
             monitorRun = false;
-            if (!kernelUp) { try { Core.StopMainKernel(); } catch { } return; }
+            speedRun = false;
+            if (!kernelUp) { try { Core.StopMainKernel(); } catch { } if (floatForm != null && floatForm.Visible) floatForm.SetSpeed(0); return; }
 
             // 界面立刻回到未连接状态，内核在后台收尾，点击零等待
             bool wasSys = swSys.Checked;
@@ -2271,6 +2411,7 @@ namespace AirPort
             SetHeroNode("未启动代理", false, "点上面的「启用代理」即可一键连上最快节点");
             SetHeroSpeed("0", Ui.Sub);
             SetDelay(0);
+            if (floatForm != null && floatForm.Visible) floatForm.SetSpeed(0);
             Safe(delegate { if (btnStart != null) btnStart.Enabled = true; UpdatePower(); FillList(); });
             Status("已停止", SUB);
 
@@ -2335,11 +2476,9 @@ namespace AirPort
                     fails = 0;
                 }
                 string err;
+                probingSpeed = true;   // 测的时候别把测速流量当成用户实时速度显示出来
                 double sp = Core.MeasureSpeed(port, 700 * 1024, 9000, out err, 0);
-                Safe(delegate
-                {
-                    SetHeroSpeed(sp > 0 ? Math.Round(sp).ToString() : "0", sp >= set.SwitchBelow + 40 ? Ui.Txt : (sp > 0 ? Ui.Orange : Ui.Red));
-                });
+                probingSpeed = false;
                 if (sp <= 0) fails++; else fails = 0;
                 PushSpeed(sp);
                 lastFails = fails;
@@ -2653,6 +2792,11 @@ namespace AirPort
 
             // 上次异常退出可能把系统代理留在了死端口：启动即自愈，避免"装了就连不上网"
             try { Core.HealStaleSystemProxy(7897); } catch { }
+            // 代理早关了但 ProxyServer 还写着 127.0.0.1:xxxx，360 之类的安全软件会报「浏览器代理配置异常」，
+            // 这类残留本身不影响上网，顺手清干净，别让用户每次被弹窗吓一跳
+            try { Core.CleanProxyLeftover(); } catch { }
+            // 上次被强杀时可能留下孤儿内核，开机先收掉，免得端口被占、代理连到死的那个
+            try { Core.KillStaleKernels(); } catch { }
 
             // 单实例：已经在托盘里运行时，再次双击 exe 直接把窗口叫出来
             // --uicheck 例外：它是无人值守的界面自检，必须能独立跑（否则会被已在运行的实例挡回去、
