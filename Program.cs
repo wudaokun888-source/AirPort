@@ -405,6 +405,8 @@ namespace AirPort
                 fadeTimer.Start();
                 LoadLastResult();
                 LoadSet();
+                // 「优先连接地区」不跨启动保留：每次打开都回到第一项「不限 · 全球最快」
+                set.PreferCountry = "";
                 // 设置读进来后要把界面同步一遍，再按「优先连接地区」重排节点列表，
                 // 否则开机第一屏的优先地区、置顶顺序都还是默认值
                 ApplySetToUI();
