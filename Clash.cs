@@ -436,7 +436,7 @@ namespace AirPort
         // ---------------- 大开关 ----------------
         void PowerClick()
         {
-            if (busy) { ShowToast("正在处理中，请稍候", Ui.Orange); return; }
+            if (proxyStarting) { ShowToast("正在启动代理，请稍候", Ui.Orange); return; }
             if (kernelUp) StopProxy(true);
             else StartProxy();
         }
@@ -446,7 +446,12 @@ namespace AirPort
             Safe(delegate
             {
                 if (btnPower == null) return;
-                if (busy) { btnPower.Text = "处理中…"; btnPower.Style = PillButton.Kind.Gray; btnPower.Enabled = false; }
+                if (proxyStarting)
+                {
+                    btnPower.Enabled = false;
+                    btnPower.Text = "启动中…";
+                    btnPower.Style = PillButton.Kind.Gray;
+                }
                 else if (kernelUp)
                 {
                     btnPower.Enabled = true;
@@ -456,10 +461,13 @@ namespace AirPort
                 }
                 else
                 {
+                    // 抓取/测速时也允许开代理，先用现有节点连上，新节点测完会自动补进来
                     btnPower.Enabled = true;
                     btnPower.Text = "启用代理";
                     btnPower.Style = PillButton.Kind.Primary;
-                    lbPowerHint.Text = "一键开启本地代理，运行中自动切换最快节点";
+                    lbPowerHint.Text = fetching
+                        ? "正在获取并测速节点，现在也能开代理 · 先用已测出的最快节点"
+                        : "一键开启本地代理，运行中自动切换最快节点";
                 }
                 btnPower.Invalidate();
             });
@@ -624,7 +632,19 @@ namespace AirPort
             s = b.ToString().Trim();
             if (s.Length == 0) return "其他";
             if (s.Length == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z') return s;
+            // 名字还没按国家改名前（比如刚拉下来的源），先从名称里的国家关键词认一遍，别一律显示「其他」
+            string guess = CountryFromName(n.Name);
+            if (guess.Length == 2) return guess;
             return "其他";
+        }
+
+        /// <summary>节点城市（ip-api 查到的英文城市名），没有就返回空串</summary>
+        string CityOf(Node n)
+        {
+            if (n == null || n.Server == null) return "";
+            string c;
+            if (cityOf.TryGetValue(n.Server, out c) && c != null) return c;
+            return "";
         }
 
         static readonly string[,] CNMAP = new string[,] {

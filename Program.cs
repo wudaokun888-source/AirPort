@@ -65,6 +65,7 @@ namespace AirPort
         string currentNode = "";
         bool kernelUp = false;
         bool busy = false;
+        volatile bool proxyStarting = false;
         bool autoSwitch = true;
         bool autoFollow = false;   // 「自动选择」模式：始终跟随最快节点
         Thread monitor;
@@ -935,9 +936,19 @@ namespace AirPort
         {
             Safe(delegate
             {
-                lbNode.Text = Ui.Clean(name);
-                string region = RegionOf(name);
-                lbSub.Text = region.Length > 0 ? (region + " · " + sub) : sub;
+                // 节点名前面带上国家，下面一行给城市 + 地址，主次分明
+                string region = RegionOf(name);          // 形如「美国 · Los Angeles」
+                string country = "", city = "";
+                if (region.Length > 0)
+                {
+                    int p = region.IndexOf(" · ");
+                    if (p > 0) { country = region.Substring(0, p); city = region.Substring(p + 3); }
+                    else country = region;
+                }
+                lbNode.Text = (country.Length > 0 && country != "其他")
+                    ? country + " · " + Ui.Clean(name)
+                    : Ui.Clean(name);
+                lbSub.Text = city.Length > 0 ? (city + " · " + sub) : sub;
                 lbState.Text = connected ? "●  已连接" : "●  未连接";
                 lbState.ForeColor = connected ? Ui.Green : Ui.Sub;
                 if (chipState != null)
@@ -966,6 +977,7 @@ namespace AirPort
         {
             try
             {
+                LoadCities();     // 上次查到的城市缓存，列表里直接能显示城市
                 List<Node> last = Core.LoadNodes(Path.Combine(Core.DataDir, "saved-nodes.txt"));
                 if (last.Count == 0) return;
                 foreach (Node n in last)
@@ -986,6 +998,8 @@ namespace AirPort
         // ---------------- 抓取 + 测速 ----------------
         // 供自动化自测使用的公开入口
         public void BeginFetchPublic() { BeginFetch(); }
+        public void StartProxyPublic() { StartProxy(); }
+        public void StopProxyPublic() { StopProxy(false); }
         public bool BusyPublic { get { return busy || fetching; } }
         public int NodeCountPublic { get { return nodes == null ? 0 : nodes.Count; } }
 
@@ -1182,6 +1196,11 @@ namespace AirPort
                 Status("正在并行测延迟（" + alive.Count + " 个节点，160 线程）…", TXT);
                 Core.Log("[4/6] 真实握手测延迟：候选 " + alive.Count + " 个，160 线程并发，单个超时 2.5 秒，攒够 160 个即停");
                 currentNodeCache = alive;
+                // 先识别国家/城市再起测速内核：测速期间节点列表就能显示真实国家（有城市显示城市），
+                // 而且名字从此固定，测完不再改名，用户中途开代理也不会出现组名对不上
+                Status("正在识别节点所属国家/地区（" + alive.Count + " 个）…", TXT);
+                LabelCountries(alive);
+                CheckCancel();
                 if (!EnsureTestKernel()) return;
 
                 List<Node> delayOk = new List<Node>();
@@ -1391,7 +1410,7 @@ namespace AirPort
                     }
                 }
                 if (fetchCancel) throw new Exception("__cancel__");
-                Core.StopKernel();
+                Core.StopExtraKernels();     // 只停测速内核，别把用户已开启的代理一起停掉
                 Core.Log("[5/6] 测速结束：精测 " + precise.Count + " 个，用时 " + Elapsed(t0));
 
                 // 最终以精测后的保留列表为准；不足设置里的目标数量时，用粗筛 / 仅握手可用的节点补到目标数
@@ -1418,8 +1437,28 @@ namespace AirPort
                 fast.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
                 if (fast.Count > set.MaxKeep) fast.RemoveRange(set.MaxKeep, fast.Count - set.MaxKeep);
 
-                LabelCountries(fast);
+                // 节点名在开测之前就按国家打过标（测速内核里用的也是这套名字），这里只把号码收拢成 01、02…，
+                // 不然会留下 US-362 这种在 1200 个候选里编出来的大号
+                AssignNames(fast);
                 nodes = fast;
+
+                // 用户在抓取过程中就把代理开起来了：内核里还是旧名字，用新的节点表重启一次，保证界面/内核一致
+                if (kernelUp)
+                {
+                    try
+                    {
+                        SaveAliveFile();
+                        string keepName = nodes[0].Name;
+                        foreach (Node nn in nodes) if (nn.Name == currentNode) { keepName = nn.Name; break; }
+                        if (Core.RestartKernel(Path.Combine(Core.DataDir, "clash.yaml"), ctrlPort, GROUP, keepName))
+                        {
+                            currentNode = keepName;
+                            Core.Log("代理内核已按新的节点表重启，当前节点 " + keepName);
+                        }
+                        else Core.Log("代理内核按新节点表重启失败，可手动点一次停止/启用");
+                    }
+                    catch (Exception ex) { Core.Log("重启代理内核失败: " + ex.Message); }
+                }
                 FillList();
                 string msg = "完成 · " + nodes.Count + " 个可用节点，最快 " + Math.Round(nodes[0].SpeedKB) + " KB/s";
                 if (nodes.Count < target) msg += "（未达 " + target + " 个，可再点一次补测）";
@@ -1464,7 +1503,7 @@ namespace AirPort
             {
                 fetching = false;
                 Interlocked.Exchange(ref fetchGate, 0);
-                if (fetchCancel) { try { Core.StopKernel(); } catch { } }
+                if (fetchCancel) { try { Core.StopExtraKernels(); } catch { } }
                 Safe(delegate
                 {
                     busy = false; btnFetch.Enabled = true; pb.Value = 0;
@@ -1656,13 +1695,13 @@ namespace AirPort
                     rt.IsBackground = true; rts.Add(rt); rt.Start();
                 }
                 foreach (Thread rt in rts) rt.Join();
-                Core.StopKernel();
+                Core.StopExtraKernels();
                 Core.Log("重测完成：可用 " + (total - fail) + "/" + total + "，用时 " + Math.Round(DateTime.Now.Subtract(t0).TotalSeconds) + " 秒");
             }
             catch (Exception ex) { Core.Log("重测异常: " + ex.Message); }
             finally
             {
-                try { Core.StopKernel(); } catch { }
+                try { Core.StopExtraKernels(); } catch { }
                 Safe(delegate { FinishRetest(total, fail); });
             }
         }
@@ -1741,7 +1780,8 @@ namespace AirPort
                 File.WriteAllText(p, cfg, new UTF8Encoding(false));
                 if (!Core.ValidateConfig(p, out msg)) { Core.Log("剔除后仍不合法: " + msg); }
             }
-            Core.StartKernel(p, testCtrl);
+            // 测速用「附加内核」：和用户手动开启的代理内核互不干扰，抓取过程中也能正常开代理
+            Core.StartKernelExtra(p, testCtrl, Core.ExtraWorkDir(31));
             if (!Core.WaitKernel(testCtrl, 20000)) { Core.Log("测试内核启动失败（端口 " + testCtrl + "）"); Status("测速内核起不来，请重试或查看日志", WARN); return false; }
             return true;
         }
@@ -1755,77 +1795,134 @@ namespace AirPort
             return r;
         }
 
+        // 已经查过的 IP 归属：反复拉取/重测时不用重复联网，也让名字保持稳定
+        Dictionary<string, string> ccOf = new Dictionary<string, string>();
+
         void LabelCountries(List<Node> ns)
         {
-            // 批量查归属国，生成 🇺🇸 US-01 这样的名字
+            // 批量查归属国，生成 US-01 / JP-03 这样的名字。
+            // ip-api 的 batch 一次最多 100 个 IP，这里分批全查完——只查前 90 个会让剩下的全变成「其他」。
+            List<string> ips = new List<string>();
+            foreach (Node n in ns)
+                if (!ccOf.ContainsKey(n.Server) && !ips.Contains(n.Server)) ips.Add(n.Server);
+
+            const int step = 90;
+            int batch = 0;
+            for (int off = 0; off < ips.Count; off += step)
+            {
+                batch++;
+                int cnt = Math.Min(step, ips.Count - off);
+                List<string> part = ips.GetRange(off, cnt);
+                bool okBatch = false;
+                for (int attempt = 0; attempt < 2 && !okBatch; attempt++)
+                {
+                    try { QueryCountries(part); okBatch = true; }
+                    catch (Exception ex)
+                    {
+                        Core.Log("归属查询失败（第 " + batch + " 批 / 共 " + cnt + " 个，第 " + (attempt + 1) + " 次）: " + ex.Message);
+                        if (attempt == 0) Thread.Sleep(3000);      // 多半是被限流，等一下再来
+                    }
+                }
+                if (!okBatch) foreach (string ip in part) if (!ccOf.ContainsKey(ip)) ccOf[ip] = "";
+                if (batch == 1)
+                {
+                    AssignNames(ns);
+                    Safe(delegate { FillList(); });     // 第一批回来就先把国家显示出来，别让用户干等
+                }
+                if (off + step < ips.Count) Thread.Sleep(350);   // 接口限制 15 次/分钟，别打太快
+            }
+            AssignNames(ns);
+            SaveCities();
+        }
+
+        /// <summary>把 IP→城市 缓存落盘，重启后节点列表照样能显示城市</summary>
+        void SaveCities()
+        {
             try
             {
-                List<string> ips = new List<string>();
-                foreach (Node n in ns) if (!ips.Contains(n.Server)) ips.Add(n.Server);
-                if (ips.Count > 90) ips = ips.GetRange(0, 90);
-
                 StringBuilder sb = new StringBuilder();
-                sb.Append("[");
-                for (int i = 0; i < ips.Count; i++)
-                {
-                    if (i > 0) sb.Append(",");
-                    sb.Append("{\"query\":\"" + ips[i] + "\",\"fields\":\"countryCode,city\"}");
-                }
-                sb.Append("]");
+                foreach (KeyValuePair<string, string> kv in cityOf) sb.AppendLine(kv.Key + "|" + kv.Value);
+                File.WriteAllText(Path.Combine(Core.DataDir, "cities.txt"), sb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
 
-                System.Web.Script.Serialization.JavaScriptSerializer js = new System.Web.Script.Serialization.JavaScriptSerializer();
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://ip-api.com/batch?fields=countryCode,city");
-                req.Method = "POST";
-                req.ContentType = "application/json";
-                req.Proxy = null;
-                req.Timeout = 25000;
-                byte[] data = Encoding.UTF8.GetBytes(sb.ToString());
-                req.ContentLength = data.Length;
-                using (Stream s = req.GetRequestStream()) s.Write(data, 0, data.Length);
-                string resp;
-                using (HttpWebResponse r = (HttpWebResponse)req.GetResponse())
-                using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8))
-                    resp = sr.ReadToEnd();
-                object[] arr = (object[])js.DeserializeObject(resp);
-                Dictionary<string, string> map = new Dictionary<string, string>();
-                cityOf.Clear();
-                for (int i = 0; i < ips.Count && i < arr.Length; i++)
-                {
-                    Dictionary<string, object> o = arr[i] as Dictionary<string, object>;
-                    if (o == null) continue;
-                    if (o.ContainsKey("countryCode") && o["countryCode"] != null)
-                        map[ips[i]] = o["countryCode"].ToString();
-                    if (o.ContainsKey("city") && o["city"] != null)
-                        cityOf[ips[i]] = o["city"].ToString();
-                }
-                Dictionary<string, int> seq = new Dictionary<string, int>();
-                foreach (Node n in ns)
-                {
-                    string cc = map.ContainsKey(n.Server) ? map[n.Server] : "";
-                    string flag = Flag(cc);
-                    string tag = cc.Length == 2 ? cc : "XX";
-                    int k = 1;
-                    if (seq.ContainsKey(tag)) k = seq[tag] + 1;
-                    seq[tag] = k;
-                    n.Name = tag + "-" + k.ToString("00");
-                    n.Block = Core.RetagBlock(n.Block, n.Name);
-                }
-            }
-            catch (Exception ex)
+        void LoadCities()
+        {
+            try
             {
-                // 查不到归属国就按节点名里的国家关键词兜底，绝不让名字退化成一串数字
-                Core.Log("归属查询失败，改用名称识别: " + ex.Message);
-                Dictionary<string, int> seq2 = new Dictionary<string, int>();
-                foreach (Node n in ns)
+                string p = Path.Combine(Core.DataDir, "cities.txt");
+                if (!File.Exists(p)) return;
+                foreach (string ln in File.ReadAllLines(p))
                 {
-                    string cc = CountryFromName(n.Name);
-                    string tag = cc.Length == 2 ? cc : "XX";
-                    int k = seq2.ContainsKey(tag) ? seq2[tag] + 1 : 1;
-                    seq2[tag] = k;
-                    n.Name = tag + "-" + k.ToString("00");
-                    n.Block = Core.RetagBlock(n.Block, n.Name);
+                    int i = ln.IndexOf('|');
+                    if (i <= 0) continue;
+                    cityOf[ln.Substring(0, i)] = ln.Substring(i + 1);
                 }
             }
+            catch { }
+        }
+
+        /// <summary>按已查到的归属国给节点编号：同一国家按 01、02 顺序排</summary>
+        void AssignNames(List<Node> ns)
+        {
+            Dictionary<string, int> seq = new Dictionary<string, int>();
+            foreach (Node n in ns)
+            {
+                string cc = "";
+                if (ccOf.ContainsKey(n.Server)) cc = ccOf[n.Server];
+                if (cc == null || cc.Length != 2) cc = CountryFromName(n.Name);   // 查不到就按节点名里的国家关键词兜底
+                string tag = cc.Length == 2 ? cc : "XX";
+                int k = seq.ContainsKey(tag) ? seq[tag] + 1 : 1;
+                seq[tag] = k;
+                n.Name = tag + "-" + k.ToString("00");
+                n.Block = Core.RetagBlock(n.Block, n.Name);
+            }
+        }
+
+        /// <summary>查一批 IP 的国家代码与城市，写进 ccOf / cityOf 缓存</summary>
+        void QueryCountries(List<string> ips)
+        {
+            if (ips.Count == 0) return;
+            StringBuilder sb = new StringBuilder();
+            sb.Append("[");
+            for (int i = 0; i < ips.Count; i++)
+            {
+                if (i > 0) sb.Append(",");
+                sb.Append("{\"query\":\"" + ips[i] + "\",\"fields\":\"countryCode,city\"}");
+            }
+            sb.Append("]");
+
+            System.Web.Script.Serialization.JavaScriptSerializer js = new System.Web.Script.Serialization.JavaScriptSerializer();
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://ip-api.com/batch?fields=countryCode,city");
+            req.Method = "POST";
+            req.ContentType = "application/json";
+            req.Proxy = null;
+            req.Timeout = 15000;
+            byte[] data = Encoding.UTF8.GetBytes(sb.ToString());
+            req.ContentLength = data.Length;
+            using (Stream s = req.GetRequestStream()) s.Write(data, 0, data.Length);
+            string resp;
+            using (HttpWebResponse r = (HttpWebResponse)req.GetResponse())
+            using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8))
+                resp = sr.ReadToEnd();
+            object[] arr = (object[])js.DeserializeObject(resp);
+            if (arr == null || arr.Length == 0) throw new Exception("接口没返回，可能被限流");
+            int okCnt = 0;
+            for (int i = 0; i < ips.Count && i < arr.Length; i++)
+            {
+                Dictionary<string, object> o = arr[i] as Dictionary<string, object>;
+                if (o == null) continue;
+                if (o.ContainsKey("status") && Convert.ToString(o["status"]) == "fail") continue;
+                if (o.ContainsKey("countryCode") && o["countryCode"] != null)
+                {
+                    string cc = o["countryCode"].ToString();
+                    if (cc.Length == 2) { ccOf[ips[i]] = cc; okCnt++; }
+                }
+                if (o.ContainsKey("city") && o["city"] != null && o["city"].ToString().Length > 0)
+                    cityOf[ips[i]] = o["city"].ToString();
+            }
+            if (okCnt == 0) throw new Exception("整批都没有国家代码，多半被限流了");
         }
 
         // 从原始名称里猜国家代码（离线兜底，不用联网）
@@ -1883,6 +1980,7 @@ namespace AirPort
                     r.Speed = n.SpeedKB;
                     r.Delay = n.Delay;
                     r.Region = CnName(CountryOf(n));
+                    r.City = CityOf(n);
                     r.Current = (n.Name == currentNode);
                     if (retestLive.Contains(n.Name)) r.State = 1;
                     else if (retestFail.Contains(n.Name)) r.State = 2;
@@ -1911,6 +2009,7 @@ namespace AirPort
                         c.Name = r0.Name; c.Type = r0.Type; c.Server = r0.Server; c.Port = r0.Port;
                         c.Speed = r0.Speed; c.Delay = r0.Delay; c.Current = r0.Current;
                         c.Region = r0.Region;
+                        c.City = r0.City;
                         c.Auto = r0.Auto;
                         rows2.Add(c);
                     }
@@ -2058,8 +2157,9 @@ namespace AirPort
                 if (txtPortSet != null) txtPortSet.Text = p.ToString();
                 ShowToast("端口 " + set.Port + " 被占用，已自动改用 " + freePort, Ui.Accent);
             }
-            if (busy) { ShowToast("正在处理中，请稍候", Ui.Orange); return; }
-            busy = true;
+            // 抓取节点时也允许开代理：测速用的是附加内核，和代理内核互不影响
+            if (proxyStarting) { ShowToast("正在启动代理，请稍候", Ui.Orange); return; }
+            proxyStarting = true;
             port = p;
             if (btnStart != null) btnStart.Enabled = false;
             UpdatePower();
@@ -2102,7 +2202,7 @@ namespace AirPort
                 if (!Core.WaitKernel(ctrlPort, 15000))
                 {
                     Core.Log("内核未就绪");
-                    Core.StopKernel();
+                    Core.StopMainKernel();
                     Safe(delegate { Status("启动失败：内核没有就绪", WARN); ShowToast("内核没有就绪，详见日志", Ui.Red); });
                     return;
                 }
@@ -2153,7 +2253,7 @@ namespace AirPort
             }
             finally
             {
-                busy = false;
+                proxyStarting = false;
                 UpdatePower();
             }
         }
@@ -2161,7 +2261,7 @@ namespace AirPort
         void StopProxy(bool notify)
         {
             monitorRun = false;
-            if (!kernelUp) { try { Core.StopKernel(); } catch { } return; }
+            if (!kernelUp) { try { Core.StopMainKernel(); } catch { } return; }
 
             // 界面立刻回到未连接状态，内核在后台收尾，点击零等待
             bool wasSys = swSys.Checked;
@@ -2178,7 +2278,7 @@ namespace AirPort
             try { Core.RestoreSystemProxy(); } catch { }
             Thread t = new Thread(delegate()
             {
-                try { Core.StopKernel(); } catch { }
+                try { Core.StopMainKernel(); } catch { }
                 Core.Log("代理已停止");
             });
             t.IsBackground = true;
@@ -2509,6 +2609,10 @@ namespace AirPort
                 return ProxyCheck();
             if (args.Length > 0 && args[0] == "--watchdog")
                 return WatchdogTest();
+            if (args.Length > 1 && args[0] == "--dlcheck")
+                return DownloadCheck(args[1]);
+            if (args.Length > 0 && args[0] == "--proxyfetch")
+                return ProxyDuringFetchTest();
 
             // 单实例：两个 AirPort 同时跑会互相把对方的测速内核当「残留」杀掉，测速必然全失败
             if (args.Length == 0)
@@ -2796,6 +2900,74 @@ namespace AirPort
 
         // 无界面自检：抓 3 个源 → 抽节点 → 端口筛 → 测延迟/测速 → 起生产内核 → 验证 204
         // 看门狗实测：启动内核 -> 强杀进程 -> 自动恢复 -> 校验节点是否选回
+
+        /// <summary>只测「检查更新」的下载链路：镜像竞速 + 多线程分段下载，日志里能看到每条线路的实测速度</summary>
+        static int DownloadCheck(string ver)
+        {
+            try
+            {
+                Core.Log("---- 更新下载自检 v" + ver + " ----");
+                DateTime t0 = DateTime.Now;
+                string reason;
+                string f = Updater.Download(ver, delegate(int p, string s) { if (p % 20 == 0) Core.Log("[dlcheck] " + p + "% " + s); },
+                    delegate() { return false; }, out reason);
+                if (f == null) { Core.Log("[dlcheck] 失败: " + reason); return 1; }
+                long len = new FileInfo(f).Length;
+                double sec = Math.Max(DateTime.Now.Subtract(t0).TotalSeconds, 0.1);
+                Core.Log("[dlcheck] 成功 " + f + "，" + len + " 字节，耗时 " + Math.Round(sec, 1) + " 秒，平均 " + Math.Round(len / 1024.0 / sec, 0) + " KB/s");
+                return 0;
+            }
+            catch (Exception ex) { Core.Log("[dlcheck] 异常: " + ex.Message); return 1; }
+        }
+
+        /// <summary>自检：抓取过程中点「启用代理」，代理内核要能起来，测速内核不能被杀</summary>
+        static int ProxyDuringFetchTest()
+        {
+            try
+            {
+                try { SetProcessDpiAwareness(1); } catch { }
+                try { Ui.InitScale(); } catch { }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                MainForm mf = new MainForm();
+                mf.Show();
+                Application.DoEvents();
+                Core.Log("---- 抓取中开代理 自检开始 ----");
+                mf.BeginFetchPublic();
+                DateTime t0 = DateTime.Now;
+                while (DateTime.Now.Subtract(t0).TotalSeconds < 8) { Application.DoEvents(); Thread.Sleep(120); }
+                Core.Log("[proxyfetch] 抓取已开始，点启用代理；代理内核=" + Core.KernelAlive());
+                mf.StartProxyPublic();
+
+                // 代理先起来，后面测速内核才起：等测速内核出现，确认它不会被代理启动/停止误杀
+                bool proxyUp = false;
+                int extrasAfter = 0;
+                t0 = DateTime.Now;
+                while (DateTime.Now.Subtract(t0).TotalSeconds < 200)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(200);
+                    proxyUp = Core.KernelAlive();
+                    extrasAfter = 0;
+                    foreach (Process p in Core.ExtraKernels) { try { if (!p.HasExited) extrasAfter++; } catch { } }
+                    if (extrasAfter > 0 && proxyUp) break;
+                }
+                Core.Log("[proxyfetch] 并行阶段：代理内核存活=" + proxyUp + "，测速内核存活=" + extrasAfter);
+                bool ok = proxyUp && extrasAfter > 0;
+
+                mf.StopProxyPublic();
+                t0 = DateTime.Now;
+                while (DateTime.Now.Subtract(t0).TotalSeconds < 3) { Application.DoEvents(); Thread.Sleep(120); }
+                int extrasAfterStop = 0;
+                foreach (Process p in Core.ExtraKernels) { try { if (!p.HasExited) extrasAfterStop++; } catch { } }
+                Core.Log("[proxyfetch] 停代理后：代理内核=" + Core.KernelAlive() + "，测速内核=" + extrasAfterStop + "（抓取应继续）");
+                Core.Log("[proxyfetch] 结论=" + (ok ? "通过" : "失败"));
+                mf.Close();
+                return ok ? 0 : 1;
+            }
+            catch (Exception ex) { Core.Log("[proxyfetch] 异常: " + ex); return 1; }
+        }
+
         static int WatchdogTest()
         {
             try

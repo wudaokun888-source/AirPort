@@ -992,7 +992,7 @@ namespace AirPort
     {
         public class Row
         {
-            public string Name, Type, Server, Region;
+            public string Name, Type, Server, Region, City;
             public int Port, Delay;
             public double Speed;
             public bool Current;
@@ -1102,6 +1102,7 @@ namespace AirPort
             Font fSub = Ui.F(8.5f, false);
             Font fSpeed = Ui.F(11f, true);
             Font fUnit = Ui.F(8f, false);
+            Font fCity = Ui.F(9.5f, false);
 
             for (int i = 0; i < rows.Count; i++)
             {
@@ -1150,12 +1151,18 @@ namespace AirPort
 
                 float tx = rowRect.X + 28;
                 Color nameCol = r.State == 2 ? Color.FromArgb((int)(alpha * 0.55f), Ui.Txt) : Color.FromArgb(alpha, Ui.Txt);
-                // 国家/地区放最前面，字号更大加粗，一眼能看到；节点代号跟在后面做次要信息
+                // 国家（大字加粗）> 城市（小一号浅色）> 节点代号（浅灰），三级层次一眼能分出主次
                 if (r.Region != null && r.Region.Length > 0)
                 {
                     Ui.Text(g, r.Region, fRegion, nameCol, tx, y + 8);
                     float rw2 = g.MeasureString(r.Region, fRegion).Width;
-                    Ui.Text(g, Ui.Clean(r.Name), fName, Color.FromArgb((int)(alpha * 0.58f), 122, 126, 134), tx + rw2 + 8, y + 10);
+                    float nx = tx + rw2 + 7;
+                    if (r.City != null && r.City.Length > 0)
+                    {
+                        Ui.Text(g, Ui.Clean(r.City), fCity, Color.FromArgb((int)(alpha * 0.75f), Ui.Sub), nx, y + 12);
+                        nx += g.MeasureString(Ui.Clean(r.City), fCity).Width + 8;
+                    }
+                    Ui.Text(g, Ui.Clean(r.Name), fName, Color.FromArgb((int)(alpha * 0.5f), 122, 126, 134), nx, y + 10);
                 }
                 else
                 {

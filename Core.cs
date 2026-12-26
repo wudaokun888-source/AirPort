@@ -1301,7 +1301,7 @@ namespace AirPort
         {
             string exe = FindKernel();
             if (exe == null) { Log("内核解压失败且本机没有可用的内核文件"); return false; }
-            StopKernel();
+            StopMainKernel();          // 只停代理内核：抓取/测速用的附加内核继续跑，代理和测速可以同时进行
             KillStaleKernels();
             ProcessStartInfo psi = new ProcessStartInfo(exe);
             psi.Arguments = "-d \"" + DataDir + "\" -f \"" + cfgPath + "\"";
@@ -1367,6 +1367,13 @@ namespace AirPort
 
         public static void StopKernel()
         {
+            StopMainKernel();
+            StopExtraKernels();
+        }
+
+        /// <summary>只停代理主内核，不动抓取/测速的附加内核</summary>
+        public static void StopMainKernel()
+        {
             try
             {
                 if (KernelProc != null && !KernelProc.HasExited)
@@ -1377,7 +1384,6 @@ namespace AirPort
             }
             catch { }
             KernelProc = null;
-            StopExtraKernels();
         }
 
         public static bool WaitKernel(int ctrlPort, int ms)
