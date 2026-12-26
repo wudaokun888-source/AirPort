@@ -405,6 +405,10 @@ namespace AirPort
                 fadeTimer.Start();
                 LoadLastResult();
                 LoadSet();
+                // 设置读进来后要把界面同步一遍，再按「优先连接地区」重排节点列表，
+                // 否则开机第一屏的优先地区、置顶顺序都还是默认值
+                ApplySetToUI();
+                FillList();
                 Core.CleanOldLogs();          // 按「日志保留天数」清掉过期的滚动日志
                 // 程序可能被挪过位置（换安装目录、从旧目录升级），开机自启的注册表项要跟着刷新，
                 // 否则自启指向一个已经不存在的 exe，用户以为开了自启却没反应
@@ -1109,6 +1113,7 @@ namespace AirPort
                     want = new Point(wa.Right - floatForm.Width - Ui.Z(24), wa.Top + Ui.Z(24));
                 }
                 floatForm.Location = want;
+                floatForm.ClampOnScreen();   // 换过尺寸后别一半在屏幕外
                 if (!floatForm.Visible) floatForm.Show();
                 floatForm.SetSpeed(lastLiveSpeed);
                 floatForm.BringToFront();
@@ -2154,6 +2159,8 @@ namespace AirPort
                 int avg = dcnt > 0 ? dsum / dcnt : 0;
                 int alive = AliveCount();
                 string zone = countrySel == "全部" ? ("全部地区 · " + CountryList().Count + " 国/地区") : (CnName(countrySel) + " · 已选最快");
+                string preferCc = set == null || set.PreferCountry == null ? "" : set.PreferCountry;
+                if (countrySel == "全部" && preferCc.Length > 0) zone = zone + " · 优先" + CnName(preferCc) + "置顶";
                 lbListCount.Text = zone + " · " + rows.Count + " 节点" + (alive < rows.Count ? "（可用 " + alive + "）" : "") + (avg > 0 ? " · " + avg + " ms" : "");
                 lbListHint.Text = rows.Count > 1 ? "首行「自动选择」跟随最快 · 双击节点切换" : "";
                 btnSortSpeed.Style = sortMode == 0 ? PillButton.Kind.Tinted : PillButton.Kind.Plain;

@@ -162,6 +162,31 @@ namespace AirPort
             {
                 if (countrySel == "全部" || CountryOf(n) == countrySel) copy.Add(n);
             }
+            // 设了「优先连接地区」就把该地区的节点顶到最前面，地区内再按当前排序方式排；
+            // 其余节点照常排在后面，不影响查看全部。
+            string prefer = (set == null || set.PreferCountry == null) ? "" : set.PreferCountry;
+            if (prefer.Length > 0)
+            {
+                if (sortMode == 0)
+                    copy.Sort(delegate(Node a, Node b)
+                    {
+                        int pa = CountryOf(a) == prefer ? 0 : 1;
+                        int pb = CountryOf(b) == prefer ? 0 : 1;
+                        if (pa != pb) return pa.CompareTo(pb);
+                        return b.SpeedKB.CompareTo(a.SpeedKB);
+                    });
+                else
+                    copy.Sort(delegate(Node a, Node b)
+                    {
+                        int pa = CountryOf(a) == prefer ? 0 : 1;
+                        int pb = CountryOf(b) == prefer ? 0 : 1;
+                        if (pa != pb) return pa.CompareTo(pb);
+                        int da = a.Delay <= 0 ? 99999 : a.Delay;
+                        int db = b.Delay <= 0 ? 99999 : b.Delay;
+                        return da.CompareTo(db);
+                    });
+                return copy;
+            }
             if (sortMode == 0)
                 copy.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
             else

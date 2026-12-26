@@ -518,7 +518,7 @@ namespace AirPort
             lbFloatSz = Mk("100%", 9f, true, Ui.Txt);
             lbFloatSz.TextAlign = ContentAlignment.MiddleRight;
             slFloatSz = new HSlider();
-            slFloatSz.Min = 70; slFloatSz.Max = 160;
+            slFloatSz.Min = 40; slFloatSz.Max = 160;
             slFloatSz.ValueChanged += delegate
             {
                 lbFloatSz.Text = slFloatSz.Value + "%";
@@ -1058,6 +1058,7 @@ namespace AirPort
                 UpdateSwitchButtons();
                 UpdateLogButtons();
                 UpdateFloatColorButtons();
+                SyncPreferBox();   // 首页「优先连接地区」跟着设置走，别开机又显示成「不限」
                 if (slFloatOp != null) slFloatOp.SetValueSilent(set.FloatOpacity);
                 if (lbFloatOp != null) lbFloatOp.Text = set.FloatOpacity + "%";
                 if (slFloatSz != null) slFloatSz.SetValueSilent(set.FloatSize);
@@ -1435,7 +1436,7 @@ namespace AirPort
                 if (set.LogDays > 90) set.LogDays = 90;
                 if (set.FloatOpacity < 30) set.FloatOpacity = 30;
                 if (set.FloatOpacity > 100) set.FloatOpacity = 100;
-                if (set.FloatSize < 70) set.FloatSize = 70;
+                if (set.FloatSize < 40) set.FloatSize = 40;
                 if (set.FloatSize > 160) set.FloatSize = 160;
                 if (set.FloatColor == null || set.FloatColor.Length == 0) set.FloatColor = "#FFFFFF";
                 Core.LogLevel = set.LogLevel;

@@ -17,6 +17,7 @@ namespace AirPort
         Label lbBrand, lbNavCap, lbCountryCap, lbFetchTip, lbFetchStat, lbPowerHint, lbFetchTitle, lbNavFoot, lbAbout, lbFetchPct;
         Label lbPreferCap;
         PillSelect selPrefer;
+        bool syncPreferBusy;      // 程序回填下拉时置位，避免被当成用户改地区
         Label lbSubTitle, lbSubNote;
         Card cardSub;
         FieldBox fieldSub;
@@ -87,12 +88,16 @@ namespace AirPort
             selPrefer.SelectedIndex = Math.Max(0, Array.IndexOf(PreferCodes, set.PreferCountry));
             selPrefer.SelectedIndexChanged += delegate
             {
+                if (syncPreferBusy) return;
+                if (selPrefer.SelectedIndex < 0) return;
                 string cd = PreferCodeAt(selPrefer.SelectedIndex);
                 if (cd == set.PreferCountry) return;
                 set.PreferCountry = cd;
                 SaveSet();
                 Core.Log("优先连接地区改为: " + (cd.Length == 0 ? "不限" : cd + " " + CnName(cd)));
                 ShowToast("优先地区 · " + PreferLabel(cd), Ui.Accent);
+                // 列表立刻重排：优先地区的节点排到最前面
+                FillList();
                 // 正在跑代理就立刻按新地区挑最快节点，不用等下次自动切换
                 if (kernelUp) SwitchToPreferRegion(false);
             };
@@ -586,7 +591,10 @@ namespace AirPort
             if (selPrefer == null) return;
             int idx = Array.IndexOf(PreferCodes, set.PreferCountry == null ? "" : set.PreferCountry);
             if (idx < 0) idx = 0;
-            if (selPrefer.SelectedIndex != idx) selPrefer.SelectedIndex = idx;
+            if (selPrefer.SelectedIndex == idx) return;
+            syncPreferBusy = true;
+            try { selPrefer.SelectedIndex = idx; }
+            finally { syncPreferBusy = false; }
         }
 
         // 按「优先地区」挑最快节点并切过去；quiet=true 时只切不弹提示（启动自动选择用）
