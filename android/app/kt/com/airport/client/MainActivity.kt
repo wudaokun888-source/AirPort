@@ -778,9 +778,14 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         if (prep == null) sendAction(AirportService.ACTION_START)
     }
 
-    /** 设置页改完一项原地重建，避免“改了没反应”的错觉 */
+    /** 设置页改完一项原地重建，避免“改了没反应”的错觉；重建后保持原来的滚动位置，不会跳回顶部 */
     fun rebuildSettings() {
-        if (page == 3) switchPage(3)
+        if (page != 3) return
+        val oldY = (content?.getChildAt(0) as? android.widget.ScrollView)?.scrollY ?: 0
+        switchPage(3)
+        if (oldY <= 0) return
+        val ns = (content?.getChildAt(0) as? android.widget.ScrollView) ?: return
+        ns.post { ns.scrollTo(0, oldY) }
     }
 
     private fun toggleProxy() {
