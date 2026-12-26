@@ -2390,7 +2390,7 @@ namespace NodePilot
                 catch { }
             }
 
-            Core.Log("==== 启动 NodePilot ====");
+            Core.Log("==== 启动 AirPort ====");
             if (uiShot)
             {
                 MainForm mf = new MainForm();

@@ -128,7 +128,7 @@ namespace NodePilot
             req.Proxy = null;
             req.Timeout = 40000;
             req.ReadWriteTimeout = 40000;
-            req.UserAgent = "NodePilot/1.2";
+            req.UserAgent = "AirPort/1.18";
             if (asMultipart) req.ContentType = "multipart/form-data; boundary=" + boundary;
             else req.ContentType = "text/plain";
             req.ContentLength = body.Length;
@@ -333,7 +333,7 @@ namespace NodePilot
                 try
                 {
                     HttpWebRequest req = (HttpWebRequest)WebRequest.Create(u);
-                    req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NodePilot/1.0";
+                    req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AirPort/1.18";
                     req.Timeout = 30000;
                     req.ReadWriteTimeout = 30000;
                     req.Proxy = null;
@@ -407,7 +407,7 @@ namespace NodePilot
         static string HttpGet(string url, int timeoutMs, Action<HttpWebRequest> publish)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NodePilot/1.0";
+            req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AirPort/1.18";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
             req.Proxy = null;
@@ -1313,7 +1313,7 @@ namespace NodePilot
                     // Timeout 只覆盖"建连 + 拿到响应头"，死节点 3.5 秒就放弃，不必耗满整个预算
                     req.Timeout = Math.Min(left, 3500);
                     req.ReadWriteTimeout = left;
-                    req.UserAgent = "Mozilla/5.0 NodePilot";
+                    req.UserAgent = "Mozilla/5.0 AirPort/1.18";
                     req.KeepAlive = false;
                     req.ServicePoint.ConnectionLimit = 64;
                     Stopwatch sw = Stopwatch.StartNew();

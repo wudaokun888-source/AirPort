@@ -15,7 +15,7 @@ namespace NodePilot
         static HttpListener listener;
         static Thread worker;
         static volatile bool running = false;
-        static byte[] payload = Encoding.UTF8.GetBytes("# NodePilot: 还没有可用节点\nproxies: []\n");
+        static byte[] payload = Encoding.UTF8.GetBytes("# AirPort: 还没有可用节点\nproxies: []\n");
         static string hostIp = "127.0.0.1";
         static int port = 0;
 
@@ -25,13 +25,13 @@ namespace NodePilot
 
         public static string Url
         {
-            get { return port <= 0 ? "" : "http://" + hostIp + ":" + port + "/nodepilot.yaml"; }
+            get { return port <= 0 ? "" : "http://" + hostIp + ":" + port + "/airport.yaml"; }
         }
 
         public static string Build(List<Node> nodes)
         {
             StringBuilder sb = new StringBuilder();
-            sb.AppendLine("# NodePilot 订阅 · 生成于 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm") + " · 共 " + nodes.Count + " 个可用节点");
+            sb.AppendLine("# AirPort 订阅 · 生成于 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm") + " · 共 " + nodes.Count + " 个可用节点");
             sb.AppendLine("mixed-port: 7890");
             sb.AppendLine("allow-lan: false");
             sb.AppendLine("mode: rule");
@@ -139,7 +139,7 @@ namespace NodePilot
                     byte[] body = payload;
                     res.StatusCode = 200;
                     res.ContentType = "text/yaml; charset=utf-8";
-                    res.AddHeader("Content-Disposition", "attachment; filename=\"nodepilot.yaml\"");
+                    res.AddHeader("Content-Disposition", "attachment; filename=\"airport.yaml\"");
                     res.AddHeader("Profile-Update-Interval", "12");
                     res.ContentLength64 = body.Length;
                     res.OutputStream.Write(body, 0, body.Length);
