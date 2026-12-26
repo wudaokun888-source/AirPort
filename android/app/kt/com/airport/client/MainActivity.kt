@@ -2081,11 +2081,19 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 btn.isEnabled = true
                 btn.text = old
                 if (got == null) {
-                    if (err.isNotEmpty()) {
-                        line.text = "检查失败：" + err + "（可点按钮重试）"
-                    } else {
+                    val why = if (err.isNotEmpty()) err else Updater.diag
+                    if (why.isEmpty() || why == "已是最新") {
                         line.text = "当前版本 AirPort " + vn + " · 已是最新"
                         toast("已是最新版本 $vn")
+                    } else {
+                        // 网络不通、接口限流都如实说出来，不再一律当「已是最新」
+                        line.text = "检查失败：" + why + "（可点按钮重试）"
+                        AlertDialog.Builder(this)
+                            .setTitle("检查更新失败")
+                            .setMessage(why + "。可以稍后重试，也可以直接打开发布页手动下载。")
+                            .setPositiveButton("打开发布页") { _, _ -> openUrl(Updater.PAGE) }
+                            .setNegativeButton("知道了", null)
+                            .show()
                     }
                     return@runOnUiThread
                 }
@@ -2110,7 +2118,9 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         try {
             val dm = getSystemService(android.app.DownloadManager::class.java)
             val name = "AirPort-" + version + ".apk"
-            val req = android.app.DownloadManager.Request(Uri.parse(apkUrl))
+            // 走通的是哪条出口，下载安装包也走同一条
+            val real = if (Updater.mirror.isEmpty()) apkUrl else Updater.mirror + "/" + apkUrl
+            val req = android.app.DownloadManager.Request(Uri.parse(real))
                 .setTitle("AirPort " + version)
                 .setDescription("正在下载新版本")
                 .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
