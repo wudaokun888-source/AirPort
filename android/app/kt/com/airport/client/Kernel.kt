@@ -327,6 +327,17 @@ class Kernel(val ctrlPort: Int, val secret: String) {
     fun quoteYaml(v: String): String =
         "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
+    // 由界面写入的运行期选项（DNS / 嗅探 / IPv6），配置生成时直接用
+    @Volatile var optDns: String = ""
+    @Volatile var optSniff: Boolean = true
+    @Volatile var optIpv6: Boolean = false
+
+    fun applyPrefs(c: android.content.Context) {
+        optDns = Prefs.dnsList(c)
+        optSniff = Prefs.sniff(c)
+        optIpv6 = Prefs.ipv6(c)
+    }
+
     fun buildConfig(
             nodes: List<Node>,
             groupName: String,
@@ -341,7 +352,7 @@ class Kernel(val ctrlPort: Int, val secret: String) {
             sb.append("bind-address: 127.0.0.1\n")
             sb.append("mode: rule\n")
             sb.append("log-level: warning\n")
-            sb.append("ipv6: false\n")
+            sb.append("ipv6: ").append(if (optIpv6) "true" else "false").append("\n")
             sb.append("unified-delay: true\n")
             sb.append("tcp-concurrent: true\n")
             sb.append("find-process-mode: off\n")
@@ -351,12 +362,15 @@ class Kernel(val ctrlPort: Int, val secret: String) {
             sb.append("profile:\n  store-selected: false\n  store-fakeip: false\n")
             sb.append("external-controller: 127.0.0.1:").append(ctrlPort).append("\n")
             if (secret.isNotEmpty()) sb.append("secret: \"").append(secret).append("\"\n")
-            sb.append("dns:\n  enable: true\n  ipv6: false\n  use-hosts: false\n  enhanced-mode: redir-host\n")
+            sb.append("dns:\n  enable: true\n  ipv6: ").append(if (optIpv6) "true" else "false").append("\n  use-hosts: false\n  enhanced-mode: redir-host\n")
             sb.append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
             sb.append("  proxy-server-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
-            sb.append("  nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n    - 8.8.8.8\n")
+            val dns = optDns.split(",", " ", ";").map { it.trim() }.filter { it.isNotEmpty() }
+            val nsList = if (dns.isEmpty()) listOf("223.5.5.5", "119.29.29.29", "8.8.8.8") else dns
+            sb.append("  nameserver:\n")
+            for (d in nsList) sb.append("    - ").append(d).append("\n")
             sb.append("sniffer:\n")
-            sb.append("  enable: true\n")
+            sb.append("  enable: ").append(if (optSniff) "true" else "false").append("\n")
             sb.append("  parse-pure-ip: true\n")
             sb.append("  override-destination: true\n")
             sb.append("  sniff:\n")

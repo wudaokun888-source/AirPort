@@ -150,6 +150,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
         FetchHub.attach(this)
         SpeedTest.attach(this)
+        // 内核选项（DNS / 嗅探 / IPv6）跟着设置走，抓取与建连都用最新值
+        Kernel.applyPrefs(this)
         nodes = Nodes.load(this)
         Thread {
             try {
@@ -188,6 +190,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     override fun onResume() {
         super.onResume()
         checkRevoke()
+        runAutoTasks()
         if (AirportService.active) {
             if (Prefs.floatSpeed(this) && NetFloat.canFloat(this) && !NetFloat.showing()) NetFloat.show(this)
         } else if (NetFloat.showing() && !inFloatPage) {
@@ -726,6 +729,58 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val top = list.maxByOrNull { it.value.speed }
         ovSummary?.text =
             "共 ${nodes.size} 个节点 · ${best.size} 个地区 · 最快 ${top?.value?.speed?.toInt() ?: 0} KB/s"
+    }
+
+    // ---------------- 启动行为 / 定时更新 ----------------
+
+    private var autoTasksDone = false
+
+    private fun runAutoTasks() {
+        try {
+            if (!autoTasksDone) {
+                autoTasksDone = true
+                // 冷启动：按设置决定要不要自动拉节点、自动连代理
+                if (Prefs.autoFetchOnOpen(this) && !FetchHub.running && !Fetch.running &&
+                    (nodes.isEmpty() || AutoUpdate.isDue(this))
+                ) {
+                    autoFetchNow("已按设置自动获取节点")
+                }
+                if (Prefs.autoProxyOnOpen(this)) {
+                    ui.postDelayed({ autoProxyIfNeeded() }, 1200)
+                }
+            } else if (!FetchHub.running && !Fetch.running && AutoUpdate.isDue(this)) {
+                autoFetchNow("到点自动更新节点")
+            }
+        } catch (ignored: Throwable) {
+        }
+    }
+
+    /** 自动获取：没有任务在跑才触发，触发即把计时推到当下 */
+    fun autoFetchNow(why: String) {
+        if (FetchHub.running || Fetch.running) return
+        if (!canFetch(false)) return
+        AutoUpdate.markDone(this)
+        FetchHub.reset()
+        curPct = 0
+        curStage = why
+        logView?.text = ""
+        bar?.progress = 0
+        bar?.busy = true
+        fetchStage?.text = why
+        startFetchService()
+        toast(why)
+    }
+
+    private fun autoProxyIfNeeded() {
+        if (AirportService.active || AirportService.startingUp) return
+        if (nodes.isEmpty()) return
+        val prep = VpnService.prepare(this)
+        if (prep == null) sendAction(AirportService.ACTION_START)
+    }
+
+    /** 设置页改完一项原地重建，避免“改了没反应”的错觉 */
+    fun rebuildSettings() {
+        if (page == 3) switchPage(3)
     }
 
     private fun toggleProxy() {
@@ -1842,6 +1897,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         miBtn.setOnClickListener { openMiui() }
         c4.addView(gap(miBtn, 8f))
         col.addView(gap(card(c4, 14f)))
+
+        col.addView(AdvSet.build(this))
 
         val vn = try {
             packageManager.getPackageInfo(packageName, 0).versionName

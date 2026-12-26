@@ -133,6 +133,102 @@ object Prefs {
         return code
     }
 
+
+    // ---- 高级设置：与电脑端同一套口径 ----
+    fun minSpeed(c: Context) = sp(c).getInt("min_speed", 100).coerceIn(20, 2000)
+    fun setMinSpeed(c: Context, v: Int) = sp(c).edit().putInt("min_speed", v.coerceIn(20, 2000)).apply()
+
+    fun maxDelay(c: Context) = sp(c).getInt("max_delay", 0).coerceIn(0, 5000)
+    fun setMaxDelay(c: Context, v: Int) = sp(c).edit().putInt("max_delay", v.coerceIn(0, 5000)).apply()
+
+    fun protocolAllow(c: Context) = sp(c).getString("protocol_allow", "") ?: ""
+    fun setProtocolAllow(c: Context, v: String) = sp(c).edit().putString("protocol_allow", v.trim()).apply()
+
+    fun excludeWords(c: Context) = sp(c).getString("exclude_words", "") ?: ""
+    fun setExcludeWords(c: Context, v: String) = sp(c).edit().putString("exclude_words", v.trim()).apply()
+
+    fun switchStrikes(c: Context) = sp(c).getInt("switch_strikes", 2).coerceIn(1, 9)
+    fun setSwitchStrikes(c: Context, v: Int) = sp(c).edit().putInt("switch_strikes", v.coerceIn(1, 9)).apply()
+
+    /** fast：延迟一超标就找更快的；failover：当前节点彻底不通才换 */
+    fun switchMode(c: Context) = sp(c).getString("switch_mode", "fast") ?: "fast"
+    fun setSwitchMode(c: Context, v: String) = sp(c).edit().putString("switch_mode", v).apply()
+
+    fun autoFetchOnOpen(c: Context) = sp(c).getBoolean("auto_fetch", false)
+    fun setAutoFetchOnOpen(c: Context, v: Boolean) = sp(c).edit().putBoolean("auto_fetch", v).apply()
+
+    fun autoProxyOnOpen(c: Context) = sp(c).getBoolean("auto_proxy", false)
+    fun setAutoProxyOnOpen(c: Context, v: Boolean) = sp(c).edit().putBoolean("auto_proxy", v).apply()
+
+    /** 每天定时更新的整点（-1 表示关闭） */
+    fun dailyHour(c: Context) = sp(c).getInt("daily_hour", -1)
+    fun setDailyHour(c: Context, v: Int) = sp(c).edit().putInt("daily_hour", v).apply()
+
+    /** 每 N 小时更新一次（0 表示关闭，优先于每日整点） */
+    fun everyNHours(c: Context) = sp(c).getInt("every_n_hours", 0).coerceIn(0, 72)
+    fun setEveryNHours(c: Context, v: Int) = sp(c).edit().putInt("every_n_hours", v.coerceIn(0, 72)).apply()
+
+    fun lastAutoMs(c: Context) = sp(c).getLong("last_auto_ms", 0L)
+    fun setLastAutoMs(c: Context, v: Long) = sp(c).edit().putLong("last_auto_ms", v).apply()
+
+    /** 0 精简 / 1 标准 / 2 详细 */
+    fun logLevel(c: Context) = sp(c).getInt("log_level", 1).coerceIn(0, 2)
+    fun setLogLevel(c: Context, v: Int) = sp(c).edit().putInt("log_level", v.coerceIn(0, 2)).apply()
+
+    fun ipv6(c: Context) = sp(c).getBoolean("ipv6", false)
+    fun setIpv6(c: Context, v: Boolean) = sp(c).edit().putBoolean("ipv6", v).apply()
+
+    fun sniff(c: Context) = sp(c).getBoolean("sniff", true)
+    fun setSniff(c: Context, v: Boolean) = sp(c).edit().putBoolean("sniff", v).apply()
+
+    /** 自定义 DNS，逗号或空格分隔，留空用内置 */
+    fun dnsList(c: Context) = sp(c).getString("dns_list", "") ?: ""
+    fun setDnsList(c: Context, v: String) = sp(c).edit().putString("dns_list", v.trim()).apply()
+
+    fun domesticDirect(c: Context) = sp(c).getBoolean("domestic_direct", true)
+    fun setDomesticDirect(c: Context, v: Boolean) = sp(c).edit().putBoolean("domestic_direct", v).apply()
+
+    /** 整套设置导出成一段 JSON，导入时按 key 回填 */
+    fun dump(c: Context): String {
+        val out = org.json.JSONObject()
+        val map = sp(c).all
+        for ((k, v) in map) {
+            if (k.startsWith("pro_") || k == "revoked_at" || k == "used_key" || k == "seed" ||
+                k == "device_code" || k == "rv_since" || k == "revoke_seen" || k == "sources_ok"
+            ) continue
+            out.put(k, v)
+        }
+        return out.toString()
+    }
+
+    fun restore(c: Context, json: String): Int {
+        val o = org.json.JSONObject(json)
+        val e = sp(c).edit()
+        var n = 0
+        val it = o.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            if (k.startsWith("pro_") || k == "revoked_at" || k == "used_key" || k == "seed" ||
+                k == "device_code" || k == "rv_since" || k == "revoke_seen" || k == "sources_ok"
+            ) continue
+            when (val v = o.get(k)) {
+                is Boolean -> e.putBoolean(k, v)
+                is Int -> e.putInt(k, v)
+                is Long -> e.putLong(k, v)
+                is String -> e.putString(k, v)
+                is org.json.JSONArray -> {
+                    val set = HashSet<String>()
+                    for (i in 0 until v.length()) set.add(v.optString(i))
+                    e.putStringSet(k, set)
+                }
+                else -> continue
+            }
+            n++
+        }
+        e.apply()
+        return n
+    }
+
     // ---- 订阅源体检结果（每行一个可用源）----
     fun sourcesOk(c: Context): List<String> {
         val raw = sp(c).getString("sources_ok", "") ?: ""

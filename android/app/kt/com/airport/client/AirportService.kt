@@ -138,6 +138,7 @@ class AirportService : VpnService() {
 
             val dir = File(filesDir, "run").apply { mkdirs() }
             val cfg = File(dir, "run.yaml")
+            Kernel.applyPrefs(this@AirportService)
             Rules.ensure(this@AirportService)
             val ruleList = Rules.build(this@AirportService)
             slog("rules=" + ruleList.size + " geo=" + Rules.geoReady(this@AirportService))
@@ -264,6 +265,7 @@ class AirportService : VpnService() {
             var smooth = 0.0
             var smoothUp = 0.0
             var lastSwitchAt = 0L
+            var slowHits = 0
             while (!stopping && active) {
                 try {
                     Thread.sleep(1000)
@@ -342,8 +344,14 @@ class AirportService : VpnService() {
                             if (Prefs.autoSwitch(this@AirportService)) {
                                 val limit = Prefs.switchBelow(this@AirportService)
                                 val now = System.currentTimeMillis()
+                                // 连续偏低次数：连测几次都不达标才切，单次抖动不换
+                                val bad = d < 0 || d > limit
+                                if (bad) slowHits++ else slowHits = 0
+                                val strikes = Prefs.switchStrikes(this@AirportService)
+                                // 故障转移模式只认「彻底不通」，延迟差一点不切
+                                val fire = if (Prefs.switchMode(this@AirportService) == "failover") d < 0 else bad
                                 // 60 秒冷却，避免每 8 秒抖动式换节点
-                                if ((d < 0 || d > limit) && now - lastSwitchAt > 60000) {
+                                if (fire && slowHits >= strikes && now - lastSwitchAt > 60000) {
                                     val nodes = Nodes.load(this@AirportService)
                                     var best: Node? = null
                                     for (n in nodes) {
@@ -357,6 +365,7 @@ class AirportService : VpnService() {
                                         currentDelay = best.delay
                                         Prefs.setSelectedNode(this@AirportService, best.name)
                                         lastSwitchAt = now
+                                        slowHits = 0
                                         slog("auto switch -> ${best.name} (delay=$d)")
                                     }
                                 }

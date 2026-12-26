@@ -374,7 +374,12 @@ object Fetch {
         }.apply { isDaemon = true }.start()
     }
 
+    @Volatile
+    private var logLevel = 1
+
     private fun log(cb: Cb, m: String) {
+        // 精简模式只留关键行（阶段标题、结果、失败），细化到单节点的明细行不刷屏
+        if (logLevel <= 0 && m.startsWith("  ") && !m.contains("失败") && !m.contains("达标") && !m.contains("偏慢")) return
         // SimpleDateFormat 不是线程安全的，这里在多个工作线程里并发调用，必须每次新建
         val line = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date()) + "  " + m
         ui.post { cb.log(line) }
@@ -387,6 +392,12 @@ object Fetch {
     private fun doRun(ctx: Context, cb: Cb, t0: Long) {
         val target = Prefs.minNodes(ctx)     // 保底保留的可用节点数（设置里可改）
         val maxOut = Prefs.maxNodes(ctx)     // 单次最多输出的节点数（设置里可改）
+        val minSpeed = Prefs.minSpeed(ctx).toDouble()  // 速度达标线
+        val maxDelay = Prefs.maxDelay(ctx)             // 最大握手延迟，0 表示不限
+        val protoAllow = Prefs.protocolAllow(ctx)      // 协议白名单，空表示全部
+        val excluded = Prefs.excludeWords(ctx)         // 排除关键词，逗号/换行分隔
+        logLevel = Prefs.logLevel(ctx)
+        Kernel.applyPrefs(ctx)
         val srcs = fetchSources()
         prog(cb, 2, "抓取订阅源")
         log(cb, "[1/6] 抓取订阅源：共 ${srcs.size} 个可用源（启动体检过的），全量并行")
@@ -427,6 +438,24 @@ object Fetch {
         prog(cb, 22, "端口预筛")
 
         var all = ArrayList(uniq.values)
+        // 协议白名单与排除关键词先过一遍，省得把明摆着不要的节点拿去建连
+        if (protoAllow.isNotEmpty() || excluded.isNotEmpty()) {
+            val allow = protoAllow.split(",", "，", " ", ";").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            val words = excluded.split(",", "，", "\n", ";").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            val before = all.size
+            all = ArrayList(all.filter { n ->
+                val t = (n.block.lineSequence().firstOrNull { it.contains("type:") } ?: "").lowercase()
+                val okProto = allow.isEmpty() || allow.any { a -> t.contains("type: " + a) || t.contains("type:" + a) }
+                val text = (n.name + " " + n.country + " " + n.block).lowercase()
+                val okWord = words.isEmpty() || words.none { w -> text.contains(w) }
+                okProto && okWord
+            })
+            log(cb, "[3/6] 按允许协议/排除词过滤：$before → ${all.size} 个")
+            if (all.isEmpty()) {
+                log(cb, "[3/6] 过滤后没有节点了，放宽「允许的协议」「排除关键词」再试")
+                return
+            }
+        }
         // 候选上限：源多时去重后可达数千个，全量预筛会拖到一分钟以上；
         // 随机打散后截取，保留的节点分布不变，可达比例也不变，只是更省时间
         if (all.size > 12000) {
@@ -539,6 +568,11 @@ object Fetch {
         log(cb, "[4/6] 延迟测完：通过 ${passed.size} 个，剔除坏配置 ${dropped} 个，用时 ${sec(t0)} 秒")
 
         var byDelay = passed.sortedBy { it.delay }
+        if (maxDelay > 0) {
+            val before = byDelay.size
+            byDelay = byDelay.filter { it.tcpMs in 1..maxDelay }
+            log(cb, "[4/6] 按最大握手延迟 ${maxDelay}ms 过滤：$before → ${byDelay.size} 个")
+        }
         if (byDelay.size > MEASURE) byDelay = byDelay.subList(0, MEASURE)
 
         val main = newKernel(9095)
@@ -565,7 +599,7 @@ object Fetch {
         }
         for (th in laneThreads) th.join(12000)
         cfgs.addAll(started)
-        log(cb, "[5/6] 真实下载测速：达标线 ${MIN_SPEED.toInt()} KB/s，${cfgs.size} 路并行，每节点 400KB，最多测 ${byDelay.size} 个")
+        log(cb, "[5/6] 真实下载测速：达标线 ${minSpeed.toInt()} KB/s，${cfgs.size} 路并行，每节点 400KB，最多测 ${byDelay.size} 个")
 
         prog(cb, 60, "真实下载测速")
         val finalOk = Collections.synchronizedList(ArrayList<Node>())
@@ -594,9 +628,9 @@ object Fetch {
                         Thread.sleep(60)
                     } catch (ignored: InterruptedException) {
                     }
-                    val sp = Kernel.speed(port, 400 * 1024, 4500, MIN_SPEED)
+                    val sp = Kernel.speed(port, 400 * 1024, 4500, minSpeed)
                     n.speed = sp
-                    if (sp >= MIN_SPEED) {
+                    if (sp >= minSpeed) {
                         n.alive = true
                         finalOk.add(n)
                         log(cb, "  ${n.name} ${sp.toInt()} KB/s · ${n.delay} ms · 达标")
