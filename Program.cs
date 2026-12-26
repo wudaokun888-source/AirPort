@@ -1659,6 +1659,8 @@ namespace AirPort
                     }
                 }
                 catch (Exception ex) { Core.Log("测速后自动选择失败: " + ex.Message); }
+                // 最快的 5 个再在后台验一次「YouTube / 推特这些真站点能不能打开」，打不开的直接放弃
+                try { if (!fetchCancel) StartTopValidate(new List<Node>(nodes)); } catch (Exception ex) { Core.Log("启动实效校验失败: " + ex.Message); }
                 Core.Log("[6/6] 结果已写入本地，正在生成手机订阅并上传…");
                 SaveAliveFile();
                 lastFetch = DateTime.Now;
@@ -2317,8 +2319,89 @@ namespace AirPort
             th.Start();
         }
 
+        // 获取完之后，把最快的 5 个节点在后台再验一次「真实网站打不打得开」。
+        // 只看测速会挑到「跑分很高、YouTube/推特打不开」的节点，这种直接放弃：
+        // 标成网页打不开、沉到列表底部，自动选择也不会再用它。
+        void StartTopValidate(List<Node> src)
+        {
+            List<Node> top = new List<Node>();
+            foreach (Node n in src)
+            {
+                if (top.Count >= 5) break;
+                if (ignoredKeys.Contains(KeyOf(n))) continue;
+                if (n.WebOK == 0) continue;
+                top.Add(n);
+            }
+            if (top.Count == 0) return;
+            Thread th = new Thread(new ThreadStart(delegate
+            {
+                try
+                {
+                    Safe(delegate { Status("正在校验前 " + top.Count + " 名能否打开 YouTube / 推特…", TXT); });
+                    int pp = Core.FreePort(); int cc = Core.FreePort();
+                    string cfg = Core.BuildConfig(top, "SEL", NamesOf(top), pp, cc, false);
+                    string f = Path.Combine(Core.DataDir, "topcheck.yaml");
+                    File.WriteAllText(f, cfg, new UTF8Encoding(false));
+                    if (!Core.StartKernelExtra(f, cc, Core.ExtraWorkDir(42)) || !Core.WaitKernel(cc, 20000))
+                    {
+                        Core.Log("前 5 名实效校验：内核起不来，本次跳过");
+                        return;
+                    }
+                    int dropped = 0;
+                    List<string> deadNames = new List<string>();
+                    for (int i = 0; i < top.Count; i++)
+                    {
+                        if (fetchCancel) break;
+                        Node n = top[i];
+                        if (!Core.SwitchNode(cc, "SEL", n.Name, "np")) continue;
+                        int ok = Core.MeasureRealSites(pp, 15000);
+                        Core.Log("  实效校验 " + Ui.Clean(n.Name) + "：" + ok + "/4 个知名网站可打开");
+                        if (ok <= 1)
+                        {
+                            n.WebOK = 0;
+                            dropped++;
+                            deadNames.Add(Ui.Clean(n.Name));
+                        }
+                        else if (n.WebOK <= 0) n.WebOK = ok;
+                        Safe(delegate { FillList(); });
+                    }
+                    if (dropped > 0)
+                    {
+                        // 判死的沉底，列表和订阅都跟着变
+                        Safe(delegate
+                        {
+                            nodes.Sort(delegate(Node a, Node b)
+                            {
+                                int ra = RankOf(a), rb = RankOf(b);
+                                if (ra != rb) return ra.CompareTo(rb);
+                                return b.SpeedKB.CompareTo(a.SpeedKB);
+                            });
+                            FillList();
+                            SaveAliveFile();
+                            ShowToast("已放弃 " + dropped + " 个「打不开外网」的节点", Ui.Orange);
+                        });
+                        Core.Log("实效校验放弃 " + dropped + " 个节点：" + string.Join("、", deadNames.ToArray()));
+                        bool curDead = false;
+                        foreach (Node n in nodes) if (n.Name == currentNode && n.WebOK == 0) curDead = true;
+                        if (autoSwitch && curDead) Safe(delegate { ApplyAutoSelect(); });
+                    }
+                    else Core.Log("实效校验通过：前 " + top.Count + " 名都能打开国外网站");
+                    Safe(delegate
+                    {
+                        RefreshSub();
+                        Status("实效校验完成" + (dropped > 0 ? "，放弃 " + dropped + " 个打不开外网的节点" : "，前 " + top.Count + " 名均可访问外网"), dropped > 0 ? WARN : OK);
+                    });
+                }
+                catch (Exception ex) { Core.Log("实效校验出错: " + ex.Message); }
+                finally { try { Core.StopExtraKernels(); } catch { } }
+            }));
+            th.IsBackground = true;
+            th.Start();
+        }
+
         void FillList()
         {
+
             Safe(delegate
             {
                 SyncPreferBox();   // 列表一刷新就把「优先连接地区」的显示对齐，别显示成不限

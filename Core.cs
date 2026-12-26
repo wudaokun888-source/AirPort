@@ -1598,6 +1598,50 @@ namespace AirPort
             return ok;
         }
 
+        // 实效校验：直接打开几个「国外知名网站」的真实页面。
+        // generate_204 这种小探针能通、真站点却打不开的节点是有的（证书/SNI/上游半通），
+        // 所以对最快的几个节点再用真站点确认一遍。返回能打开的个数（0..4）。
+        public static int MeasureRealSites(int proxyPort, int timeoutMs)
+        {
+            string[] urls = new string[] {
+                "https://www.youtube.com/",
+                "https://x.com/",
+                "https://www.google.com/generate_204",
+                "https://www.instagram.com/"
+            };
+            int ok = 0;
+            Stopwatch all = Stopwatch.StartNew();
+            foreach (string u in urls)
+            {
+                if (all.ElapsedMilliseconds >= timeoutMs) break;
+                int left = (int)Math.Max(1500, timeoutMs - all.ElapsedMilliseconds);
+                try
+                {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(u);
+                    req.Proxy = new WebProxy("http://127.0.0.1:" + proxyPort);
+                    req.Timeout = Math.Min(left, 4500);
+                    req.ReadWriteTimeout = Math.Min(left, 4500);
+                    req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36";
+                    req.Accept = "text/html,application/xhtml+xml,*/*";
+                    req.KeepAlive = false;
+                    req.AllowAutoRedirect = true;
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        int sc = (int)resp.StatusCode;
+                        if (sc >= 200 && sc < 400) ok++;
+                    }
+                }
+                catch (WebException we)
+                {
+                    // 有 HTTP 响应就说明这个域名确实到了（403 是被站点按地区/风控挡，不是连不上）
+                    HttpWebResponse he = we.Response as HttpWebResponse;
+                    if (he != null) { try { if ((int)he.StatusCode > 0) ok++; } catch { } }
+                }
+                catch { }
+            }
+            return ok;
+        }
+
         // ---------------- 测速 ----------------
         public static double MeasureSpeed(int proxyPort, long bytes, int timeoutMs, out string err)
         {
