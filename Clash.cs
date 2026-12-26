@@ -1,0 +1,979 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace AirPort
+{
+    // Clash 风格界面：左侧导航 + 概览 / 节点 / 测速 / 设置 四个栏目
+    public partial class MainForm
+    {
+        PillButton navHome, navNodes, navFetch, navSet;
+        PictureBox logoNav;
+        Card cardNav, cardCountry, cardFetch;
+        Label lbBrand, lbNavCap, lbCountryCap, lbFetchTip, lbFetchStat, lbPowerHint, lbFetchTitle, lbNavFoot, lbAbout, lbFetchPct;
+        Label lbPreferCap;
+        PillSelect selPrefer;
+        Label lbSubTitle, lbSubNote;
+        Card cardSub;
+        FieldBox fieldSub;
+        TextBox txtSubUrl;
+        PillButton btnCopySub, btnRegenSub;
+        Card cardSrc;
+        Label lbSrcT, lbSrcNote2;
+        FieldBox boxSrc;
+        TextBox txtSrcEdit;
+        PillButton btnSrcApply;
+        Dictionary<string, string> cityOf = new Dictionary<string, string>();
+        PillButton btnPower, btnFetchBig;
+        List<PillButton> chipList = new List<PillButton>();
+        string countrySel = "全部";
+        string preferredNode = "";
+        int page = 0;
+        NotifyIcon tray;
+
+        // 侧栏宽度：设计值 164，按 DPI 缩放（K=1 时等于 164）
+        static int NAVW { get { return Z(164); } }
+
+        void BuildClash()
+        {
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            // ---------------- 左侧导航 ----------------
+            cardNav = new Card(); cardNav.Radius = 16f; cardNav.UseShadow = false;
+            Controls.Add(cardNav);
+
+            logoNav = new PictureBox();
+            logoNav.SizeMode = PictureBoxSizeMode.Zoom;
+            logoNav.BackColor = Color.Transparent;
+            logoNav.Image = LogoBitmap(96);
+            cardNav.Controls.Add(logoNav);
+
+            lbBrand = Mk("AirPort", 14f, true, Ui.Txt);
+            cardNav.Controls.Add(lbBrand);
+
+            lbNavCap = Mk("免费节点 · 自动筛选", 8.5f, false, Ui.Sub2);
+            cardNav.Controls.Add(lbNavCap);
+
+            navHome = Nav("概览"); navHome.Click += delegate { SetPage(0); };
+            navNodes = Nav("节点"); navNodes.Click += delegate { SetPage(1); };
+            navFetch = Nav("获取"); navFetch.Click += delegate { SetPage(2); };
+            navSet = Nav("设置"); navSet.Click += delegate { SetPage(3); };
+
+            lbNavFoot = Mk("节点 0 个 · 自动切换 开", 8.5f, false, Ui.Sub2);
+            cardNav.Controls.Add(lbNavFoot);
+
+            // ---------------- 大开关 ----------------
+            btnPower = new PillButton();
+            btnPower.Style = PillButton.Kind.Primary;
+            btnPower.Radius = 16f;
+            btnPower.Big = true;
+            btnPower.Text = "启用代理";
+            btnPower.Click += delegate { PowerClick(); };
+            cardHero.Controls.Add(btnPower);
+
+            lbPowerHint = Mk("一键开启本地代理，运行中自动切换最快节点", 8.5f, false, Ui.Sub);
+            cardHero.Controls.Add(lbPowerHint);
+
+            // ---------------- 优先连接地区（放在大开关右边） ----------------
+            lbPreferCap = Mk("优先连接地区", 8.5f, false, Ui.Sub);
+            cardHero.Controls.Add(lbPreferCap);
+
+            selPrefer = new PillSelect();
+            foreach (string cd in PreferCodes) selPrefer.Items.Add(PreferLabel(cd));
+            selPrefer.SelectedIndex = Math.Max(0, Array.IndexOf(PreferCodes, set.PreferCountry));
+            selPrefer.SelectedIndexChanged += delegate
+            {
+                string cd = PreferCodeAt(selPrefer.SelectedIndex);
+                if (cd == set.PreferCountry) return;
+                set.PreferCountry = cd;
+                SaveSet();
+                Core.Log("优先连接地区改为: " + (cd.Length == 0 ? "不限" : cd + " " + CnName(cd)));
+                ShowToast("优先地区 · " + PreferLabel(cd), Ui.Accent);
+                // 正在跑代理就立刻按新地区挑最快节点，不用等下次自动切换
+                if (kernelUp) SwitchToPreferRegion(false);
+            };
+            cardHero.Controls.Add(selPrefer);
+
+            // ---------------- 地区筛选 ----------------
+            cardCountry = new Card(); cardCountry.Radius = 14f; cardCountry.UseShadow = false;
+            Controls.Add(cardCountry);
+
+            lbCountryCap = Mk("按地区筛选：点国家即刻启用该国最快节点", 8.5f, false, Ui.Sub);
+            cardCountry.Controls.Add(lbCountryCap);
+
+            // ---------------- 测速栏 ----------------
+            cardFetch = new Card(); cardFetch.Radius = 16f;
+            Controls.Add(cardFetch);
+
+            lbFetchTitle = Mk("获取节点", 13f, true, Ui.Txt);
+            cardFetch.Controls.Add(lbFetchTitle);
+
+            btnFetchBig = new PillButton();
+            btnFetchBig.Text = "获取免费节点";
+            btnFetchBig.Style = PillButton.Kind.Primary;
+            btnFetchBig.Radius = 14f;
+            btnFetchBig.Big = true;
+            btnFetchBig.Click += delegate { BeginFetch(); };
+            cardFetch.Controls.Add(btnFetchBig);
+
+            lbFetchTip = Mk("从 16 个公开订阅源抓取候选节点，去重后逐个真实握手、真实下载测速，只保留连得上的节点。",
+                9f, false, Ui.Sub);
+            cardFetch.Controls.Add(lbFetchTip);
+
+            lbFetchStat = Mk("可用节点 0 · 最快 —", 9.5f, true, Ui.Txt);
+            cardFetch.Controls.Add(lbFetchStat);
+
+            // 获取进度百分比（大号，跟进度条并排）
+            lbFetchPct = Mk("0%", 15f, true, Ui.Txt);
+            lbFetchPct.TextAlign = ContentAlignment.MiddleRight;
+            Controls.Add(lbFetchPct);
+
+            // ---------------- 自定义订阅源（从设置页搬过来，在哪用就在哪改） ----------------
+            cardSrc = new Card(); cardSrc.Radius = 16f;
+            Controls.Add(cardSrc);
+
+            lbSrcT = Mk("自定义订阅源", 12f, true, Ui.Txt);
+            cardSrc.Controls.Add(lbSrcT);
+
+            lbSrcNote2 = Mk("一行一个 Clash 订阅地址，会和内置 16 个源一起抓取；留空则只用内置源", 8.5f, false, Ui.Sub);
+            cardSrc.Controls.Add(lbSrcNote2);
+
+            boxSrc = new FieldBox();
+            cardSrc.Controls.Add(boxSrc);
+
+            txtSrcEdit = new TextBox();
+            txtSrcEdit.Multiline = true;
+            txtSrcEdit.ScrollBars = ScrollBars.Vertical;
+            txtSrcEdit.BorderStyle = BorderStyle.None;
+            txtSrcEdit.BackColor = Color.FromArgb(242, 242, 247);
+            txtSrcEdit.ForeColor = Ui.Txt;
+            txtSrcEdit.Font = new Font("Consolas", 8.5F);
+            boxSrc.Controls.Add(txtSrcEdit);
+
+            btnSrcApply = new PillButton();
+            btnSrcApply.Text = "保存源";
+            btnSrcApply.Style = PillButton.Kind.Primary;
+            btnSrcApply.Radius = 12f;
+            btnSrcApply.Small = true;
+            btnSrcApply.Click += delegate
+            {
+                set.CustomSources = txtSrcEdit.Text == null ? "" : txtSrcEdit.Text;
+                SaveSet();
+                Core.Log("自定义源已保存，共 " + CountSrcLines(set.CustomSources) + " 条");
+                ShowToast("自定义源已保存，下次获取生效", Ui.Green);
+            };
+            cardSrc.Controls.Add(btnSrcApply);
+
+            // ---------------- 手机订阅链接 ----------------
+            cardSub = new Card(); cardSub.Radius = 16f;
+            Controls.Add(cardSub);
+
+            lbSubTitle = Mk("手机订阅链接", 12f, true, Ui.Txt);
+            cardSub.Controls.Add(lbSubTitle);
+
+            fieldSub = new FieldBox();
+            cardSub.Controls.Add(fieldSub);
+
+            txtSubUrl = new TextBox();
+            txtSubUrl.ReadOnly = true;
+            txtSubUrl.BorderStyle = BorderStyle.None;
+            txtSubUrl.BackColor = Color.FromArgb(242, 242, 247);
+            txtSubUrl.ForeColor = Ui.Txt;
+            txtSubUrl.Font = Ui.F(9f, false);
+            txtSubUrl.TabStop = false;
+            fieldSub.Controls.Add(txtSubUrl);
+
+            btnCopySub = new PillButton();
+            btnCopySub.Text = "复制订阅链接";
+            btnCopySub.Style = PillButton.Kind.Primary;
+            btnCopySub.Radius = 12f;
+            btnCopySub.Enabled = false;
+            btnCopySub.Click += delegate { CopySub(); };
+            cardSub.Controls.Add(btnCopySub);
+
+            btnRegenSub = new PillButton();
+            btnRegenSub.Text = "重新生成";
+            btnRegenSub.Style = PillButton.Kind.Gray;
+            btnRegenSub.Radius = 12f;
+            btnRegenSub.Small = true;
+            btnRegenSub.Click += delegate
+            {
+                if (nodes.Count == 0) { ShowToast("先点「获取免费节点」拿到节点", Ui.Orange); return; }
+                lbSubNote.Text = "正在生成订阅链接…";
+                Thread t = new Thread(new ThreadStart(PublishSubscription));
+                t.IsBackground = true;
+                t.Start();
+            };
+            cardSub.Controls.Add(btnRegenSub);
+
+            lbSubNote = Mk("每次拉取测速完成后会自动生成一条订阅链接，手机上用 Clash 从 URL 导入即可。", 8.5f, false, Ui.Sub);
+            cardSub.Controls.Add(lbSubNote);
+
+            // 旧操作条里的按钮已由新界面替代
+            btnFetch.Visible = false; btnStart.Visible = false; btnStop.Visible = false;
+            btnOpen.Visible = false; btnLog.Visible = false;
+
+            BuildTray();
+            FillCountries();
+            UpdatePower();
+
+            lbAbout = Mk("AirPort 1.22 · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
+            cardSet.Controls.Add(lbAbout);
+        }
+
+        PillButton Nav(string text)
+        {
+            PillButton b = new PillButton();
+            b.Text = text;
+            b.Style = PillButton.Kind.Nav;
+            b.Radius = 12f;
+            b.BackColor = Color.White;
+            b.UseOwnFont = true;
+            b.Font = Ui.F(10.5f, true);
+            cardNav.Controls.Add(b);
+            return b;
+        }
+
+        // 侧栏标志：和 exe 图标、安卓桌面图标同一套绘制
+        static Bitmap LogoBitmap(int s)
+        {
+            Bitmap bmp = new Bitmap(s, s);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent);
+                IconArt.Draw(g, new RectangleF(s * 0.06f, s * 0.06f, s * 0.88f, s * 0.88f));
+            }
+            return bmp;
+        }
+
+        void BuildTray()
+        {
+            try
+            {
+                tray = new NotifyIcon();
+                tray.Icon = Icon;
+                tray.Text = "AirPort";
+                tray.Visible = true;
+                ContextMenuStrip m = new ContextMenuStrip();
+                m.Items.Add("显示主界面", null, delegate { ShowFromTray(); });
+                m.Items.Add("启用代理", null, delegate { if (!kernelUp) StartProxy(); });
+                m.Items.Add("停止代理", null, delegate { if (kernelUp) StopProxy(true); });
+                m.Items.Add(new ToolStripSeparator());
+                m.Items.Add("退出", null, delegate { ExitApp(); });
+                tray.ContextMenuStrip = m;
+                tray.DoubleClick += delegate { ShowFromTray(); };
+            }
+            catch { }
+        }
+
+        void ShowFromTray()
+        {
+            ShowInTaskbar = true;
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+        }
+
+        void HideToTray()
+        {
+            Hide();
+            ShowInTaskbar = false;
+            if (!trayTipShown && tray != null)
+            {
+                trayTipShown = true;
+                try
+                {
+                    tray.ShowBalloonTip(2500, "AirPort 仍在后台运行",
+                        "代理保持连接。双击右下角托盘图标可以重新打开窗口；右键可退出。", ToolTipIcon.Info);
+                }
+                catch { }
+            }
+        }
+
+        void ExitApp()
+        {
+            exiting = true;
+            Close();
+        }
+
+        void SetPage(int p)
+        {
+            page = p;
+            if (p == 3) { ApplySetToUI(); cardSet.Visible = true; }
+            else if (cardSet != null) cardSet.Visible = false;
+            if (p == 2 && txtSrcEdit != null)
+            {
+                // 进获取页时把已保存的自定义源带出来，直接改、直接存
+                txtSrcEdit.Text = set.CustomSources == null ? "" : set.CustomSources;
+            }
+            LayoutAll();
+        }
+
+        /// <summary>离线界面截图自检：把四个栏目按两种窗口尺寸各画一遍，方便交付前肉眼核对。</summary>
+        public void ShotPages(string dir)
+        {
+            try { Directory.CreateDirectory(dir); } catch { }
+            ShowInTaskbar = false;
+            Location = new Point(-4000, -200);
+            Opacity = 1.0;
+            Size[] sizes = new Size[] { new Size(Z(1280), Z(800)), new Size(Z(1200), Z(820)), new Size(Z(1120), Z(780)) };
+            foreach (Size sz in sizes)
+            {
+                ClientSize = sz;
+                LayoutAll();
+                for (int p = 0; p <= 3; p++)
+                {
+                    SetPage(p);
+                    if (p == 0)
+                    {
+                        // 用"已连接"的真实文案走一遍，专门核对主卡里长文字有没有压在一起
+                        lbState.Text = "● 已连接"; lbState.ForeColor = Ui.Green;
+                        lbNode.Text = "US-01";
+                        lbSub.Text = "美国 · 127.0.0.1:7897 · 系统代理已开启";
+                        lbSpeedNum.Text = "384"; lbSpeedCap.Text = "KB/s · 实时速度";
+                        Application.DoEvents();
+                    }
+                    for (int w = 0; w < 26; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }   // 泵消息，等列表淡入动画跑完
+                    using (Bitmap bmp = new Bitmap(Width, Height))
+                    {
+                        DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
+                        bmp.Save(Path.Combine(dir, "page" + p + "_" + sz.Width + "x" + sz.Height + ".png"),
+                                 System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    // 设置页有五个分区，每个分区单独出一张，交付前逐张核对排版
+                    if (p == 3)
+                    {
+                        for (int t = 0; t < TabNames.Length; t++)
+                        {
+                            SetTab(t);
+                            for (int w = 0; w < 10; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                            using (Bitmap bmp2 = new Bitmap(Width, Height))
+                            {
+                                DrawToBitmap(bmp2, new Rectangle(0, 0, Width, Height));
+                                bmp2.Save(Path.Combine(dir, "set" + t + "_" + sz.Width + "x" + sz.Height + ".png"),
+                                          System.Drawing.Imaging.ImageFormat.Png);
+                            }
+                        }
+                        if (sz.Width == Z(1200))
+                        {
+                            // 再验一次搜索：输入关键词后只剩命中的行，且能自动跳到对应分区
+                            txtSearch.Text = "延迟";
+                            for (int w = 0; w < 10; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                            using (Bitmap bmp3 = new Bitmap(Width, Height))
+                            {
+                                DrawToBitmap(bmp3, new Rectangle(0, 0, Width, Height));
+                                bmp3.Save(Path.Combine(dir, "set_search.png"), System.Drawing.Imaging.ImageFormat.Png);
+                            }
+                            txtSearch.Text = "";
+                        }
+                        SetTab(0);
+                    }
+                }
+            }
+            Directory.CreateDirectory(dir);
+
+            // 优先地区下拉的展开面板单独出一张图，核对圆角、选中态、行距
+            if (Environment.GetEnvironmentVariable("NP_SHOT_POPUP") == "1" && selPrefer != null)
+            {
+                try
+                {
+                    SetPage(0);
+                    ClientSize = new Size(Z(1200), Z(820));
+                    LayoutAll();
+                    for (int w = 0; w < 6; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                    SelectPopup pop = new SelectPopup(selPrefer);
+                    pop.StartPosition = FormStartPosition.Manual;
+                    pop.Location = new Point(-4000, -200);
+                    pop.Show();
+                    for (int w = 0; w < 10; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                    using (Bitmap bmp4 = new Bitmap(pop.Width, pop.Height))
+                    {
+                        pop.DrawToBitmap(bmp4, new Rectangle(0, 0, pop.Width, pop.Height));
+                        bmp4.Save(Path.Combine(dir, "popup_prefer.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    pop.Close();
+                    Core.Log("[uishot] 下拉面板高度 " + pop.Height);
+                }
+                catch (Exception ex) { Core.Log("[uishot] 下拉面板出图失败: " + ex.Message); }
+            }
+
+            // 局域网共用教程弹窗单独出图，核对正文有没有被截断
+            if (Environment.GetEnvironmentVariable("NP_SHOT_TUT") == "1")
+            {
+                try
+                {
+                    Form tf = BuildLanTutorial();
+                    tf.StartPosition = FormStartPosition.Manual;
+                    tf.Location = new Point(-4000, -200);
+                    tf.Show();
+                    for (int w = 0; w < 10; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                    using (Bitmap bmp5 = new Bitmap(tf.Width, tf.Height))
+                    {
+                        tf.DrawToBitmap(bmp5, new Rectangle(0, 0, tf.Width, tf.Height));
+                        bmp5.Save(Path.Combine(dir, "lan_tutorial.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    tf.Close();
+                    tf.Dispose();
+                }
+                catch (Exception ex) { Core.Log("[uishot] 教程弹窗出图失败: " + ex.Message); }
+            }
+        }
+
+        static int CountSrcLines(string s)
+        {
+            if (s == null) return 0;
+            int n = 0;
+            foreach (string ln in s.Replace("\r", "").Split('\n'))
+                if (ln.Trim().Length > 4) n++;
+            return n;
+        }
+
+        // ---------------- 大开关 ----------------
+        void PowerClick()
+        {
+            if (busy) { ShowToast("正在处理中，请稍候", Ui.Orange); return; }
+            if (kernelUp) StopProxy(true);
+            else StartProxy();
+        }
+
+        void UpdatePower()
+        {
+            Safe(delegate
+            {
+                if (btnPower == null) return;
+                if (busy) { btnPower.Text = "处理中…"; btnPower.Style = PillButton.Kind.Gray; btnPower.Enabled = false; }
+                else if (kernelUp)
+                {
+                    btnPower.Enabled = true;
+                    btnPower.Text = "停止代理";
+                    btnPower.Style = PillButton.Kind.Danger;
+                    lbPowerHint.Text = "代理已开启 · 运行中自动监测并切换到最快节点";
+                }
+                else
+                {
+                    btnPower.Enabled = true;
+                    btnPower.Text = "启用代理";
+                    btnPower.Style = PillButton.Kind.Primary;
+                    lbPowerHint.Text = "一键开启本地代理，运行中自动切换最快节点";
+                }
+                btnPower.Invalidate();
+            });
+        }
+
+        // ---------------- 手机订阅链接 ----------------
+        string RegionOf(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            foreach (Node n in nodes)
+            {
+                if (n.Name != name) continue;
+                string c = CnName(CountryOf(n));
+                string city;
+                if (cityOf.TryGetValue(n.Server, out city) && city != null && city.Length > 0 && city != "—")
+                    return c + " · " + city;
+                return c;
+            }
+            return "";
+        }
+
+        void SetSubUrl(string url, string note)
+        {
+            if (url == null) url = "";
+            subUrl = url;
+            subNote = note == null ? "" : note;
+            if (txtSubUrl == null) return;
+            txtSubUrl.Text = subUrl.Length > 0 ? subUrl : "完成一次拉取后自动生成，可复制到手机 Clash 导入";
+            if (btnCopySub != null) btnCopySub.Enabled = subUrl.Length > 0;
+            if (lbSubNote != null)
+            {
+                lbSubNote.Text = subUrl.Length > 0
+                    ? (subNote + " · 复制后粘贴到手机 Clash 的「配置 → 从 URL 导入」")
+                    : "每次拉取测速完成后会自动生成一条订阅链接，手机上用 Clash 从 URL 导入即可。";
+            }
+        }
+
+        void CopySub()
+        {
+            if (subUrl.Length == 0) { ShowToast("还没有订阅链接，先点「获取免费节点」", Ui.Orange); return; }
+            try
+            {
+                Clipboard.SetText(subUrl);
+                ShowToast("已复制，手机 Clash 用「从 URL 导入」粘贴", Ui.Green);
+            }
+            catch (Exception ex) { ShowToast("复制失败：" + ex.Message, Ui.Red); }
+        }
+
+        // 用当前可用节点生成一份配置并上传，得到一个手机可导入的订阅链接
+        void PublishSubscription()
+        {
+            try
+            {
+                if (nodes.Count == 0) return;
+                Safe(delegate { if (lbSubNote != null) lbSubNote.Text = "正在生成订阅链接…"; });
+                string cfg = SubServer.Build(nodes);
+                string sp = Path.Combine(Core.DataDir, "subscribe.yaml");
+                File.WriteAllText(sp, cfg, new UTF8Encoding(false));
+                string note;
+                string url = Core.UploadSubscription(sp, out note);
+                try
+                {
+                    File.WriteAllText(Path.Combine(Core.DataDir, "subscribe.txt"), url + "\r\n" + note, Encoding.UTF8);
+                }
+                catch { }
+                Safe(delegate
+                {
+                    SetSubUrl(url, note);
+                    if (url.Length > 0) ShowToast("订阅链接已生成，可在「测速」页一键复制", Ui.Green);
+                    else ShowToast("订阅链接生成失败，可点「重新生成」再试", Ui.Red);
+                });
+            }
+            catch (Exception ex) { Core.Log("生成订阅链接失败: " + ex.Message); }
+        }
+
+        void LoadMeta()
+        {
+            try
+            {
+                string f = Path.Combine(Core.DataDir, "last-fetch.txt");
+                if (File.Exists(f))
+                {
+                    DateTime dt;
+                    if (DateTime.TryParse(File.ReadAllText(f).Trim(), out dt)) lastFetch = dt;
+                }
+                string s = Path.Combine(Core.DataDir, "subscribe.txt");
+                if (File.Exists(s))
+                {
+                    string[] ls = File.ReadAllLines(s);
+                    if (ls.Length > 0 && ls[0].Trim().Length > 8)
+                        SetSubUrl(ls[0].Trim(), ls.Length > 1 ? ls[1].Trim() : "");
+                }
+            }
+            catch (Exception ex) { Core.Log("读取本地记录失败: " + ex.Message); }
+        }
+
+        // ---------------- 优先连接地区 ----------------
+        // 只列免费节点里常见的地区：既能覆盖绝大多数线路，又不至于在列表里翻半天
+        static readonly string[] PreferCodes = new string[] {
+            "", "US", "JP", "SG", "HK", "TW", "KR", "DE", "GB", "NL", "CA", "FR", "AU", "RU", "TR", "IN" };
+
+        static string PreferLabel(string code)
+        {
+            if (code == null || code.Length == 0) return "不限 · 全球最快";
+            return CnName(code);
+        }
+
+        static string PreferCodeAt(int idx)
+        {
+            if (idx < 0 || idx >= PreferCodes.Length) return "";
+            return PreferCodes[idx];
+        }
+
+        void SyncPreferBox()
+        {
+            if (selPrefer == null) return;
+            int idx = Array.IndexOf(PreferCodes, set.PreferCountry == null ? "" : set.PreferCountry);
+            if (idx < 0) idx = 0;
+            if (selPrefer.SelectedIndex != idx) selPrefer.SelectedIndex = idx;
+        }
+
+        // 按「优先地区」挑最快节点并切过去；quiet=true 时只切不弹提示（启动自动选择用）
+        bool SwitchToPreferRegion(bool quiet)
+        {
+            string want = set.PreferCountry == null ? "" : set.PreferCountry;
+            Node best = null;
+            foreach (Node n in nodes)
+            {
+                if (want.Length > 0 && CountryOf(n) != want) continue;
+                if (best == null) { best = n; continue; }
+                if (n.SpeedKB > best.SpeedKB) best = n;
+                else if (n.SpeedKB == best.SpeedKB && n.Delay > 0 && (best.Delay <= 0 || n.Delay < best.Delay)) best = n;
+            }
+            if (best == null) return false;
+            if (!Core.SwitchNode(ctrlPort, GROUP, best.Name, "np")) return false;
+            currentNode = best.Name;
+            preferredNode = best.Name;
+            string label = want.Length == 0 ? "全球最快" : CnName(want) + " 最快";
+            SetHeroNode(best.Name, true, "127.0.0.1:" + port + " · " + label);
+            SetDelay(best.Delay);
+            if (!quiet)
+            {
+                Status("已按优先地区切到 " + label + "节点 " + Ui.Clean(best.Name), OK);
+                ShowToast("已切到 " + Ui.Clean(best.Name) + " · " + label, Ui.Accent);
+            }
+            Core.Log("优先地区选择: " + best.Name + "（" + label + "）");
+            return true;
+        }
+
+        // ---------------- 地区分组 ----------------
+        string CountryOf(Node n)
+        {
+            if (n == null || n.Name == null) return "其他";
+            string s = n.Name;
+            int i = s.IndexOf('-');
+            if (i > 0) s = s.Substring(0, i);
+            System.Text.StringBuilder b = new System.Text.StringBuilder();
+            foreach (char ch in s)
+            {
+                if (ch < 128) b.Append(ch);
+            }
+            s = b.ToString().Trim();
+            if (s.Length == 0) return "其他";
+            if (s.Length == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z') return s;
+            return "其他";
+        }
+
+        static readonly string[,] CNMAP = new string[,] {
+            {"DE","德国"},{"US","美国"},{"BR","巴西"},{"NL","荷兰"},{"GB","英国"},{"FR","法国"},
+            {"JP","日本"},{"SG","新加坡"},{"HK","香港"},{"TW","台湾"},{"KR","韩国"},{"CA","加拿大"},
+            {"AU","澳大利亚"},{"RU","俄罗斯"},{"IN","印度"},{"TR","土耳其"},{"IT","意大利"},
+            {"ES","西班牙"},{"SE","瑞典"},{"CH","瑞士"},{"AT","奥地利"},{"PL","波兰"},{"FI","芬兰"},
+            {"NO","挪威"},{"DK","丹麦"},{"IE","爱尔兰"},{"BE","比利时"},{"CZ","捷克"},{"UA","乌克兰"},
+            {"VN","越南"},{"TH","泰国"},{"MY","马来西亚"},{"ID","印尼"},{"PH","菲律宾"},
+            {"AE","阿联酋"},{"IL","以色列"},{"IR","伊朗"},{"MX","墨西哥"},{"AR","阿根廷"},
+            {"CL","智利"},{"ZA","南非"},{"EG","埃及"},{"NG","尼日利亚"},{"LT","立陶宛"},
+            {"LV","拉脱维亚"},{"EE","爱沙尼亚"},{"RO","罗马尼亚"},{"HU","匈牙利"},{"BG","保加利亚"},
+            {"XX","未知地区"},{"其他","其他"}
+        };
+
+        static string CnName(string code)
+        {
+            for (int i = 0; i < CNMAP.GetLength(0); i++)
+                if (CNMAP[i, 0] == code) return CNMAP[i, 1];
+            return code;
+        }
+
+        // 去掉名字里的表情符号/非 ASCII 字符，避免界面出现方框
+        static string AsciiName(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            System.Text.StringBuilder b = new System.Text.StringBuilder();
+            foreach (char ch in s)
+            {
+                if (ch < 128) b.Append(ch);
+            }
+            string r = b.ToString().Replace("  ", " ").Trim();
+            return r.Length == 0 ? s : r;
+        }
+
+        List<string> CountryList()
+        {
+            Dictionary<string, int> map = new Dictionary<string, int>();
+            List<string> order = new List<string>();
+            foreach (Node n in nodes)
+            {
+                string c = CountryOf(n);
+                if (!map.ContainsKey(c)) { map[c] = 0; order.Add(c); }
+                map[c]++;
+            }
+            order.Sort(delegate(string a, string b) { return map[b].CompareTo(map[a]); });
+            return order;
+        }
+
+        int CountOf(string code)
+        {
+            if (code == "全部") return nodes.Count;
+            int k = 0;
+            foreach (Node n in nodes) if (CountryOf(n) == code) k++;
+            return k;
+        }
+
+        void FillCountries()
+        {
+            if (cardCountry == null) return;
+            foreach (PillButton b in chipList) { cardCountry.Controls.Remove(b); b.Dispose(); }
+            chipList.Clear();
+
+            List<string> list = new List<string>();
+            list.Add("全部");
+            foreach (string c in CountryList())
+            {
+                if (list.Count >= 11) break;
+                list.Add(c);
+            }
+            if (countrySel != "全部" && !list.Contains(countrySel)) countrySel = "全部";
+
+            foreach (string c in list)
+            {
+                string code = c;
+                PillButton b = new PillButton();
+                b.Small = true;
+                b.Radius = 10f;
+                b.Text = code == "全部" ? ("全部地区  " + nodes.Count) : (CnName(code) + "  " + CountOf(code));
+                b.Style = (code == countrySel) ? PillButton.Kind.Primary : PillButton.Kind.Gray;
+                b.Click += delegate { SelectCountry(code); };
+                cardCountry.Controls.Add(b);
+                chipList.Add(b);
+            }
+            LayoutAll();
+        }
+
+        void SelectCountry(string code)
+        {
+            countrySel = code;
+            FillList();
+            UpdateFetchStat();
+            AutoPickCountry(code);
+        }
+
+        void AutoPickCountry(string code)
+        {
+            Node best = null;
+            foreach (Node n in nodes)
+            {
+                if (code != "全部" && CountryOf(n) != code) continue;
+                if (best == null) { best = n; continue; }
+                if (n.SpeedKB > best.SpeedKB) best = n;
+                else if (n.SpeedKB == best.SpeedKB && n.Delay > 0 && (best.Delay <= 0 || n.Delay < best.Delay)) best = n;
+            }
+            if (best == null) return;
+            string label = code == "全部" ? "全局最快" : (CnName(code) + " 最快");
+            preferredNode = best.Name;
+            if (kernelUp)
+            {
+                if (Core.SwitchNode(ctrlPort, GROUP, best.Name, "np"))
+                {
+                    currentNode = best.Name;
+                    SetHeroNode(best.Name, true, "127.0.0.1:" + port + " · " + label);
+                    SetDelay(best.Delay);
+                    Status("已切换到 " + label + "节点 " + best.Name, OK);
+                    ShowToast("已切换到 " + best.Name + " · " + label, Ui.Accent);
+                    Core.Log("按地区切换: " + best.Name + "（" + label + "）");
+                    FillList();
+                }
+            }
+            else
+            {
+                currentNode = best.Name;
+                SetHeroNode(best.Name, false, "已选定 " + label + "节点 · 点「启用代理」开始连接");
+                SetDelay(best.Delay);
+                ShowToast("已选定 " + best.Name + " · " + label, Ui.Accent);
+                FillList();
+            }
+        }
+
+        // ---------------- 手机订阅 ----------------
+        void RefreshSub()
+        {
+            try
+            {
+                SubServer.SetPayload(SubServer.Build(nodes));
+                if (subUrl.Length > 0) { SetSubUrl(subUrl, subNote); return; }
+                if (nodes.Count == 0) { SetSubUrl("", "还没有节点"); return; }
+                SetSubUrl("", "点「重新生成」上传一条外网订阅链接（72 小时有效）");
+            }
+            catch (Exception ex) { Core.Log("生成订阅失败: " + ex.Message); }
+        }
+
+        void UpdateFetchStat()
+        {
+            if (lbFetchStat == null) return;
+            double best = 0;
+            Node bn = null;
+            foreach (Node n in nodes) if (n.SpeedKB > best) { best = n.SpeedKB; bn = n; }
+            string s = "可用节点 " + nodes.Count;
+            if (nodes.Count > 0) s += " · " + CountryList().Count + " 个地区";
+            s += " · 最快 " + (bn == null ? "—" : Math.Round(best) + " KB/s");
+            lbFetchStat.Text = s;
+            if (lbNavFoot != null)
+                lbNavFoot.Text = "节点 " + nodes.Count + " 个\n自动切换 " + (autoSwitch ? "开" : "关") + (autoFollow ? " · 自动选择" : "");
+        }
+
+        // ---------------- 布局 ----------------
+        void LayoutClash(int w, int h)
+        {
+            int pad = Z(14);
+            int cw0 = w - pad;
+
+            // 窗口按钮
+            int bwid = Z(46), bhei = Z(32);
+            btnWinClose.SetBounds(w - bwid, Z(0), bwid, bhei);
+            btnWinMax.SetBounds(w - bwid * 2, Z(0), bwid, bhei);
+            btnWinMin.SetBounds(w - bwid * 3, Z(0), bwid, bhei);
+            btnWinClose.BringToFront(); btnWinMax.BringToFront(); btnWinMin.BringToFront();
+
+            // 侧边导航
+            cardNav.SetBounds(pad, Z(44), NAVW, h - Z(44) - pad);
+            logoNav.SetBounds(Z(14), Z(13), Z(40), Z(40));
+            lbBrand.SetBounds(Z(62), Z(13), NAVW - Z(72), Z(26));
+            lbNavCap.SetBounds(Z(16), Z(50), NAVW - Z(30), Z(16));
+            int ny = Z(72), nw = NAVW - Z(24), nh = Z(42);
+            navHome.SetBounds(Z(12), ny, nw, nh);
+            navNodes.SetBounds(Z(12), ny + Z(46), nw, nh);
+            navFetch.SetBounds(Z(12), ny + Z(92), nw, nh);
+            navSet.SetBounds(Z(12), ny + Z(138), nw, nh);
+            lbNavFoot.SetBounds(Z(16), cardNav.Height - Z(58), NAVW - Z(28), Z(44));
+            navHome.Style = page == 0 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
+            navNodes.Style = page == 1 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
+            navFetch.Style = page == 2 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
+            navSet.Style = page == 3 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
+
+            int x0 = pad + NAVW + Z(12);
+            int cw = w - x0 - pad;
+            if (cw < 260) return;
+
+            bool p0 = page == 0, p1 = page == 1, p2 = page == 2, p3 = page == 3;
+
+            // 各页可见性
+            cardHero.Visible = p0;
+            cardS1.Visible = p0; cardS2.Visible = p0; cardS3.Visible = p0;
+            cardCountry.Visible = p1;
+            cardList.Visible = p0 || p1;
+            cardFetch.Visible = p2;
+            cardSub.Visible = p2;
+            cardSrc.Visible = p2;   // 以前漏了这句：不在获取页时这张卡还留在左上角，压着侧栏
+            cardBar.Visible = p3;
+            lbStatus.Visible = p2; pb.Visible = p2; lbProgress.Visible = p2; lbFetchPct.Visible = p2;
+            cardLog.Visible = p2;
+            cardInv.Visible = invOpen && (p0 || p1);
+
+            if (p0)
+            {
+                cardHero.SetBounds(x0, Z(44), cw, Z(216));
+                chipState.SetBounds(Z(24), Z(16), Z(96), Z(26));
+                // 节点名按实际字体量高度往下排，避免高 DPI 或长名字时和下面那行地区信息压在一起
+                int nameH = Math.Max(Z(34), TextRenderer.MeasureText("US-01 国", lbNode.Font).Height + Z(6));
+                lbNode.SetBounds(Z(24), Z(46), cw - Z(330), nameH);
+                int sy = Z(46) + nameH + Z(2);
+                lbSub.SetBounds(Z(24), sy, cw - Z(330), Z(18));
+                int by = sy + Z(18) + Z(12);
+                btnPower.SetBounds(Z(24), by, Z(236), Z(56));
+                lbPowerHint.SetBounds(Z(24), by + Z(62), cw - Z(60), Z(18));
+                // 优先地区下拉放在大开关右边，标签与按钮顶部对齐、输入框与按钮底部对齐
+                int pfx = Z(24) + Z(236) + Z(28);
+                int pfw = Math.Min(Z(190), Math.Max(Z(132), cw - Z(292) - pfx - Z(12)));
+                lbPreferCap.SetBounds(pfx, by + Z(2), pfw, Z(18));
+                selPrefer.SetBounds(pfx, by + Z(23), pfw, Z(31));
+                lbSpeedNum.SetBounds(cw - Z(292), Z(12), Z(268), Z(50));
+                lbSpeedCap.SetBounds(cw - Z(292), Z(64), Z(268), Z(16));
+                lbSparkCap.SetBounds(cw - Z(292), Z(84), Z(268), Z(14));
+                lbSparkCap.Visible = false;
+                spark.SetBounds(cw - Z(292), Z(84), Z(268), Z(116));
+
+                int gap = Z(12);
+                int gy = Z(44) + Z(216) + Z(12);
+                int gw = (cw - gap * 2) / 3;
+                cardS1.SetBounds(x0, gy, gw, Z(86));
+                cardS2.SetBounds(x0 + gw + gap, gy, gw, Z(86));
+                cardS3.SetBounds(x0 + (gw + gap) * 2, gy, gw, Z(86));
+                for (int i = 0; i < 3; i++)
+                {
+                    Card c = i == 0 ? cardS1 : (i == 1 ? cardS2 : cardS3);
+                    Label cap = i == 0 ? lbS1Cap : (i == 1 ? lbS2Cap : lbS3Cap);
+                    Label val = i == 0 ? lbS1Val : (i == 1 ? lbS2Val : lbS3Val);
+                    cap.SetBounds(Z(18), Z(12), gw - Z(36), Z(20));
+                    val.SetBounds(Z(18), Z(34), gw - Z(36), Z(34));
+                    c.Invalidate();
+                }
+
+                int lt = gy + Z(86) + Z(12);
+                cardList.SetBounds(x0, lt, cw, Math.Max(Z(160), h - pad - lt));
+                LayoutListInner(cw);
+            }
+            else if (p1)
+            {
+                cardCountry.SetBounds(x0, Z(44), cw, Z(104));
+                LayoutChips(cw);
+                int lt = Z(156);
+                cardList.SetBounds(x0, lt, cw, Math.Max(Z(160), h - pad - lt));
+                LayoutListInner(cw);
+            }
+            else if (p2)
+            {
+                cardFetch.SetBounds(x0, Z(44), cw, Z(200));
+                lbFetchTitle.SetBounds(Z(24), Z(16), Z(260), Z(26));
+                btnFetchBig.SetBounds(Z(24), Z(50), Z(210), Z(58));
+                lbFetchTip.SetBounds(Z(252), Z(50), cw - Z(276), Z(58));
+                lbFetchStat.SetBounds(Z(24), Z(118), cw - Z(48), Z(22));
+                pb.Gradient = true;
+                pb.SetBounds(x0 + Z(24), Z(44) + Z(142), cw - Z(48) - Z(78), Z(20));
+                lbFetchPct.SetBounds(x0 + cw - Z(24) - Z(68), Z(44) + Z(138), Z(68), Z(28));
+                lbFetchPct.BackColor = Color.White;
+                lbStatus.SetBounds(x0 + Z(24), Z(44) + Z(166), cw - Z(48), Z(22));
+                lbProgress.SetBounds(x0 + Z(24), Z(44) + Z(188), cw - Z(48), Z(14));
+                lbStatus.BackColor = Color.White;
+                lbProgress.BackColor = Color.White;
+                pb.BackColor = Color.White;
+
+                cardLog.SetBounds(x0, Z(532), cw, Math.Max(Z(110), h - pad - Z(532)));
+                txtLog.SetBounds(Z(18), Z(12), Math.Max(Z(10), cw - Z(36)), Math.Max(Z(30), h - pad - Z(532) - Z(24)));
+
+                cardSub.SetBounds(x0, Z(256), cw, Z(120));
+                lbSubTitle.SetBounds(Z(18), Z(12), Z(320), Z(24));
+                fieldSub.SetBounds(Z(18), Z(42), cw - Z(36) - Z(152), Z(34));
+                txtSubUrl.SetBounds(Z(10), Z(9), Math.Max(Z(40), cw - Z(36) - Z(152) - Z(20)), Z(20));
+                btnCopySub.SetBounds(cw - Z(18) - Z(140), Z(40), Z(140), Z(38));
+                btnRegenSub.SetBounds(cw - Z(18) - Z(140), Z(82), Z(140), Z(28));
+                lbSubNote.SetBounds(Z(18), Z(84), Math.Max(Z(120), cw - Z(36) - Z(152)), Z(26));
+
+                cardSrc.SetBounds(x0, Z(388), cw, Z(132));
+                lbSrcT.SetBounds(Z(18), Z(12), Z(220), Z(24));
+                lbSrcNote2.SetBounds(Z(18), Z(36), Math.Max(Z(120), cw - Z(36)), Z(18));
+                boxSrc.SetBounds(Z(18), Z(58), Math.Max(Z(80), cw - Z(36) - Z(96)), Z(62));
+                txtSrcEdit.SetBounds(Z(8), Z(6), Math.Max(Z(40), cw - Z(36) - Z(96) - Z(18)), Z(50));
+                btnSrcApply.SetBounds(cw - Z(18) - Z(88), Z(58), Z(88), Z(34));
+            }
+            else if (p3)
+            {
+                int barH = Z(84);
+                cardBar.SetBounds(x0, h - pad - barH, cw, barH);
+                int x = Z(18);
+                lbPortTag.SetBounds(x, Z(26), Z(34), Z(30)); x += Z(38);
+                fieldBox.SetBounds(x, Z(26), Z(78), Z(30));
+                txtPort.SetBounds(Z(9), Z(6), Z(60), Z(20));
+                x += Z(96);
+                labelAuto.SetBounds(x, Z(26), Z(72), Z(30)); x += Z(74);
+                swAuto.SetBounds(x, Z(26), Z(51), Z(31)); x += Z(74);
+                labelSys.SetBounds(x, Z(26), Z(72), Z(30)); x += Z(74);
+                swSys.SetBounds(x, Z(26), Z(51), Z(31)); x += Z(74);
+                if (labelBoot != null) { labelBoot.SetBounds(x, Z(26), Z(72), Z(30)); x += Z(74); }
+                if (swBoot != null) swBoot.SetBounds(x, Z(26), Z(68), Z(31));
+            }
+
+            toast.SetBounds((w - Z(380)) / 2, h - Z(128), Z(380), Z(48));
+            toast.BringToFront();
+
+            LayoutInventory();
+            LayoutSettings();
+            Invalidate();
+        }
+
+        void LayoutListInner(int cw)
+        {
+            lbListCount.SetBounds(Z(22), Z(10), Z(392), Z(22));
+            if (labelAutoList != null) labelAutoList.SetBounds(Z(420), Z(10), Z(62), Z(22));
+            if (swAutoList != null) swAutoList.SetBounds(Z(488), Z(6), Z(51), Z(31));
+            if (lbListHint != null) lbListHint.Visible = false;
+            btnSortDelay.SetBounds(cw - Z(22) - Z(74), Z(8), Z(74), Z(28));
+            btnSortSpeed.SetBounds(cw - Z(22) - Z(74) - Z(8) - Z(74), Z(8), Z(74), Z(28));
+            if (btnRetest != null) btnRetest.SetBounds(cw - Z(22) - Z(74) - Z(8) - Z(74) - Z(8) - Z(96), Z(8), Z(96), Z(28));
+            lbListHint.SetBounds(cw - Z(22) - Z(74) - Z(8) - Z(74) - Z(8) - Z(96) - Z(8) - Z(120), Z(12), Z(116), Z(22));
+            int lh = cardList.Height;
+            nodeList.SetBounds(Z(8), Z(42), cw - Z(16), Math.Max(Z(60), lh - Z(52)));
+        }
+
+        void LayoutChips(int cw)
+        {
+            lbCountryCap.SetBounds(Z(18), Z(10), cw - Z(36), Z(20));
+            int x = Z(18), y = Z(36), maxW = cw - Z(36), rowH = Z(34);
+            foreach (PillButton b in chipList)
+            {
+                Size sz = TextRenderer.MeasureText(b.Text, b.Font);
+                int bw = sz.Width + 26;
+                if (x + bw > maxW && x > 18) { x = 18; y += rowH; }
+                b.SetBounds(x, y, bw, Z(30));
+                x += bw + 8;
+            }
+        }
+    }
+}
+
+
+
+
+
+

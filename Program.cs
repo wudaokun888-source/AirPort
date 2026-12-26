@@ -1,0 +1,2715 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace AirPort
+{
+    // 窗口左上角红黄绿圆点
+    class WinDot : Control
+    {
+        public Color Fill = Color.Gray;
+        public int Symbol = 0; // 1 减 2 加 3 叉
+        bool hover = false;
+
+        public WinDot()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            Size = new Size(13, 13);
+            Cursor = Cursors.Hand;
+            BackColor = Ui.Bg;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+            Color c = hover ? Ui.Lerp(Fill, Color.Black, 0.08f) : Fill;
+            using (SolidBrush b = new SolidBrush(c)) g.FillEllipse(b, 0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            if (hover)
+            {
+                using (Pen p = new Pen(Color.FromArgb(80, 0, 0, 0), 1.2f))
+                {
+                    float cx = Width / 2f, cy = Height / 2f, s = 2.6f;
+                    if (Symbol == 1) g.DrawLine(p, cx - s, cy, cx + s, cy);
+                    else if (Symbol == 2) { g.DrawLine(p, cx - s, cy, cx + s, cy); g.DrawLine(p, cx, cy - s, cx, cy + s); }
+                    else if (Symbol == 3) { g.DrawLine(p, cx - s, cy - s, cx + s, cy + s); g.DrawLine(p, cx + s, cy - s, cx - s, cy + s); }
+                }
+            }
+        }
+    }
+
+    public partial class MainForm : Form
+    {
+        // 兼容旧逻辑里的颜色名
+        static readonly Color BG = Ui.Bg;
+        static readonly Color CARD = Ui.CardBg;
+        static readonly Color LINE = Ui.Line;
+        static readonly Color TXT = Ui.Txt;
+        static readonly Color SUB = Ui.Sub;
+        static readonly Color ACC = Ui.Accent;
+        static readonly Color OK = Ui.Green;
+        static readonly Color WARN = Ui.Orange;
+
+        List<Node> nodes = new List<Node>();
+        string currentNode = "";
+        bool kernelUp = false;
+        bool busy = false;
+        bool autoSwitch = true;
+        bool autoFollow = false;   // 「自动选择」模式：始终跟随最快节点
+        Thread monitor;
+        volatile bool monitorRun = false;
+        DateTime cooldownUntil = DateTime.MinValue;
+        int port = 7897;
+        int ctrlPort = 9099;
+        int testPort = 17890;
+        int testCtrl = 17891;
+        const string GROUP = "PROXY";
+
+        Label lbState, lbNode, lbSub, lbSpeedNum, lbSpeedCap, lbStatus, lbProgress,
+              lbListCount, lbListHint, lbPortTag, labelAuto, labelSys, labelAutoList, labelBoot;
+        StatusChip chipState;
+        bool exiting = false;
+        bool trayTipShown = false;
+        PillButton btnFetch, btnStart, btnStop, btnOpen, btnLog;
+        ToggleSwitch swAuto, swSys, swAutoList, swBoot;
+        FieldBox fieldBox;
+        TextBox txtPort, txtLog;
+        NodeList nodeList;
+        LineProgress pb;
+        Card cardHero, cardBar, cardList, cardLog;
+        Toast toast;
+        WinButton btnWinMin, btnWinMax, btnWinClose;
+        IconButton btnGear;
+        bool maxed = false;
+        int lastFails = 0;
+        int tickCount = 0;
+        Rectangle restoreRect;
+        System.Windows.Forms.Timer fadeTimer, logTimer, dailyTimer, logFlushTimer;
+        readonly List<string> logPending = new List<string>();   // 待刷进日志框的行（见 AppendLog）
+
+        bool logOpen = false;
+        float logH = 0f;
+
+        DateTime lastFetch = DateTime.MinValue;
+        volatile bool fetching = false;
+        volatile bool fetchCancel = false;
+        volatile bool retesting = false;
+        HashSet<string> retestLive = new HashSet<string>();   // 正在测的节点
+        HashSet<string> retestFail = new HashSet<string>();   // 测完连不上的节点
+        bool quietList = false;
+        bool cancelPending = false;
+        string subUrl = "";
+        string subNote = "";
+
+        void CheckCancel()
+        {
+            if (fetchCancel) throw new Exception("__cancel__");
+        }
+
+        public MainForm()
+        {
+            Text = "AirPort";
+            ClientSize = new Size(Ui.Z(1200), Ui.Z(820));
+            MinimumSize = new Size(Ui.Z(1120), Ui.Z(780));
+            BackColor = BG;
+            ForeColor = Ui.Txt;
+            Font = Ui.F(9f, false);
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.None;
+            DoubleBuffered = true;
+            KeyPreview = true;
+
+            // 窗口按钮：Windows 风格，右上角
+            btnWinMin = new WinButton(); btnWinMin.Kind = 0;
+            btnWinMin.Click += delegate { WindowState = FormWindowState.Minimized; };
+            Controls.Add(btnWinMin);
+
+            btnWinMax = new WinButton(); btnWinMax.Kind = 1;
+            btnWinMax.Click += delegate { ToggleMax(); };
+            Controls.Add(btnWinMax);
+
+            btnWinClose = new WinButton(); btnWinClose.Kind = 2;
+            btnWinClose.Click += delegate { Close(); };
+            Controls.Add(btnWinClose);
+
+            btnGear = new IconButton();
+            btnGear.Click += delegate { ToggleSettings(); };
+            Controls.Add(btnGear);
+            BuildSettingsUI();
+
+            // 主信息卡
+            cardHero = new Card(); cardHero.Radius = 18f;
+            Controls.Add(cardHero);
+
+            lbState = Mk("●  未连接", 9f, true, Ui.Sub);
+            lbState.Visible = false;
+            cardHero.Controls.Add(lbState);
+
+            chipState = new StatusChip();
+            chipState.Text = "未连接";
+            chipState.Accent = Ui.Sub2;
+            cardHero.Controls.Add(chipState);
+
+            lbNode = Mk("未启动代理", 20f, true, Ui.Txt);
+            lbNode.AutoEllipsis = true;
+            cardHero.Controls.Add(lbNode);
+
+            lbSub = Mk("点左边的大按钮一键连上最快节点", 9f, false, Ui.Sub);
+            cardHero.Controls.Add(lbSub);
+
+            lbSpeedNum = Mk("0", 27f, true, Ui.Sub);
+            lbSpeedNum.TextAlign = ContentAlignment.MiddleRight;
+            cardHero.Controls.Add(lbSpeedNum);
+
+            lbSpeedCap = Mk("KB/s · 实时速度", 8.5f, false, Ui.Sub);
+            lbSpeedCap.TextAlign = ContentAlignment.MiddleRight;
+            cardHero.Controls.Add(lbSpeedCap);
+
+            // 操作卡
+            cardBar = new Card(); cardBar.Radius = 16f;
+            Controls.Add(cardBar);
+
+            btnFetch = new PillButton(); btnFetch.Text = "获取免费节点"; btnFetch.Style = PillButton.Kind.Primary; btnFetch.Radius = 11f;
+            btnFetch.SetBounds(18, 18, 128, 42);
+            btnFetch.Click += delegate { BeginFetch(); };
+            cardBar.Controls.Add(btnFetch);
+
+            btnStart = new PillButton(); btnStart.Text = "启动代理"; btnStart.Style = PillButton.Kind.Tinted; btnStart.Radius = 11f;
+            btnStart.SetBounds(154, 18, 100, 42);
+            btnStart.Click += delegate { StartProxy(); };
+            cardBar.Controls.Add(btnStart);
+
+            btnStop = new PillButton(); btnStop.Text = "停止"; btnStop.Style = PillButton.Kind.Gray; btnStop.Radius = 11f;
+            btnStop.SetBounds(262, 18, 72, 42);
+            btnStop.Click += delegate { StopProxy(true); };
+            cardBar.Controls.Add(btnStop);
+
+            btnOpen = new PillButton(); btnOpen.Text = "节点清单"; btnOpen.Style = PillButton.Kind.Plain; btnOpen.Radius = 11f; btnOpen.Small = true;
+            btnOpen.SetBounds(342, 18, 84, 42);
+            btnOpen.Click += delegate { ShowInventory(); };
+            cardBar.Controls.Add(btnOpen);
+
+            btnLog = new PillButton(); btnLog.Text = "运行日志"; btnLog.Style = PillButton.Kind.Plain; btnLog.Radius = 11f; btnLog.Small = true;
+            btnLog.SetBounds(434, 18, 84, 42);
+            btnLog.Click += delegate { ToggleLog(); };
+            cardBar.Controls.Add(btnLog);
+
+            swAuto = new ToggleSwitch(); swAuto.Checked = true;
+            swAuto.CheckedChanged += delegate
+            {
+                autoSwitch = swAuto.Checked;
+                if (swAutoList != null && swAutoList.Checked != autoSwitch) swAutoList.Checked = autoSwitch;
+                UpdateFetchStat();
+            };
+            cardBar.Controls.Add(swAuto);
+
+            swSys = new ToggleSwitch(); swSys.Checked = true;
+            // 勾掉开关必须立刻还原系统代理，否则代理已停但注册表还指着本机端口＝整机断网
+            swSys.CheckedChanged += delegate
+            {
+                try
+                {
+                    if (swSys.Checked)
+                    {
+                        // 设置里关掉「接管系统代理」时，顶栏手动打开就算明确授权：同步把设置项打开
+                        if (!set.TakeSystemProxy)
+                        {
+                            set.TakeSystemProxy = true;
+                            SaveSet();
+                            ApplySetToUI();
+                            Core.Log("顶栏打开系统代理，已同步开启「接管 Windows 系统代理」");
+                        }
+                        if (kernelUp) Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                    }
+                    else
+                    {
+                        Core.RestoreSystemProxy();
+                    }
+                    Core.Log("系统代理: " + (swSys.Checked ? "开" : "关（已还原系统网络设置）"));
+                }
+                catch (Exception ex) { Core.Log("切换系统代理失败: " + ex.Message); }
+            };
+            cardBar.Controls.Add(swSys);
+
+            labelAuto = Mk("自动切换", 9f, false, Ui.Txt); labelAuto.TextAlign = ContentAlignment.MiddleRight;
+            cardBar.Controls.Add(labelAuto);
+
+            labelSys = Mk("系统代理", 9f, false, Ui.Txt); labelSys.TextAlign = ContentAlignment.MiddleRight;
+            cardBar.Controls.Add(labelSys);
+
+            // 开机自启：底部常驻一格，不用进设置页翻
+            swBoot = new ToggleSwitch();
+            swBoot.CheckedChanged += delegate
+            {
+                if (set.AutoStart == swBoot.Checked) return;
+                set.AutoStart = swBoot.Checked;
+                SaveSet();
+                ApplyAutoStart();
+                ApplySetToUI();
+                ShowToast(swBoot.Checked ? "已开启开机自启" : "已关闭开机自启", swBoot.Checked ? Ui.Green : Ui.Sub);
+            };
+            cardBar.Controls.Add(swBoot);
+
+            labelBoot = Mk("开机自启", 9f, false, Ui.Txt); labelBoot.TextAlign = ContentAlignment.MiddleRight;
+            cardBar.Controls.Add(labelBoot);
+
+            lbPortTag = Mk("端口", 9f, false, Ui.Sub); lbPortTag.TextAlign = ContentAlignment.MiddleRight;
+            cardBar.Controls.Add(lbPortTag);
+
+            txtPort = new TextBox();
+            txtPort.Text = "7897";
+            txtPort.BorderStyle = BorderStyle.None;
+            txtPort.TextAlign = HorizontalAlignment.Center;
+            txtPort.BackColor = Color.FromArgb(242, 242, 247);
+            txtPort.ForeColor = Ui.Txt;
+            txtPort.Font = Ui.F(9.5f, false);
+            fieldBox = new FieldBox();
+            cardBar.Controls.Add(fieldBox);
+            fieldBox.Controls.Add(txtPort);
+
+            // 底部这条「端口」也要像设置页一样改完就存，不然改完点关闭缩到托盘就白改
+            txtPort.Leave += delegate
+            {
+                int np;
+                if (!int.TryParse((txtPort.Text ?? "").Trim(), out np) || np < 1 || np > 65535)
+                {
+                    txtPort.Text = set.Port.ToString();
+                    return;
+                }
+                if (np == set.Port) return;
+                set.Port = np;
+                SaveSet();
+                if (txtPortSet != null) txtPortSet.Text = np.ToString();
+                Core.Log("代理端口改为 " + np + "（下次启用代理生效）");
+                ShowToast("端口已保存为 " + np + "，下次启用代理生效", Ui.Green);
+            };
+
+            // 状态 + 进度
+            lbStatus = Mk("就绪 · 点「获取免费节点」开始", 9.5f, false, Ui.Sub);
+            lbStatus.BackColor = BG;
+            Controls.Add(lbStatus);
+
+            pb = new LineProgress();
+            pb.BackColor = BG;
+            Controls.Add(pb);
+
+            lbProgress = Mk("", 8.5f, false, Ui.Sub2);
+            lbProgress.BackColor = BG;
+            Controls.Add(lbProgress);
+
+            // 节点卡
+            cardList = new Card(); cardList.Radius = 16f;
+            Controls.Add(cardList);
+
+            lbListCount = Mk("可用节点", 10.5f, true, Ui.Txt);
+            cardList.Controls.Add(lbListCount);
+
+            lbListHint = Mk("双击节点可手动切换", 8.5f, false, Ui.Sub);
+            lbListHint.TextAlign = ContentAlignment.MiddleRight;
+            lbListHint.Visible = false;
+            cardList.Controls.Add(lbListHint);
+
+            labelAutoList = Mk("自动切换", 9f, false, Ui.Sub);
+            labelAutoList.TextAlign = ContentAlignment.MiddleRight;
+            cardList.Controls.Add(labelAutoList);
+
+            swAutoList = new ToggleSwitch(); swAutoList.Checked = true;
+            swAutoList.CheckedChanged += delegate
+            {
+                autoSwitch = swAutoList.Checked;
+                if (swAuto != null && swAuto.Checked != autoSwitch) swAuto.Checked = autoSwitch;
+                Core.Log("自动切换: " + (autoSwitch ? "开" : "关"));
+                UpdateFetchStat();
+            };
+            cardList.Controls.Add(swAutoList);
+
+            nodeList = new NodeList();
+            nodeList.RowActivated += delegate { ManualSwitch(); };
+            cardList.Controls.Add(nodeList);
+
+            // 日志卡
+            cardLog = new Card(); cardLog.Radius = 16f;
+            Controls.Add(cardLog);
+
+            txtLog = new TextBox();
+            txtLog.Multiline = true;
+            txtLog.ReadOnly = true;
+            txtLog.ScrollBars = ScrollBars.Vertical;
+            txtLog.BackColor = Color.White;
+            txtLog.ForeColor = Color.FromArgb(120, 120, 128);
+            txtLog.BorderStyle = BorderStyle.None;
+            txtLog.Font = new Font("Consolas", 8.5F);
+            cardLog.Controls.Add(txtLog);
+
+            BuildHome();
+
+            toast = new Toast();
+            Controls.Add(toast);
+
+            BuildClash();
+
+            Core.OnLog = delegate(string s) { AppendLog(s); };
+            LoadRecentLog();
+            FormClosing += delegate(object s0, FormClosingEventArgs e0)
+            {
+                if (!exiting && set.CloseToTray)
+                {
+                    e0.Cancel = true;
+                    HideToTray();
+                    return;
+                }
+                monitorRun = false;
+                try { Core.RestoreSystemProxy(); } catch { }
+                try { Core.StopKernel(); } catch { }
+                try { Core.LogFlush(); } catch { }      // 日志是攒着写的，关窗前把最后几行落盘
+                try { if (tray != null) tray.Visible = false; } catch { }
+            };
+
+            logTimer = new System.Windows.Forms.Timer(); logTimer.Interval = 15;
+            logTimer.Tick += delegate
+            {
+                float target = logOpen ? 158f : 0f;
+                float d = target - logH;
+                if (Math.Abs(d) < 2f) { logH = target; logTimer.Stop(); }
+                else logH += d * 0.28f;
+                LayoutAll();
+            };
+
+            logFlushTimer = new System.Windows.Forms.Timer(); logFlushTimer.Interval = 200;
+            logFlushTimer.Tick += delegate { FlushLogBox(); };
+            logFlushTimer.Start();
+
+            fadeTimer = new System.Windows.Forms.Timer(); fadeTimer.Interval = 15;
+            fadeTimer.Tick += delegate
+            {
+                Opacity += 0.09;
+                if (Opacity >= 1.0) { Opacity = 1.0; fadeTimer.Stop(); }
+            };
+
+            Load += delegate
+            {
+                LayoutAll();
+                Opacity = 0.2;
+                fadeTimer.Start();
+                LoadLastResult();
+                LoadSet();
+                Core.CleanOldLogs();          // 按「日志保留天数」清掉过期的滚动日志
+                // 程序可能被挪过位置（换安装目录、从旧目录升级），开机自启的注册表项要跟着刷新，
+                // 否则自启指向一个已经不存在的 exe，用户以为开了自启却没反应
+                if (set.AutoStart) ApplyAutoStart();
+
+                // 启动体检订阅源：内置源挂了要能自己找新的补上，保证抓取时手里有 16~20 个可用源。
+                // 放后台线程做，不挡界面；体检结果写进 sources.json，下次启动也能直接拿来用。
+                bool uiCheckModeStartup = Environment.GetCommandLineArgs().Length > 1 && Environment.GetCommandLineArgs()[1] == "--uicheck";
+                if (!uiCheckModeStartup)
+                {
+                    Thread chk = new Thread(new ThreadStart(delegate
+                    {
+                        try
+                        {
+                            Core.Log("====== 订阅源体检开始（目标 16~20 个可用）======");
+                            string note = Core.CheckSources(delegate(int done, int total)
+                            {
+                                Safe(delegate { Status("正在体检订阅源 " + done + "/" + total, TXT); });
+                            });
+                            Core.Log("订阅源体检结果：" + note);
+                            Safe(delegate
+                            {
+                                Status("订阅源：" + note, TXT);
+                            });
+                            if (Core.ActiveSources.Count < Core.SourcesMin)
+                                Safe(delegate { ShowToast("可用订阅源只有 " + Core.ActiveSources.Count + " 个，已把备用池试完", Ui.Orange); });
+                        }
+                        catch (Exception ex) { Core.Log("订阅源体检异常: " + ex.Message); }
+                    }));
+                    chk.IsBackground = true;
+                    chk.Start();
+                }
+                LoadMeta();
+                RefreshSub();
+                txtPort.Text = set.Port.ToString();
+                if (set.AutoProxy) swSys.Checked = true;
+                // 启动后自动检查新版本：只查不装，发现新版本先问用户
+                AutoCheckUpdateOnce();
+                if (Environment.GetCommandLineArgs().Length > 1 && Environment.GetCommandLineArgs()[1] == "--uicheck")
+                {
+                    // 界面链路自检。之前这套代码在启动流程里被单实例闸门挡住：已经有实例在跑时，
+                    // --uicheck 直接 return 0 退出，一条日志都不写，看着像"通过"，其实什么都没测。
+                    // 现在：--uicheck 绕过单实例闸门（见 Main），并且自己写 uicheck.log、用退出码表示结果。
+                    bool pass = true;
+                    Action<string> ck = delegate(string line)
+                    {
+                        Core.Log("[uicheck] " + line);
+                        try { File.AppendAllText(Path.Combine(Core.DataDir, "uicheck.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + line + "\r\n"); }
+                        catch { }
+                    };
+                    try { File.WriteAllText(Path.Combine(Core.DataDir, "uicheck.log"), ""); } catch { }
+                    Func<bool> proxyAlive = delegate
+                    {
+                        try
+                        {
+                            HttpWebRequest r = (HttpWebRequest)WebRequest.Create("https://www.gstatic.com/generate_204");
+                            r.Proxy = new WebProxy("127.0.0.1:" + set.Port);
+                            r.Timeout = 6000;
+                            r.ReadWriteTimeout = 6000;
+                            using (HttpWebResponse resp = (HttpWebResponse)r.GetResponse())
+                            {
+                                return (int)resp.StatusCode == 204;
+                            }
+                        }
+                        catch { return false; }
+                    };
+
+                    System.Windows.Forms.Timer st = new System.Windows.Forms.Timer();
+                    st.Interval = 2500;
+                    st.Tick += delegate(object s1, EventArgs e1)
+                    {
+                        st.Stop();
+                        ck("阶段1 初始 autoSwitch=" + autoSwitch + " 列表开关=" + (swAutoList != null && swAutoList.Checked));
+                        ApplyAutoSelect();
+                        ck("阶段2 自动选择后 autoSwitch=" + autoSwitch + " 列表开关=" + (swAutoList != null && swAutoList.Checked) + " 设置页开关=" + (swAuto != null && swAuto.Checked));
+                        if (!autoSwitch) pass = false;
+                        PowerClick();
+                        ck("阶段3 已调用启用代理");
+                        System.Windows.Forms.Timer st2 = new System.Windows.Forms.Timer();
+                        st2.Interval = 22000;
+                        st2.Tick += delegate(object s2, EventArgs e2)
+                        {
+                            st2.Stop();
+                            bool alive = proxyAlive();
+                            ck("阶段4 kernelUp=" + kernelUp + " 当前节点=" + currentNode + " 代理 204=" + alive);
+                            if (!kernelUp || !alive) pass = false;
+                            nodeList.SelectRow(1);
+                            ManualSwitch();
+                            ck("阶段5 切节点后 autoSwitch=" + autoSwitch + " 列表开关=" + (swAutoList != null && swAutoList.Checked) + " 设置页开关=" + (swAuto != null && swAuto.Checked));
+                            PowerClick();
+                            ck("阶段6 已调用停止代理");
+                            System.Windows.Forms.Timer st3 = new System.Windows.Forms.Timer();
+                            st3.Interval = 9000;
+                            st3.Tick += delegate(object s3, EventArgs e3)
+                            {
+                                st3.Stop();
+                                string srv;
+                                bool pointLocal = Core.SystemProxyPointsToLocal(out srv);
+                                bool kernelGone = true;
+                                try
+                                {
+                                    foreach (System.Diagnostics.Process pr in System.Diagnostics.Process.GetProcessesByName("mihomo")) kernelGone = false;
+                                }
+                                catch { }
+                                ck("阶段7 停止后 系统代理仍指向本机=" + pointLocal + " server=" + srv + " 内核已退出=" + kernelGone);
+                                if (pointLocal || !kernelGone) pass = false;
+
+                                // 阶段8：设置项必须改完立刻落盘，并且真的影响到生成的配置
+                                // （以前必须点「保存设置」，点关闭直接缩托盘，改动等于白改）
+                                bool oldDomestic = set.DomesticDirect;
+                                ApplySetToUI();
+                                swDomestic.Checked = !oldDomestic;
+                                System.Threading.Thread.Sleep(600);
+                                string js2 = Core.LoadSettings();
+                                bool savedNow = js2 != null && js2.IndexOf("\"DomesticDirect\":" + (!oldDomestic ? "true" : "false")) >= 0;
+                                ck("阶段8 切换国内直连开关后 settings.json 立即落盘=" + savedNow);
+                                if (!savedNow) pass = false;
+                                SaveAliveFile();
+                                string yaml = "";
+                                try { yaml = File.ReadAllText(Path.Combine(Core.DataDir, "clash.yaml")); } catch { }
+                                bool hasGeo = yaml.IndexOf("GEOSITE,cn") >= 0;
+                                bool expectGeo = !oldDomestic;   // 切换后若国内直连被打开，配置里才有 GEOSITE,cn
+                                ck("阶段8 生成的 clash.yaml 国内直连生效=" + (hasGeo == expectGeo) + "（含 GEOSITE,cn=" + hasGeo + "）");
+                                if (hasGeo != expectGeo) pass = false;
+                                // 复原，别把用户的设置改坏
+                                swDomestic.Checked = oldDomestic;
+                                System.Threading.Thread.Sleep(400);
+                                SaveAliveFile();
+                                ck("阶段8 已复原国内直连=" + set.DomesticDirect);
+
+                                // 阶段9：1.18 新增的设置项必须真的生效，不是摆着好看的开关
+                                // 9a 端口占用避让：占住一个端口，必须换到别的空闲端口
+                                int busyPort = 0;
+                                System.Net.Sockets.TcpListener blocker = null;
+                                try
+                                {
+                                    for (int bp = 38000; bp < 38100 && blocker == null; bp++)
+                                    {
+                                        try
+                                        {
+                                            blocker = new System.Net.Sockets.TcpListener(IPAddress.Any, bp);
+                                            blocker.Start();
+                                            busyPort = bp;
+                                        }
+                                        catch { blocker = null; }
+                                    }
+                                    int alt = busyPort > 0 ? EnsurePortFree(busyPort) : -1;
+                                    bool okPort = busyPort > 0 && alt != busyPort && !PortFree(busyPort) && PortFree(alt);
+                                    ck("阶段9a 端口占用避让：占住 " + busyPort + " → 自动改用 " + alt + " 可用=" + okPort);
+                                    if (!okPort) pass = false;
+                                }
+                                catch (Exception ex) { ck("阶段9a 异常 " + ex.Message); pass = false; }
+                                finally { if (blocker != null) { try { blocker.Stop(); } catch { } } }
+
+                                // 9b 协议白名单 + 排除关键词必须真的筛掉节点
+                                string oldAllow = set.ProtocolAllow, oldEx = set.ExcludeWords;
+                                try
+                                {
+                                    List<Node> fake = new List<Node>();
+                                    fake.Add(new Node()); fake[0].Name = "US-01"; fake[0].Type = "ss"; fake[0].Server = "1.1.1.1";
+                                    fake.Add(new Node()); fake[1].Name = "HK-02"; fake[1].Type = "vmess"; fake[1].Server = "2.2.2.2";
+                                    fake.Add(new Node()); fake[2].Name = "剩余流量-HK"; fake[2].Type = "ss"; fake[2].Server = "3.3.3.3";
+                                    set.ProtocolAllow = "ss";
+                                    set.ExcludeWords = "剩余流量";
+                                    int drop;
+                                    List<Node> kept = FilterNodes(fake, out drop);
+                                    bool okFilter = kept.Count == 1 && kept[0].Name == "US-01" && drop == 2;
+                                    ck("阶段9b 协议白名单 ss + 排除「剩余流量」：剩 " + kept.Count + " 个（US-01）、滤掉 " + drop + " 个 → " + okFilter);
+                                    if (!okFilter) pass = false;
+                                }
+                                catch (Exception ex) { ck("阶段9b 异常 " + ex.Message); pass = false; }
+                                finally { set.ProtocolAllow = oldAllow; set.ExcludeWords = oldEx; }
+
+                                // 9c 新增设置项要能落盘并被下次启动读到
+                                try
+                                {
+                                    int oldLv = set.LogLevel, oldDays = set.LogDays, oldStrikes = set.SwitchStrikes;
+                                    string oldSm = set.SwitchMode;
+                                    set.LogLevel = 3; set.LogDays = 9; set.SwitchStrikes = 3; set.SwitchMode = "failover";
+                                    SaveSet();
+                                    string js3 = Core.LoadSettings();
+                                    bool okSave = js3 != null && js3.IndexOf("\"LogLevel\":3") >= 0 && js3.IndexOf("\"LogDays\":9") >= 0
+                                                  && js3.IndexOf("\"SwitchStrikes\":3") >= 0 && js3.IndexOf("\"failover\"") >= 0;
+                                    ck("阶段9c 新增设置项落盘（日志级别/保留天数/连续次数/切换策略）=" + okSave);
+                                    if (!okSave) pass = false;
+                                    set.LogLevel = oldLv; set.LogDays = oldDays; set.SwitchStrikes = oldStrikes; set.SwitchMode = oldSm;
+                                    SaveSet();
+                                }
+                                catch (Exception ex) { ck("阶段9c 异常 " + ex.Message); pass = false; }
+
+                                ck("结论=" + (pass ? "通过" : "失败"));
+                                Core.LogFlush();
+                                Environment.Exit(pass ? 0 : 1);
+                            };
+                            st3.Start();
+                        };
+                        st2.Start();
+                    };
+                    st.Start();
+                }
+
+                // 结果超过 12 小时就在后台自动更新一次（旧节点先可用，点启用代理会立即放弃更新）
+                // --uicheck 自检期间不自动抓取：抓取会占住测速内核，把「启用代理」这一步搅黄，
+                // 以前因此出现假失败（阶段4 kernelUp=False），跟真实功能无关。
+                bool uiCheckMode = Environment.GetCommandLineArgs().Length > 1
+                                   && Environment.GetCommandLineArgs()[1] == "--uicheck";
+                bool stale = lastFetch == DateTime.MinValue || DateTime.Now.Subtract(lastFetch).TotalHours >= 12;
+                if (uiCheckMode) { }
+                else if (set.AutoFetch) { BeginFetch(); }
+                else if (stale)
+                {
+                    string tip = lastFetch == DateTime.MinValue ? "还没有可用节点，正在自动抓取并筛选…"
+                        : "上次筛选已超过 12 小时，正在后台更新节点（现有 " + nodes.Count + " 个仍可用）";
+                    Status(tip, WARN);
+                    ShowToast("节点结果已过期，后台自动更新中", Ui.Accent);
+                    BeginFetch();
+                }
+            };
+            Resize += delegate { LayoutAll(); };
+        }
+
+        // 布局缩放：设计像素 → 实际像素。K=1 时原样返回，高 DPI 屏上整体等比放大
+        static int Z(float v) { return Ui.Z(v); }
+        static float Zf(float v) { return Ui.Zf(v); }
+
+        Label Mk(string text, float size, bool bold, Color c)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.ForeColor = c;
+            l.BackColor = Color.White;
+            l.Font = Ui.F(size, bold);
+            l.AutoSize = false;
+            return l;
+        }
+
+        // ---------------- 窗口外壳 ----------------
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int pref = 2;
+                DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
+            }
+            catch { }
+        }
+
+        const int WM_NCHITTEST = 0x84;
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x8001)   // 第二个实例发来的「把窗口叫出来」
+            {
+                try { ShowFromTray(); } catch { }
+                return;
+            }
+            base.WndProc(ref m);
+            if (m.Msg != WM_NCHITTEST || m.Result.ToInt32() != 1) return;
+            long lp = m.LParam.ToInt64();
+            int sx = unchecked((short)(lp & 0xFFFF));
+            int sy = unchecked((short)((lp >> 16) & 0xFFFF));
+            Point p = PointToClient(new Point(sx, sy));
+            int edge = 6;
+            bool L = p.X <= edge, R = p.X >= ClientSize.Width - edge, T = p.Y <= edge, B = p.Y >= ClientSize.Height - edge;
+            int hit = 0;
+            if (T && L) hit = 13; else if (T && R) hit = 14;
+            else if (B && L) hit = 16; else if (B && R) hit = 17;
+            else if (L) hit = 10; else if (R) hit = 11;
+            else if (T) hit = 12; else if (B) hit = 15;
+            else if (p.Y <= 52) hit = 2;
+            if (hit != 0) m.Result = (IntPtr)hit;
+        }
+
+        void ToggleMax()
+        {
+            if (!maxed)
+            {
+                restoreRect = Bounds;
+                Rectangle wa = Screen.FromControl(this).WorkingArea;
+                Bounds = wa;
+                maxed = true;
+            }
+            else
+            {
+                Bounds = restoreRect;
+                maxed = false;
+            }
+            btnWinMax.Maximized = maxed;
+            btnWinMax.Invalidate();
+            LayoutAll();
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush b = new SolidBrush(BG)) g.FillRectangle(b, ClientRectangle);
+            Ui.Text(g, "AirPort", Ui.F(9.5f, true), Ui.Txt, 20, 12);
+            base.OnPaint(e);
+        }
+
+        void LayoutAll()
+        {
+            int w = ClientSize.Width, h = ClientSize.Height;
+            btnGear.Visible = false;
+            LayoutClash(w, h);
+            return;
+#if false
+            int pad = 22, cw = w - pad * 2;
+            if (cw < 200) return;
+
+            int bwid = 46, bhei = 32;
+            btnWinClose.SetBounds(w - bwid, 0, bwid, bhei);
+            btnWinMax.SetBounds(w - bwid * 2, 0, bwid, bhei);
+            btnWinMin.SetBounds(w - bwid * 3, 0, bwid, bhei);
+            btnGear.SetBounds(w - bwid * 3 - 36, 2, 30, 28);
+            btnWinClose.BringToFront(); btnWinMax.BringToFront(); btnWinMin.BringToFront(); btnGear.BringToFront();
+
+            // ---- 主卡：状态 + 节点 + 速度 + 曲线 ----
+            int heroH = 176;
+            cardHero.SetBounds(pad, 48, cw, heroH);
+            lbState.SetBounds(26, 18, 220, 20);
+            lbNode.SetBounds(26, 40, cw - 320, 36);
+            lbSub.SetBounds(26, 78, cw - 320, 22);
+            lbSpeedNum.SetBounds(cw - 276, 26, 250, 48);
+            lbSpeedCap.SetBounds(cw - 276, 74, 250, 20);
+            lbSparkCap.SetBounds(26, 104, 220, 18);
+            spark.SetBounds(24, 122, cw - 48, heroH - 136);
+
+            // ---- 三块小指标卡 ----
+            int gy = 48 + heroH + 12;
+            int gGap = 12;
+            int gw = (cw - gGap * 2) / 3;
+            cardS1.SetBounds(pad, gy, gw, 84);
+            cardS2.SetBounds(pad + gw + gGap, gy, gw, 84);
+            cardS3.SetBounds(pad + (gw + gGap) * 2, gy, gw, 84);
+            for (int i = 0; i < 3; i++)
+            {
+                Card c = i == 0 ? cardS1 : (i == 1 ? cardS2 : cardS3);
+                Label cap = i == 0 ? lbS1Cap : (i == 1 ? lbS2Cap : lbS3Cap);
+                Label val = i == 0 ? lbS1Val : (i == 1 ? lbS2Val : lbS3Val);
+                cap.SetBounds(18, 14, gw - 36, 20);
+                val.SetBounds(18, 36, gw - 36, 32);
+                c.Invalidate();
+            }
+
+            // ---- 操作条 ----
+            int barY = gy + 96;
+            cardBar.SetBounds(pad, barY, cw, 78);
+            int right = cw - 12;
+            int x = right - 398;
+            lbPortTag.SetBounds(x, 24, 38, 30); x += 42;
+            fieldBox.SetBounds(x, 24, 78, 30);
+            txtPort.SetBounds(9, 6, 60, 20);
+            x += 84;
+            labelAuto.SetBounds(x, 24, 72, 31); x += 78;
+            swAuto.SetBounds(x, 24, 51, 31); x += 65;
+            labelSys.SetBounds(x, 24, 72, 31); x += 78;
+            swSys.SetBounds(x, 24, 51, 31);
+
+            // ---- 状态 + 进度 ----
+            int stY = barY + 92;
+            lbStatus.SetBounds(pad + 2, stY, cw - 4, 20);
+            pb.SetBounds(pad + 2, stY + 26, cw - 4, 6);
+            lbProgress.SetBounds(pad + 2, stY + 38, cw - 4, 18);
+
+            // ---- 节点列表 ----
+            int top = stY + 62;
+            int gap = logH > 1f ? 8 : 0;
+            int listH = h - pad - (int)logH - gap - top;
+            if (listH < 150) listH = 150;
+            cardList.SetBounds(pad, top, cw, listH);
+            lbListCount.SetBounds(22, 12, 392, 22);
+            if (labelAutoList != null) labelAutoList.SetBounds(420, 12, 62, 22);
+            if (swAutoList != null) swAutoList.SetBounds(488, 8, 51, 27);
+            btnSortDelay.SetBounds(cw - 22 - 74, 8, 74, 28);
+            btnSortSpeed.SetBounds(cw - 22 - 74 - 8 - 74, 8, 74, 28);
+            lbListHint.SetBounds(cw - 22 - 74 - 8 - 74 - 8 - 240, 12, 236, 22);
+            nodeList.SetBounds(8, 44, cw - 16, listH - 56);
+
+            cardLog.SetBounds(pad, top + listH + 8, cw, (int)logH);
+            cardLog.Visible = logH > 4f;
+            txtLog.SetBounds(18, 12, Math.Max(10, cw - 36), Math.Max(10, (int)logH - 24));
+
+            toast.SetBounds((w - 380) / 2, 60, 380, 48);
+            toast.BringToFront();
+
+            LayoutSettings();
+            LayoutInventory();
+            Invalidate();
+#endif
+        }
+
+        // 启动后自动查一次新版本（设置里可关）。只提示不偷偷装，点确认才走更新流程。
+        void AutoCheckUpdateOnce()
+        {
+            if (!set.AutoCheckUpdate) return;
+            if (Environment.GetCommandLineArgs().Length > 1) return;   // 自检 / 截图模式不联网查版本
+            Thread t = new Thread(new ThreadStart(delegate
+            {
+                Thread.Sleep(9000);
+                string why = "", v = "";
+                try { v = Updater.Check(out why); }
+                catch (Exception ex) { why = ex.Message; }
+                if (v == null || v.Length == 0) { Core.Log("自动检查更新失败：" + why); return; }
+                if (!Updater.IsNewer(v, Updater.Version)) { Core.Log("自动检查更新：已是最新版 " + v); return; }
+                Core.Log("自动检查更新：发现新版本 " + v + "（当前 " + Updater.Version + "）");
+                Safe(delegate
+                {
+                    if (lbVerUpd != null) lbVerUpd.Text = "发现新版本 " + v;
+                    if (MessageBox.Show(this, "发现电脑端新版本 " + v + "（当前 " + Updater.Version + "）。\n\n" +
+                            "下载完成后会替换当前程序并自动重启，设置与节点都保留。\n现在更新？",
+                            "AirPort 更新", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.OK)
+                        RunUpdateDownload(v);
+                });
+            }));
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void ToggleLog()
+        {
+            logOpen = !logOpen;
+            btnLog.Text = logOpen ? "收起日志" : "运行日志";
+            logTimer.Start();
+
+            // 每天固定时刻自动更新节点（默认 20:00），常驻托盘也会执行
+            dailyTimer = new System.Windows.Forms.Timer();
+            dailyTimer.Interval = 60000;
+            string dailyDone = "";
+            dailyTimer.Tick += delegate
+            {
+                DateTime dn = DateTime.Now;
+                // 每 N 小时一轮（0 = 不用这条），按上次抓取时间算，切换设置后立刻按新周期判断
+                if (set.UpdateEveryH > 0)
+                {
+                    DateTime last = lastFetch;
+                    if (last == DateTime.MinValue) last = DateTime.Now;
+                    if (dn.Subtract(last).TotalHours < set.UpdateEveryH) return;
+                    if (fetching || busy) return;
+                    Core.Log("已到定时更新周期（每 " + set.UpdateEveryH + " 小时），开始更新节点");
+                    BeginFetch();
+                    return;
+                }
+                if (!set.DailyFetch) return;
+                if (dn.Hour != set.DailyHour) return;
+                string key = dn.ToString("yyyy-MM-dd");
+                if (dailyDone == key) return;
+                if (fetching || busy) return;
+                dailyDone = key;
+                Core.Log("已到每日自动更新时间（" + set.DailyHour + ":00），开始更新节点");
+                BeginFetch();
+            };
+            dailyTimer.Start();
+        }
+
+        // ---------------- 旧逻辑依赖的小工具 ----------------
+        // 启动时把最近 40 行历史日志灌进日志框，方便回看上一次都做了什么
+        void LoadRecentLog()
+        {
+            try
+            {
+                if (!File.Exists(Core.LogPath)) return;
+                string[] all = File.ReadAllLines(Core.LogPath, Encoding.UTF8);
+                if (all.Length == 0) return;
+                int start = Math.Max(0, all.Length - 40);
+                StringBuilder sb2 = new StringBuilder();
+                for (int i = start; i < all.Length; i++) sb2.AppendLine(all[i]);
+                txtLog.Text = sb2.ToString();
+                txtLog.SelectionStart = txtLog.TextLength;
+                txtLog.ScrollToCaret();
+            }
+            catch { }
+        }
+
+        static string Elapsed(DateTime t0)
+        {
+            double sec = DateTime.Now.Subtract(t0).TotalSeconds;
+            if (sec < 1) return "不到 1 秒";
+            if (sec < 60) return ((int)sec) + " 秒";
+            return ((int)(sec / 60)) + " 分 " + ((int)(sec % 60)) + " 秒";
+        }
+
+        void Safe(Action a)
+        {
+            if (InvokeRequired) BeginInvoke(a); else a();
+        }
+
+        void AppendLog(string s)
+        {
+            // 日志可能每秒几百行（每个节点都要记一条）：一行一次 AppendText + ScrollToCaret 是整段文本重排，
+            // 界面会明显发卡。先攒起来，由 logFlushTimer 每 200 毫秒整批刷一次。
+            lock (logPending)
+            {
+                logPending.Add(s);
+                if (logPending.Count > 4000) logPending.RemoveRange(0, logPending.Count - 4000);
+            }
+        }
+
+        void FlushLogBox()
+        {
+            string batch = null;
+            lock (logPending)
+            {
+                if (logPending.Count == 0) return;
+                batch = string.Join("\r\n", logPending.ToArray());
+                logPending.Clear();
+            }
+            if (txtLog == null || txtLog.IsDisposed) return;
+            if (txtLog.TextLength > 60000) txtLog.Text = txtLog.Text.Substring(txtLog.TextLength - 30000);
+            txtLog.AppendText(batch + "\r\n");
+            txtLog.SelectionStart = txtLog.TextLength;
+            txtLog.ScrollToCaret();
+        }
+
+        void Status(string s, Color? c)
+        {
+            Safe(delegate
+            {
+                lbStatus.Text = s;
+                lbStatus.ForeColor = c.HasValue ? c.Value : Ui.Sub;
+            });
+        }
+
+        void SetHeroNode(string name, bool connected, string sub)
+        {
+            Safe(delegate
+            {
+                lbNode.Text = Ui.Clean(name);
+                string region = RegionOf(name);
+                lbSub.Text = region.Length > 0 ? (region + " · " + sub) : sub;
+                lbState.Text = connected ? "●  已连接" : "●  未连接";
+                lbState.ForeColor = connected ? Ui.Green : Ui.Sub;
+                if (chipState != null)
+                {
+                    chipState.Text = connected ? "已连接" : "未连接";
+                    chipState.Accent = connected ? Ui.Green : Ui.Sub;
+                }
+            });
+        }
+
+        void SetHeroSpeed(string text, Color c)
+        {
+            Safe(delegate
+            {
+                lbSpeedNum.Text = text;
+                lbSpeedNum.ForeColor = c;
+            });
+        }
+
+        void ShowToast(string s, Color kind)
+        {
+            Safe(delegate { toast.Show(s, kind, 2400); });
+        }
+
+        void LoadLastResult()
+        {
+            try
+            {
+                List<Node> last = Core.LoadNodes(Path.Combine(Core.DataDir, "saved-nodes.txt"));
+                if (last.Count == 0) return;
+                foreach (Node n in last)
+                {
+                    string clean = AsciiName(n.Name);
+                    if (clean != n.Name) { n.Name = clean; n.Block = Core.RetagBlock(n.Block, clean); }
+                }
+                nodes = last;
+                FillList();
+                Status("已载入上次筛选的 " + nodes.Count + " 个节点，点「启用代理」即可连上最快节点", Sub4());
+                Core.Log("载入上次结果 " + nodes.Count + " 个节点");
+            }
+            catch (Exception ex) { Core.Log("载入上次结果失败: " + ex.Message); }
+        }
+
+        static Color Sub4() { return Ui.Sub; }
+
+        // ---------------- 抓取 + 测速 ----------------
+        // 供自动化自测使用的公开入口
+        public void BeginFetchPublic() { BeginFetch(); }
+        public bool BusyPublic { get { return busy || fetching; } }
+        public int NodeCountPublic { get { return nodes == null ? 0 : nodes.Count; } }
+
+        /// <summary>按「允许的协议」和「排除关键词 / 国家」先筛一遍：省掉后续预筛与测速的时间，也避免不想要的节点混进来。</summary>
+        List<Node> FilterNodes(List<Node> src, out int dropped)
+        {
+            dropped = 0;
+            List<string> allow = new List<string>();
+            if (set.ProtocolAllow != null)
+            {
+                foreach (string t in set.ProtocolAllow.Replace("，", ",").Replace(" ", "").Split(','))
+                {
+                    string s = t.Trim().ToLower();
+                    if (s.Length > 0) allow.Add(s);
+                }
+            }
+            List<string> bad = new List<string>();
+            if (set.ExcludeWords != null)
+            {
+                foreach (string ln in set.ExcludeWords.Replace("\r", "").Split('\n'))
+                {
+                    string s = ln.Trim().ToLower();
+                    if (s.Length > 0) bad.Add(s);
+                }
+            }
+            if (allow.Count == 0 && bad.Count == 0) return src;
+
+            List<Node> keep = new List<Node>();
+            foreach (Node n in src)
+            {
+                string type = (n.Type == null ? "" : n.Type).ToLower();
+                if (allow.Count > 0)
+                {
+                    bool okType = false;
+                    foreach (string a in allow) if (type == a || type.StartsWith(a)) { okType = true; break; }
+                    if (!okType) { dropped++; continue; }
+                }
+                if (bad.Count > 0)
+                {
+                    string hay = ((n.Name == null ? "" : n.Name) + " " + type + " " + (n.Server == null ? "" : n.Server)).ToLower();
+                    bool hit = false;
+                    foreach (string b in bad) if (hay.IndexOf(b) >= 0) { hit = true; break; }
+                    if (hit) { dropped++; continue; }
+                }
+                keep.Add(n);
+            }
+            return keep;
+        }
+
+        void BeginFetch()
+        {
+            if (busy) { AppendLog("正在处理中，请稍候"); return; }
+            busy = true;
+            fetching = true;
+            fetchCancel = false;
+            btnFetch.Enabled = false;
+            if (btnFetchBig != null) { btnFetchBig.Enabled = false; btnFetchBig.Text = "获取节点中…"; btnFetchBig.Invalidate(); }
+            UpdatePower();
+            pb.Value = 0;
+            pb.PctText = "0%";
+            Thread t = new Thread(new ThreadStart(FetchAndTest));
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        static int fetchGate = 0;
+
+        void FetchAndTest()
+        {
+            if (Interlocked.CompareExchange(ref fetchGate, 1, 0) != 0)
+            {
+                Core.Log("已有获取任务在运行，本次请求已忽略");
+                return;
+            }
+            DateTime t0 = DateTime.Now;
+            try
+            {
+                Core.Log("======== 开始获取免费节点 ========");
+                Status("正在并行抓取全网免费订阅源…", TXT);
+
+                List<string> urls = new List<string>();
+                foreach (string u in Core.FetchSources()) if (u != null && u.Trim().Length > 8) urls.Add(u.Trim());
+                if (set.CustomSources != null)
+                {
+                    foreach (string ln in set.CustomSources.Replace("\r", "").Split('\n'))
+                        if (ln.Trim().Length > 8 && ln.Trim().StartsWith("http")) urls.Add(ln.Trim());
+                }
+                Core.Log("[1/6] 抓取订阅源：共 " + urls.Count + " 个可用源（启动体检过的），16 线程并行抓取");
+
+                int total = urls.Count;
+                string[] texts = new string[total];
+                int okSrc = 0, cursor = -1;
+                object gate = new object();
+                List<Thread> ths = new List<Thread>();
+                for (int w = 0; w < 16; w++)
+                {
+                    Thread th = new Thread(delegate()
+                    {
+                        while (true)
+                        {
+                            int i;
+                            lock (gate) { cursor++; i = cursor; }
+                            if (i >= total) return;
+                            if (fetchCancel) return;
+                            try
+                            {
+                                string txt = Core.FetchSource(urls[i]);
+                                if (txt != null)
+                                {
+                                    lock (gate) { texts[i] = txt; okSrc++; }
+                                    Core.Log("  源有效 " + Core.Short(urls[i]) + "  " + txt.Length + " 字节");
+                                }
+                                else Core.Log("  源无内容 " + Core.Short(urls[i]));
+                            }
+                            catch (Exception ex) { Core.Log("源异常 " + Core.Short(urls[i]) + " " + ex.Message); }
+                        }
+                    });
+                    th.IsBackground = true;
+                    ths.Add(th);
+                    th.Start();
+                }
+                foreach (Thread th in ths) th.Join();
+                CheckCancel();
+                Core.Log("[1/6] 抓取结束：源可用 " + okSrc + "/" + total + "，用时 " + Elapsed(t0));
+                if (okSrc == 0) { Status("一个源都没抓到，请检查网络后重试", WARN); return; }
+
+                List<string> list = new List<string>();
+                foreach (string s in texts) if (s != null) list.Add(s);
+
+                int raw, dup;
+                List<Node> all = Core.BuildNodes(list, out raw, out dup);
+                Core.Log("[2/6] 解析与去重：原始 " + raw + " 条，重复 " + dup + " 条，剩 " + all.Count + " 个");
+                int fdrop;
+                all = FilterNodes(all, out fdrop);
+                if (fdrop > 0) Core.Log("[2/6] 按「允许的协议 / 排除关键词」滤掉 " + fdrop + " 个，剩 " + all.Count + " 个");
+                if (all.Count == 0)
+                {
+                    Status("全部节点都被「允许的协议 / 排除关键词」过滤掉了，请放宽设置后重试", WARN);
+                    return;
+                }
+                Status("共 " + all.Count + " 个节点，正在做端口连通性预筛…", TXT);
+
+                List<Node> alive = Core.TcpFilter(all, 1500);
+                CheckCancel();
+                int portOk = alive.Count;
+                Core.Log("[3/6] 端口预筛完成：可达 " + alive.Count + " 个，用时 " + Elapsed(t0));
+
+                // 握手延迟上限：只留建连快的，后面的测速队列也更短
+                if (set.MaxDelay > 0)
+                {
+                    int b4 = alive.Count;
+                    List<Node> keep = new List<Node>();
+                    foreach (Node n in alive) if (n.TcpMs == 0 || n.TcpMs <= set.MaxDelay) keep.Add(n);
+                    alive = keep;
+                    if (b4 != alive.Count)
+                        Core.Log("[3/6] 握手延迟上限 " + set.MaxDelay + " ms，剔掉 " + (b4 - alive.Count) + " 个，剩 " + alive.Count + " 个");
+                    if (alive.Count == 0)
+                    {
+                        Status("所有节点握手都超过 " + set.MaxDelay + " ms，请调大「最大握手延迟」后重试", WARN);
+                        return;
+                    }
+                }
+
+                // 把上一次实测可用且仍在线的节点并入候选池，避免好节点被源波动冲掉
+                try
+                {
+                    List<Node> old = Core.LoadNodes(Path.Combine(Core.DataDir, "saved-nodes.txt"));
+                    HashSet<string> have = new HashSet<string>();
+                    foreach (Node a in alive) have.Add(a.Type + "|" + a.Server + "|" + a.Port);
+                    List<Node> extra = new List<Node>();
+                    foreach (Node o in old)
+                    {
+                        string k2 = o.Type + "|" + o.Server + "|" + o.Port;
+                        if (have.Contains(k2)) continue;
+                        have.Add(k2);
+                        extra.Add(o);
+                    }
+                    int added = 0;
+                    if (extra.Count > 0)
+                    {
+                        // 并发探测历史节点，别再一个个串行等 1.2 秒
+                        foreach (Node o in Core.TcpFilter(extra, 1200)) { alive.Add(o); added++; }
+                    }
+                    Core.Log("[3/6] 并入历史可用节点 " + added + " 个，候选池 " + alive.Count);
+                }
+                catch (Exception ex) { Core.Log("并入历史节点失败 " + ex.Message); }
+                if (alive.Count == 0) { Status("端口预筛后无可用节点，请稍后重试", WARN); return; }
+
+                // 按 TCP 建连耗时从快到慢排队：先测最可能活的节点，明显省时间且不降低命中率
+                alive.Sort(delegate(Node a, Node b) { return a.TcpMs.CompareTo(b.TcpMs); });
+                int cap = 1200;
+                if (alive.Count > cap) { alive = alive.GetRange(0, cap); Core.Log("[3/6] 候选排序后取最快建连的 " + cap + " 个进入握手测延迟"); }
+
+                Status("正在并行测延迟（" + alive.Count + " 个节点，160 线程）…", TXT);
+                Core.Log("[4/6] 真实握手测延迟：候选 " + alive.Count + " 个，160 线程并发，单个超时 2.5 秒，攒够 70 个即停");
+                currentNodeCache = alive;
+                if (!EnsureTestKernel()) return;
+
+                List<Node> delayOk = new List<Node>();
+                object dg = new object();
+                int di = -1, finished = 0;
+                List<Thread> dts = new List<Thread>();
+                for (int w2 = 0; w2 < 160; w2++)
+                {
+                    Thread dt = new Thread(delegate()
+                    {
+                        while (true)
+                        {
+                            if (fetchCancel) return;
+                            int i2;
+                            lock (dg)
+                            {
+                                if (delayOk.Count >= 70) return;   // 攒够就停，省下的时间留给下载测速
+                                di++; i2 = di;
+                            }
+                            if (i2 >= alive.Count) return;
+                            Node node = alive[i2];
+                            int d = Core.DelayOf(testCtrl, node.Name, 2500);
+                            node.Delay = d;
+                            int doneNow = 0, okNow = 0;
+                            lock (dg)
+                            {
+                                if (d > 0 && d <= 4000) delayOk.Add(node);
+                                finished++;
+                                doneNow = finished;
+                                okNow = delayOk.Count;
+                            }
+                            if (doneNow % 20 == 0) Report("测延迟 " + doneNow + "/" + alive.Count + "  已通过 " + okNow, doneNow * 60 / Math.Max(1, alive.Count));
+                        }
+                    });
+                    dt.IsBackground = true;
+                    dts.Add(dt);
+                    dt.Start();
+                }
+                foreach (Thread dt in dts) dt.Join();
+                CheckCancel();
+                Core.Log("[4/6] 延迟测完：通过 " + delayOk.Count + " 个 / 共测 " + finished + " 个，用时 " + Elapsed(t0));
+
+                delayOk.Sort(delegate(Node a, Node b) { return a.Delay.CompareTo(b.Delay); });
+
+                int target = set.TargetCount; if (target < 30) target = 30; if (target > 50) target = 50;
+                int want = target + 8;
+                int speedCap = delayOk.Count;
+                Status("正在真实下载测速（最多 " + speedCap + " 个，目标 " + target + " 个可用）…", TXT);
+                Core.Log("[5/6] 真实下载测速：达标线 " + set.MinSpeed + " KB/s，按延迟从快到慢最多测 " + speedCap + " 个，目标保留 " + target + " 个");
+
+                List<Node> fast = new List<Node>();
+                List<Node> weak = new List<Node>();
+                object slk = new object();
+
+                // ---- 多路并发测速：主测试内核 + 若干附加内核（独立工作目录），同时下载，互不干扰 ----
+                // 附加内核并行启动，避免一个个等就绪把时间浪费在启动上
+                int extraWant = Math.Max(2, Math.Min(6, Environment.ProcessorCount / 2));
+                List<int> spPorts = new List<int>(); spPorts.Add(testPort);
+                List<int> spCtrls = new List<int>(); spCtrls.Add(testCtrl);
+                List<Thread> booters = new List<Thread>();
+                List<int> exPorts = new List<int>(); List<int> exCtrls = new List<int>();
+                object bootLock = new object();
+                for (int k = 1; k <= extraWant; k++)
+                {
+                    int kk = k;
+                    Thread bt = new Thread(delegate()
+                    {
+                        try
+                        {
+                            int pp = Core.FreePort(); int cc = Core.FreePort();
+                            if (cc == pp) { cc = Core.FreePort(); if (cc == pp) cc = pp + 1; }
+                            List<Node> copy = new List<Node>(currentNodeCache);
+                            string cfg2 = Core.BuildConfig(copy, "SEL", NamesOf(copy), pp, cc, false);
+                            string f2 = Path.Combine(Core.DataDir, "test_par" + kk + ".yaml");
+                            File.WriteAllText(f2, cfg2, new UTF8Encoding(false));
+                            string wd = Core.ExtraWorkDir(kk);
+                            if (Core.StartKernelExtra(f2, cc, wd) && Core.WaitKernel(cc, 20000))
+                            {
+                                lock (bootLock) { exPorts.Add(pp); exCtrls.Add(cc); }
+                            }
+                            else Core.Log("附加测速内核 " + kk + " 未就绪，已跳过");
+                        }
+                        catch (Exception ex) { Core.Log("附加测速内核异常: " + ex.Message); }
+                    });
+                    bt.IsBackground = true; booters.Add(bt); bt.Start();
+                }
+                foreach (Thread bt in booters) bt.Join();
+                spPorts.AddRange(exPorts); spCtrls.AddRange(exCtrls);
+                int lanes = spPorts.Count;
+                Core.Log("[5/6] 测速并发：" + lanes + " 路同时下载（附加内核 " + exPorts.Count + "/" + extraWant + "）");
+                int cursor2 = -1, done2 = 0;
+                List<Thread> sts = new List<Thread>();
+                for (int w2 = 0; w2 < lanes; w2++)
+                {
+                    int lane = w2;
+                    Thread st = new Thread(delegate()
+                    {
+                        while (true)
+                        {
+                            if (fetchCancel) return;
+                            int i2;
+                            lock (slk)
+                            {
+                                if (fast.Count >= want && weak.Count >= 8) return;
+                                if (DateTime.Now.Subtract(t0).TotalMinutes > 13) return;
+                                i2 = ++cursor2;
+                            }
+                            if (i2 >= speedCap) return;
+                            Node n = delayOk[i2];
+                            if (!Core.SwitchNode(spCtrls[lane], "SEL", n.Name, "np")) { continue; }
+                            string now = Core.NowNode(spCtrls[lane], "SEL", "np");
+                            if (now != null && now != n.Name)
+                            {
+                                // 切换没生效就先补一次，仍不一致则跳过，绝不把上一个节点的速度记到这个节点上
+                                Core.SwitchNode(spCtrls[lane], "SEL", n.Name, "np");
+                                now = Core.NowNode(spCtrls[lane], "SEL", "np");
+                                if (now != null && now != n.Name)
+                                {
+                                    Core.Log("  跳过 " + Ui.Clean(n.Name) + "：内核切换未生效（当前 " + now + "）");
+                                    lock (slk) { done2++; }
+                                    continue;
+                                }
+                            }
+                            string err2;
+                            double sp = Core.MeasureSpeed(spPorts[lane], 1200 * 1024, 8000, out err2, set.MinSpeed);
+                            n.SpeedKB = sp;
+                            int doneNow, fastNow;
+                            bool passed = sp >= set.MinSpeed;
+                            lock (slk)
+                            {
+                                if (passed) fast.Add(n); else if (sp > 10) weak.Add(n);
+                                done2++; doneNow = done2; fastNow = fast.Count;
+                            }
+                            Report("测速 " + doneNow + "/" + speedCap + "  达标 " + fastNow, 60 + doneNow * 38 / Math.Max(1, speedCap));
+                            if (i2 < 3 || (i2 + 1) % 5 == 0)
+                                Core.Log("  第 " + (i2 + 1) + " 个 " + Ui.Clean(n.Name) + "：" + Math.Round(sp) + " KB/s · " + n.Delay + " ms" + (passed ? " · 达标" : " · 偏慢"));
+                            if (passed)
+                            {
+                                List<Node> snap;
+                                lock (slk) { snap = new List<Node>(fast); }
+                                LivePushSpeed(snap);   // 边测边显示：通过测速就立刻进列表
+                            }
+                        }
+                    });
+                    st.IsBackground = true; sts.Add(st); st.Start();
+                }
+                foreach (Thread st in sts) st.Join();
+                CheckCancel();
+
+                // 保底：握手已通过但测速偏慢/超时的节点同样是可用代理，一并保留（排在达标节点之后）
+                weak.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
+                int lowCnt = 0;
+                foreach (Node n in weak)
+                {
+                    if (fast.Count >= target) break;
+                    if (fast.Contains(n)) continue;
+                    fast.Add(n); lowCnt++;
+                }
+                if (fast.Count < target)
+                {
+                    List<Node> handshake = new List<Node>();
+                    foreach (Node n in delayOk) if (!fast.Contains(n)) handshake.Add(n);
+                    handshake.Sort(delegate(Node a, Node b) { return a.Delay.CompareTo(b.Delay); });
+                    foreach (Node n in handshake)
+                    {
+                        if (fast.Count >= target) break;
+                        if (n.SpeedKB <= 0) { fast.Add(n); lowCnt++; }
+                    }
+                }
+                if (lowCnt > 0) Core.Log("补入低速/仅握手可用节点 " + lowCnt + " 个，共 " + fast.Count + " 个");
+
+                Core.StopKernel();
+                Core.Log("[5/6] 测速结束：达标 " + fast.Count + " 个，偏慢 " + weak.Count + " 个，用时 " + Elapsed(t0));
+                if (fast.Count == 0) { Status("没有节点通过真实测速，请稍后重试", WARN); return; }
+
+                fast.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
+                if (fast.Count > set.MaxKeep) fast.RemoveRange(set.MaxKeep, fast.Count - set.MaxKeep);
+
+                LabelCountries(fast);
+                nodes = fast;
+                FillList();
+                string msg = "完成 · " + nodes.Count + " 个可用节点，最快 " + Math.Round(nodes[0].SpeedKB) + " KB/s";
+                if (nodes.Count < target) msg += "（未达 " + target + " 个，可再点一次补测）";
+                Status(msg, nodes.Count >= target ? OK : WARN);
+                Core.Log(msg + "  用时 " + Math.Round(DateTime.Now.Subtract(t0).TotalMinutes, 1) + " 分钟");
+                Core.Log("[6/6] 结果已写入本地，正在生成手机订阅并上传…");
+                SaveAliveFile();
+                lastFetch = DateTime.Now;
+                try { File.WriteAllText(Path.Combine(Core.DataDir, "last-fetch.txt"), lastFetch.ToString("yyyy-MM-dd HH:mm:ss")); } catch { }
+                RefreshSub();
+                PublishSubscription();
+                Core.Log("—— 本次小结 ——");
+                Core.Log("源 " + okSrc + "/" + total + " · 原始 " + raw + " 条 · 去重后 " + all.Count + " 个 · 端口可达 " + portOk + " 个 · 延迟通过 " + delayOk.Count + " 个 · 最终可用 " + nodes.Count + " 个");
+                for (int q = 0; q < nodes.Count && q < 3; q++)
+                    Core.Log("第 " + (q + 1) + " 快：" + Ui.Clean(nodes[q].Name) + "  " + Math.Round(nodes[q].SpeedKB) + " KB/s · " + nodes[q].Delay + " ms");
+                Core.Log("全部完成，总用时 " + Elapsed(t0) + "；订阅链接已刷新");
+            }
+            catch (Exception ex)
+            {
+                if (ex.Message == "__cancel__")
+                {
+                    Core.Log("用户取消本次抓取");
+                    Status("已取消后台更新，继续使用现有 " + nodes.Count + " 个节点", WARN);
+                }
+                else
+                {
+                    Core.Log("异常: " + ex);
+                    Status("出错: " + ex.Message, WARN);
+                }
+            }
+            finally
+            {
+                fetching = false;
+                Interlocked.Exchange(ref fetchGate, 0);
+                if (fetchCancel) { try { Core.StopKernel(); } catch { } }
+                Safe(delegate
+                {
+                    busy = false; btnFetch.Enabled = true; pb.Value = 0;
+                    if (btnFetchBig != null) { btnFetchBig.Enabled = true; btnFetchBig.Text = nodes.Count > 0 ? "重新获取免费节点" : "获取免费节点"; }
+                    UpdatePower();
+                    UpdateFetchStat();
+                    FillCountries();
+                });
+            }
+        }
+
+        // ---------------- 概览/节点页：一键重测延迟与速度 ----------------
+        void BeginRetest()
+        {
+            if (retesting) return;
+            if (busy || fetching)
+            {
+                ShowToast("正在拉取或测速中，稍等一下", Ui.Orange);
+                return;
+            }
+            if (nodes.Count == 0)
+            {
+                ShowToast("还没有节点，先去「测速」页拉取", Ui.Orange);
+                return;
+            }
+            busy = true;
+            retesting = true;
+            fetchCancel = false;
+            Safe(delegate
+            {
+                if (btnRetest != null) { btnRetest.Enabled = false; btnRetest.Busy = true; btnRetest.Text = "测速中 0%"; btnRetest.Invalidate(); }
+                if (btnInvRetest != null) { btnInvRetest.Enabled = false; btnInvRetest.Busy = true; btnInvRetest.Text = "测速中 0%"; btnInvRetest.Invalidate(); }
+                // 全部节点先清空速度，统一显示「测速中」
+                retestLive.Clear();
+                retestFail.Clear();
+                foreach (Node n in nodes) { retestLive.Add(n.Name); n.SpeedKB = 0; n.Delay = 0; }
+                RefreshListLive();
+                Status("正在逐个重测延迟与速度（" + nodes.Count + " 个节点）…", TXT);
+                AppendLog("开始重测 " + nodes.Count + " 个节点的延迟与速度");
+            });
+            Thread t = new Thread(new ThreadStart(RetestWorker));
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        // 按钮外圈进度（红→绿）
+        void SetRetestProgress(float p, string txt)
+        {
+            Safe(delegate
+            {
+                if (btnRetest != null) { btnRetest.Progress = p; btnRetest.Text = txt; btnRetest.Invalidate(); }
+                if (btnInvRetest != null) { btnInvRetest.Progress = p; btnInvRetest.Text = txt; btnInvRetest.Invalidate(); }
+            });
+        }
+
+        void RetestWorker()
+        {
+            DateTime t0 = DateTime.Now;
+            int total = 0, fail = 0;
+            try
+            {
+                Core.Log("======== 重测延迟与速度 ========");
+                List<Node> copy = new List<Node>(nodes);
+                total = copy.Count;
+                currentNodeCache = copy;
+                if (!EnsureTestKernel()) return;
+
+                // 一、延迟（6 线程并发）
+                int idx = -1, done = 0;
+                object g = new object();
+                List<Node> okList = new List<Node>();
+                List<Thread> ths = new List<Thread>();
+                for (int w = 0; w < 6; w++)
+                {
+                    Thread th = new Thread(delegate()
+                    {
+                        while (true)
+                        {
+                            if (fetchCancel) return;
+                            int i;
+                            lock (g) { idx++; i = idx; }
+                            if (i >= copy.Count) return;
+                            Node n = copy[i];
+                            int d = 0;
+                            try { d = Core.DelayOf(testCtrl, n.Name, 3000); } catch { d = 0; }
+                            n.Delay = d;
+                            if (d <= 0) n.SpeedKB = 0;
+                            int dn, okc;
+                            lock (g)
+                            {
+                                done++;
+                                if (d > 0) { okList.Add(n); }
+                                else { fail++; }
+                                dn = done; okc = okList.Count;
+                            }
+                            if (d <= 0)
+                            {
+                                Node nd = n;
+                                Safe(delegate { retestLive.Remove(nd.Name); retestFail.Add(nd.Name); RefreshListLive(); });
+                            }
+                            if (dn % 5 == 0) Report("重测延迟 " + dn + "/" + copy.Count + "  可达 " + okc, dn * 40 / Math.Max(1, copy.Count));
+                            SetRetestProgress(0.4f * dn / Math.Max(1, copy.Count), "测速中 " + (int)(0.4f * dn / Math.Max(1, copy.Count) * 100) + "%");
+                        }
+                    });
+                    th.IsBackground = true;
+                    ths.Add(th);
+                    th.Start();
+                }
+                foreach (Thread th in ths) th.Join();
+                CheckCancel();
+                Core.Log("重测延迟：可达 " + okList.Count + "/" + copy.Count);
+
+                // 二、速度（多路并发，每路一个独立内核，互不抢带宽）
+                List<int> rPorts = new List<int>(); rPorts.Add(testPort);
+                List<int> rCtrls = new List<int>(); rCtrls.Add(testCtrl);
+                int rLanesWant = Math.Max(2, Math.Min(6, Environment.ProcessorCount / 2));
+                List<Thread> rb = new List<Thread>();
+                object rbl = new object();
+                List<int> rpp = new List<int>(); List<int> rcc = new List<int>();
+                for (int k = 1; k <= rLanesWant; k++)
+                {
+                    int kk = k;
+                    Thread bt = new Thread(delegate()
+                    {
+                        try
+                        {
+                            int pp2 = Core.FreePort(); int cc2 = Core.FreePort();
+                            string cfg2 = Core.BuildConfig(copy, "SEL", NamesOf(copy), pp2, cc2, false);
+                            string f2 = Path.Combine(Core.DataDir, "retest_par" + kk + ".yaml");
+                            File.WriteAllText(f2, cfg2, new UTF8Encoding(false));
+                            if (Core.StartKernelExtra(f2, cc2, Core.ExtraWorkDir(10 + kk)) && Core.WaitKernel(cc2, 20000))
+                            {
+                                lock (rbl) { rpp.Add(pp2); rcc.Add(cc2); }
+                            }
+                        }
+                        catch (Exception ex) { Core.Log("重测附加内核异常: " + ex.Message); }
+                    });
+                    bt.IsBackground = true; rb.Add(bt); bt.Start();
+                }
+                foreach (Thread bt in rb) bt.Join();
+                rPorts.AddRange(rpp); rCtrls.AddRange(rcc);
+                Core.Log("重测并发：" + rPorts.Count + " 路同时下载");
+
+                int ri = -1, si = 0;
+                List<Thread> rts = new List<Thread>();
+                for (int w3 = 0; w3 < rPorts.Count; w3++)
+                {
+                    int lane3 = w3;
+                    Thread rt = new Thread(delegate()
+                    {
+                        while (true)
+                        {
+                            if (fetchCancel) return;
+                            int i3;
+                            lock (g) { if (ri + 1 >= okList.Count) return; ri++; i3 = ri; }
+                            Node n = okList[i3];
+                            Safe(delegate { retestLive.Add(n.Name); retestFail.Remove(n.Name); RefreshListLive(); });
+                            int myNo;
+                            lock (g) { si++; myNo = si; }
+                            try
+                            {
+                                if (Core.SwitchNode(rCtrls[lane3], "SEL", n.Name, "np"))
+                                {
+                                    string err;
+                                    double sp = Core.MeasureSpeed(rPorts[lane3], 700 * 1024, 8000, out err, set.MinSpeed);
+                                    n.SpeedKB = sp;
+                                    if (sp <= 0) { lock (g) { fail++; } }
+                                }
+                                else n.SpeedKB = 0;
+                            }
+                            catch (Exception ex)
+                            {
+                                n.SpeedKB = 0;
+                                lock (g) { fail++; }
+                                Core.Log("重测 " + n.Name + " 失败: " + ex.Message);
+                            }
+                            Node nodeNow = n;
+                            Safe(delegate
+                            {
+                                retestLive.Remove(nodeNow.Name);
+                                if (nodeNow.SpeedKB <= 0) retestFail.Add(nodeNow.Name);
+                                RefreshListLive();
+                            });
+                            float pp = 0.4f + 0.6f * myNo / Math.Max(1, okList.Count);
+                            SetRetestProgress(pp, "测速中 " + (int)(pp * 100) + "%");
+                            Report("重测速度 " + myNo + "/" + okList.Count, 40 + myNo * 60 / Math.Max(1, okList.Count));
+                        }
+                    });
+                    rt.IsBackground = true; rts.Add(rt); rt.Start();
+                }
+                foreach (Thread rt in rts) rt.Join();
+                Core.StopKernel();
+                Core.Log("重测完成：可用 " + (total - fail) + "/" + total + "，用时 " + Math.Round(DateTime.Now.Subtract(t0).TotalSeconds) + " 秒");
+            }
+            catch (Exception ex) { Core.Log("重测异常: " + ex.Message); }
+            finally
+            {
+                try { Core.StopKernel(); } catch { }
+                Safe(delegate { FinishRetest(total, fail); });
+            }
+        }
+
+        void FinishRetest(int total, int fail)
+        {
+            retesting = false;
+            busy = false;
+            if (btnRetest != null) { btnRetest.Enabled = true; btnRetest.Busy = false; btnRetest.Progress = -1f; btnRetest.Text = "测速测延迟"; btnRetest.Invalidate(); }
+            if (btnInvRetest != null) { btnInvRetest.Enabled = true; btnInvRetest.Busy = false; btnInvRetest.Progress = -1f; btnInvRetest.Text = "测速测延迟"; btnInvRetest.Invalidate(); }
+
+            if (total <= 0) { pb.Value = 0; UpdatePower(); return; }
+
+            // 失效节点不删除，保留在列表里用红色「失效」标记出来，方便看出来源质量
+            retestLive.Clear();
+
+            FillList();
+            UpdateFetchStat();
+            RefreshSub();
+            PublishSubscription();
+            SaveAliveFile();
+            pb.Value = 0;
+            UpdatePower();
+
+            int alive = total - fail;
+            double ratio = (double)fail / (double)total;
+            Core.Log("重测小结：可用 " + alive + "/" + total + "，失败率 " + Math.Round(ratio * 100) + "%");
+
+            if (fetching || busy) return;
+
+            if (ratio > 0.5)
+            {
+                Status("可用率仅 " + Math.Round((1 - ratio) * 100) + "%，正在后台重新抓取筛选新节点…", WARN);
+                ShowToast("可用节点不足一半，已自动后台重新拉取筛选", Ui.Orange);
+                Core.Log("失败率超过 50%，触发自动重新抓取");
+                BeginFetch();
+            }
+            else
+            {
+                Status("重测完成 · " + alive + "/" + total + " 个节点可连通", alive > 0 ? OK : WARN);
+                ShowToast("重测完成，可用 " + alive + "/" + total + " 个", alive > 0 ? Ui.Green : Ui.Red);
+            }
+        }
+
+        void Report(string s, int pct)
+        {
+            Safe(delegate
+            {
+                lbProgress.Text = s;
+                if (pct >= 0 && pct <= 100) { pb.Value = pct; pb.PctText = pct + "%"; pb.Invalidate(); if (lbFetchPct != null) lbFetchPct.Text = pct + "%"; }
+            });
+        }
+
+        bool EnsureTestKernel()
+        {
+            testPort = Core.FreePort();
+            testCtrl = Core.FreePort();
+            List<Node> all = new List<Node>();
+            // 用一个临时列表把所有候选塞进 SEL 组，供逐节点切换
+            foreach (Node n in currentNodeCache) all.Add(n);
+            string p = Path.Combine(Core.DataDir, "test.yaml");
+            string cfg = Core.BuildConfig(all, "SEL", NamesOf(all), testPort, testCtrl, false);
+            File.WriteAllText(p, cfg, new UTF8Encoding(false));
+            string msg;
+            if (!Core.ValidateConfig(p, out msg))
+            {
+                Core.Log("测试配置体检不通过: " + msg);
+                Status("配置里有坏节点，正在逐个剔除…", WARN);
+                all = Core.FilterValidNodes(all, "SEL");
+                Core.Log("剔除后剩余 " + all.Count + " 个");
+                currentNodeCache = all;
+                if (all.Count == 0) { Status("没有可用节点", WARN); return false; }
+                testPort = Core.FreePort();
+                testCtrl = Core.FreePort();
+                cfg = Core.BuildConfig(all, "SEL", NamesOf(all), testPort, testCtrl, false);
+                File.WriteAllText(p, cfg, new UTF8Encoding(false));
+                if (!Core.ValidateConfig(p, out msg)) { Core.Log("剔除后仍不合法: " + msg); }
+            }
+            Core.StartKernel(p, testCtrl);
+            if (!Core.WaitKernel(testCtrl, 20000)) { Core.Log("测试内核启动失败（端口 " + testCtrl + "）"); Status("测速内核起不来，请重试或查看日志", WARN); return false; }
+            return true;
+        }
+
+        List<Node> currentNodeCache = new List<Node>();
+
+        static List<string> NamesOf(List<Node> ns)
+        {
+            List<string> r = new List<string>();
+            foreach (Node n in ns) r.Add(n.Name);
+            return r;
+        }
+
+        void LabelCountries(List<Node> ns)
+        {
+            // 批量查归属国，生成 🇺🇸 US-01 这样的名字
+            try
+            {
+                List<string> ips = new List<string>();
+                foreach (Node n in ns) if (!ips.Contains(n.Server)) ips.Add(n.Server);
+                if (ips.Count > 90) ips = ips.GetRange(0, 90);
+
+                StringBuilder sb = new StringBuilder();
+                sb.Append("[");
+                for (int i = 0; i < ips.Count; i++)
+                {
+                    if (i > 0) sb.Append(",");
+                    sb.Append("{\"query\":\"" + ips[i] + "\",\"fields\":\"countryCode,city\"}");
+                }
+                sb.Append("]");
+
+                System.Web.Script.Serialization.JavaScriptSerializer js = new System.Web.Script.Serialization.JavaScriptSerializer();
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://ip-api.com/batch?fields=countryCode,city");
+                req.Method = "POST";
+                req.ContentType = "application/json";
+                req.Proxy = null;
+                req.Timeout = 25000;
+                byte[] data = Encoding.UTF8.GetBytes(sb.ToString());
+                req.ContentLength = data.Length;
+                using (Stream s = req.GetRequestStream()) s.Write(data, 0, data.Length);
+                string resp;
+                using (HttpWebResponse r = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8))
+                    resp = sr.ReadToEnd();
+                object[] arr = (object[])js.DeserializeObject(resp);
+                Dictionary<string, string> map = new Dictionary<string, string>();
+                cityOf.Clear();
+                for (int i = 0; i < ips.Count && i < arr.Length; i++)
+                {
+                    Dictionary<string, object> o = arr[i] as Dictionary<string, object>;
+                    if (o == null) continue;
+                    if (o.ContainsKey("countryCode") && o["countryCode"] != null)
+                        map[ips[i]] = o["countryCode"].ToString();
+                    if (o.ContainsKey("city") && o["city"] != null)
+                        cityOf[ips[i]] = o["city"].ToString();
+                }
+                Dictionary<string, int> seq = new Dictionary<string, int>();
+                foreach (Node n in ns)
+                {
+                    string cc = map.ContainsKey(n.Server) ? map[n.Server] : "";
+                    string flag = Flag(cc);
+                    string tag = cc.Length == 2 ? cc : "XX";
+                    int k = 1;
+                    if (seq.ContainsKey(tag)) k = seq[tag] + 1;
+                    seq[tag] = k;
+                    n.Name = tag + "-" + k.ToString("00");
+                    n.Block = Core.RetagBlock(n.Block, n.Name);
+                }
+            }
+            catch (Exception ex)
+            {
+                // 查不到归属国就按节点名里的国家关键词兜底，绝不让名字退化成一串数字
+                Core.Log("归属查询失败，改用名称识别: " + ex.Message);
+                Dictionary<string, int> seq2 = new Dictionary<string, int>();
+                foreach (Node n in ns)
+                {
+                    string cc = CountryFromName(n.Name);
+                    string tag = cc.Length == 2 ? cc : "XX";
+                    int k = seq2.ContainsKey(tag) ? seq2[tag] + 1 : 1;
+                    seq2[tag] = k;
+                    n.Name = tag + "-" + k.ToString("00");
+                    n.Block = Core.RetagBlock(n.Block, n.Name);
+                }
+            }
+        }
+
+        // 从原始名称里猜国家代码（离线兜底，不用联网）
+        static string CountryFromName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            string s = name.ToUpper();
+            string[,] m = {
+                {"香港","HK"},{"台湾","TW"},{"日本","JP"},{"韩国","KR"},{"新加坡","SG"},{"美国","US"},
+                {"美国","US"},{"德国","DE"},{"英国","GB"},{"法国","FR"},{"荷兰","NL"},{"俄罗斯","RU"},
+                {"加拿大","CA"},{"澳大利亚","AU"},{"澳洲","AU"},{"印度","IN"},{"土耳其","TR"},{"巴西","BR"},
+                {"越南","VN"},{"泰国","TH"},{"马来西亚","MY"},{"印尼","ID"},{"菲律宾","PH"},{"阿根廷","AR"},
+                {"意大利","IT"},{"西班牙","ES"},{"波兰","PL"},{"瑞典","SE"},{"瑞士","CH"},{"芬兰","FI"},
+                {"挪威","NO"},{"丹麦","DK"},{"爱尔兰","IE"},{"奥地利","AT"},{"罗马尼亚","RO"},{"乌克兰","UA"}
+            };
+            for (int i = 0; i < m.GetLength(0); i++)
+                if (name.IndexOf(m[i, 0]) >= 0) return m[i, 1];
+            for (int i = 0; i < m.GetLength(0); i++)
+            {
+                string cc = m[i, 1];
+                if (s.IndexOf(cc) >= 0 && (s.IndexOf(cc + "-") >= 0 || s.IndexOf(cc + "_") >= 0
+                    || s.IndexOf("| " + cc) >= 0 || s.IndexOf(" " + cc + " ") >= 0)) return cc;
+            }
+            return "";
+        }
+
+        static string Flag(string cc)
+        {
+            if (string.IsNullOrEmpty(cc) || cc.Length != 2) return "🏳️";
+            int a = 0x1F1E6 + (cc[0] - 'A');
+            int b = 0x1F1E6 + (cc[1] - 'A');
+            return char.ConvertFromUtf32(a) + char.ConvertFromUtf32(b);
+        }
+
+        void FillList()
+        {
+            Safe(delegate
+            {
+                List<Node> sorted = SortedNodes();
+                List<NodeList.Row> rows = new List<NodeList.Row>();
+                NodeList.Row autoRow = new NodeList.Row();
+                autoRow.Auto = true;
+                autoRow.Name = "自动选择";
+                autoRow.Region = "跟随最快节点";
+                autoRow.Current = autoFollow;
+                rows.Add(autoRow);
+                int dsum = 0, dcnt = 0;
+                foreach (Node n in sorted)
+                {
+                    NodeList.Row r = new NodeList.Row();
+                    r.Name = n.Name;
+                    r.Type = n.Type;
+                    r.Server = n.Server;
+                    r.Port = n.Port;
+                    r.Speed = n.SpeedKB;
+                    r.Delay = n.Delay;
+                    r.Region = CnName(CountryOf(n));
+                    r.Current = (n.Name == currentNode);
+                    if (retestLive.Contains(n.Name)) r.State = 1;
+                    else if (retestFail.Contains(n.Name)) r.State = 2;
+                    rows.Add(r);
+                    if (n.Delay > 0) { dsum += n.Delay; dcnt++; }
+                }
+                nodeList.SetRows(rows, !quietList);
+
+                int avg = dcnt > 0 ? dsum / dcnt : 0;
+                int alive = AliveCount();
+                string zone = countrySel == "全部" ? ("全部地区 · " + CountryList().Count + " 国/地区") : (CnName(countrySel) + " · 已选最快");
+                lbListCount.Text = zone + " · " + rows.Count + " 节点" + (alive < rows.Count ? "（可用 " + alive + "）" : "") + (avg > 0 ? " · " + avg + " ms" : "");
+                lbListHint.Text = rows.Count > 1 ? "首行「自动选择」跟随最快 · 双击节点切换" : "";
+                btnSortSpeed.Style = sortMode == 0 ? PillButton.Kind.Tinted : PillButton.Kind.Plain;
+                btnSortDelay.Style = sortMode == 1 ? PillButton.Kind.Tinted : PillButton.Kind.Plain;
+                btnSortSpeed.Invalidate(); btnSortDelay.Invalidate();
+                lbS3Val.Text = alive.ToString();
+                UpdateFetchStat();
+
+                if (invList != null)
+                {
+                    List<NodeList.Row> rows2 = new List<NodeList.Row>();
+                    foreach (NodeList.Row r0 in rows)
+                    {
+                        NodeList.Row c = new NodeList.Row();
+                        c.Name = r0.Name; c.Type = r0.Type; c.Server = r0.Server; c.Port = r0.Port;
+                        c.Speed = r0.Speed; c.Delay = r0.Delay; c.Current = r0.Current;
+                        c.Region = r0.Region;
+                        c.Auto = r0.Auto;
+                        rows2.Add(c);
+                    }
+                    invList.SetRows(rows2, false);
+                    if (invOpen)
+                    {
+                        lbInvTitle.Text = "节点清单  " + rows.Count;
+                        btnInvSpeed.Style = sortMode == 0 ? PillButton.Kind.Tinted : PillButton.Kind.Plain;
+                        btnInvDelay.Style = sortMode == 1 ? PillButton.Kind.Tinted : PillButton.Kind.Plain;
+                        btnInvSpeed.Invalidate(); btnInvDelay.Invalidate();
+                        LayoutInventory();
+                    }
+                }
+                try { BeginInvoke((MethodInvoker)delegate { FillCountries(); }); } catch { }
+            });
+        }
+
+        int AliveCount()
+        {
+            int c = 0;
+            foreach (Node n in nodes) if (n.Delay > 0 || n.SpeedKB > 0) c++;
+            return c;
+        }
+
+        // 获取过程中：把刚通过测速的节点立刻显示到列表（边测边看）
+        void LivePushSpeed(List<Node> src)
+        {
+            // 由后台测速线程调用，必须切回 UI 线程再碰控件
+            Safe(delegate
+            {
+                try
+                {
+                    List<Node> live = new List<Node>(src);
+                    live.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
+                    if (live.Count <= 3 || live.Count % 3 == 0) LabelCountries(live);
+                    nodes = live;
+                    RefreshListLive();
+                }
+                catch { }
+            });
+        }
+
+        // 测速过程中刷新列表（不做入场动画，避免闪烁）
+        void RefreshListLive()
+        {
+            quietList = true;
+            try { FillList(); }
+            finally { quietList = false; }
+        }
+
+        void SaveAliveFile()        {
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("节点,协议,服务器,端口,实测速度KBps,延迟ms");
+                foreach (Node n in nodes)
+                    sb.AppendLine(n.Name + "," + n.Type + "," + n.Server + "," + n.Port + "," + Math.Round(n.SpeedKB) + "," + n.Delay);
+                File.WriteAllText(Path.Combine(Core.DataDir, "nodes.csv"), sb.ToString(), new UTF8Encoding(true));
+
+                List<string> members = NamesOf(nodes);
+                string cfg = Core.BuildConfig(nodes, GROUP, members, port, ctrlPort, Core.HasGeo(), CurRoute());
+                File.WriteAllText(Path.Combine(Core.DataDir, "clash.yaml"), cfg, new UTF8Encoding(false));
+                Core.SaveNodes(Path.Combine(Core.DataDir, "saved-nodes.txt"), nodes);
+            }
+            catch (Exception ex) { Core.Log("写入文件失败: " + ex.Message); }
+        }
+
+        void OpenListFile()
+        {
+            try
+            {
+                string p = Path.Combine(Core.DataDir, "nodes.csv");
+                if (File.Exists(p)) System.Diagnostics.Process.Start(p);
+                else MessageBox.Show("还没有节点清单，请先「获取免费节点」。");
+            }
+            catch (Exception ex) { MessageBox.Show(ex.Message); }
+        }
+
+        // ---------------- 启动 / 停止代理 ----------------
+        // ---------------- 启动 / 停止代理 ----------------
+        static bool PortFree(int p)
+        {
+            if (p < 1 || p > 65535) return false;
+            System.Net.Sockets.TcpListener l = null;
+            try
+            {
+                l = new System.Net.Sockets.TcpListener(IPAddress.Any, p);
+                l.Start();
+                return true;
+            }
+            catch { return false; }
+            finally { if (l != null) { try { l.Stop(); } catch { } } }
+        }
+
+        /// <summary>端口被占用时上下各找 40 个，挑第一个空闲的；找不到就原样返回（后面自然报错）。</summary>
+        public static int EnsurePortFree(int p)
+        {
+            if (PortFree(p)) return p;
+            for (int i = 1; i <= 40; i++)
+            {
+                int up = p + i;
+                if (up <= 65535 && PortFree(up)) return up;
+                int dn = p - i;
+                if (dn >= 1024 && PortFree(dn)) return dn;
+            }
+            return p;
+        }
+
+        void StartProxy()
+        {
+            if (kernelUp) { ShowToast("代理已在运行", Ui.Accent); return; }
+
+            // 后台正在自动更新节点时，优先满足「马上要用」：先取消更新，再用现有节点启动
+            if (fetching)
+            {
+                fetchCancel = true;
+                if (!cancelPending)
+                {
+                    cancelPending = true;
+                    Status("正在停止后台更新，用现有节点启动代理…", WARN);
+                    Thread w = new Thread(delegate()
+                    {
+                        for (int i = 0; i < 120 && fetching; i++) Thread.Sleep(200);
+                        Safe(delegate { cancelPending = false; StartProxy(); });
+                    });
+                    w.IsBackground = true;
+                    w.Start();
+                }
+                return;
+            }
+
+            if (nodes.Count == 0) { ShowToast("请先点「获取免费节点」，拿到可用节点再启动", Ui.Orange); return; }
+            int p;
+            if (!int.TryParse(txtPort.Text.Trim(), out p) || p < 1 || p > 65535) { ShowToast("端口不合法", Ui.Orange); return; }
+            // 端口被别的程序占着（迅雷、其它代理客户端很常见）原先会静默启动失败，这里自动换一个空闲端口
+            int freePort = EnsurePortFree(p);
+            if (freePort != p)
+            {
+                Core.Log("端口 " + p + " 已被占用，自动改用 " + freePort);
+                p = freePort;
+                set.Port = p;
+                SaveSet();
+                if (txtPort != null) txtPort.Text = p.ToString();
+                if (txtPortSet != null) txtPortSet.Text = p.ToString();
+                ShowToast("端口 " + set.Port + " 被占用，已自动改用 " + freePort, Ui.Accent);
+            }
+            if (busy) { ShowToast("正在处理中，请稍候", Ui.Orange); return; }
+            busy = true;
+            port = p;
+            if (btnStart != null) btnStart.Enabled = false;
+            UpdatePower();
+            Status("正在启动代理…", TXT);
+            Thread t = new Thread(new ThreadStart(StartProxyWorker));
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void StartProxyWorker()
+        {
+            try
+            {
+                ctrlPort = Core.FreePort();
+                Core.EnsureGeo();
+                bool geo = Core.HasGeo();
+                SaveAliveFile();
+                string cfgPath = Path.Combine(Core.DataDir, "clash.yaml");
+                Core.Log("启动内核，端口 " + port + "，节点 " + nodes.Count + " 个");
+                string emsg;
+                if (!Core.ValidateConfig(cfgPath, out emsg))
+                {
+                    Core.Log("生产配置体检不通过: " + emsg);
+                    List<Node> good = Core.FilterValidNodes(nodes, GROUP);
+                    Core.Log("剔除坏节点后剩余 " + good.Count + " 个");
+                    if (good.Count == 0)
+                    {
+                        Safe(delegate { ShowToast("现有节点都不可用，请重新拉取", Ui.Red); Status("启动失败：节点都不可用", WARN); });
+                        return;
+                    }
+                    nodes = good;
+                    SaveAliveFile();
+                    if (!Core.ValidateConfig(cfgPath, out emsg)) Core.Log("再次体检仍异常: " + emsg);
+                }
+                if (!Core.StartKernel(cfgPath, ctrlPort))
+                {
+                    Safe(delegate { Status("启动失败：内核没能起来，详见日志", WARN); ShowToast("内核启动失败", Ui.Red); });
+                    return;
+                }
+                if (!Core.WaitKernel(ctrlPort, 15000))
+                {
+                    Core.Log("内核未就绪");
+                    Core.StopKernel();
+                    Safe(delegate { Status("启动失败：内核没有就绪", WARN); ShowToast("内核没有就绪，详见日志", Ui.Red); });
+                    return;
+                }
+
+                string best = nodes[0].Name;
+                string prefer = set.PreferCountry == null ? "" : set.PreferCountry;
+                if (preferredNode.Length > 0)
+                {
+                    foreach (Node pn in nodes) if (pn.Name == preferredNode) { best = pn.Name; break; }
+                }
+                else
+                {
+                    // 没指定节点时按「优先连接地区」挑：该地区没节点才退回原来的第一个
+                    Node pbest = BestIn(prefer);
+                    if (pbest != null) best = pbest.Name;
+                }
+                Core.SwitchNode(ctrlPort, GROUP, best, "np");
+                currentNode = best;
+                kernelUp = true;
+                connectAt = DateTime.Now;
+                hist.Clear();
+
+                Node bestNode = null;
+                foreach (Node n in nodes) if (n.Name == best) { bestNode = n; break; }
+
+                Safe(delegate
+                {
+                    if (btnStart != null) btnStart.Enabled = false;
+                    if (btnStop != null) btnStop.Enabled = true;
+                    UpdatePower();
+                    FillList();
+                });
+                SetHeroNode(best, true, "127.0.0.1:" + port + (swSys.Checked && set.TakeSystemProxy ? " · 系统代理已开启" : " · 仅本机代理") + (geo ? "" : " · geo 缺失，国内直连已降级"));
+                SetDelay(bestNode != null ? bestNode.Delay : 0);
+                if (swSys.Checked && set.TakeSystemProxy) Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                Status("代理已启动 · " + best + (geo ? "" : " · 未找到 geo 文件，国内直连规则已降级"), OK);
+                Core.Log("代理已启动: " + best);
+
+                monitorRun = true;
+                monitor = new Thread(new ThreadStart(MonitorLoop));
+                monitor.IsBackground = true;
+                monitor.Start();
+            }
+            catch (Exception ex)
+            {
+                Core.Log("启动异常: " + ex);
+                Safe(delegate { Status("启动出错: " + ex.Message, WARN); });
+            }
+            finally
+            {
+                busy = false;
+                UpdatePower();
+            }
+        }
+
+        void StopProxy(bool notify)
+        {
+            monitorRun = false;
+            if (!kernelUp) { try { Core.StopKernel(); } catch { } return; }
+
+            // 界面立刻回到未连接状态，内核在后台收尾，点击零等待
+            bool wasSys = swSys.Checked;
+            kernelUp = false;
+            connectAt = DateTime.MinValue;
+            currentNode = "";
+            SetHeroNode("未启动代理", false, "点上面的「启用代理」即可一键连上最快节点");
+            SetHeroSpeed("0", Ui.Sub);
+            SetDelay(0);
+            Safe(delegate { if (btnStart != null) btnStart.Enabled = true; UpdatePower(); FillList(); });
+            Status("已停止", SUB);
+
+            // 不管之前勾没勾，只要系统代理还指着本机就还原，避免"停了代理就上不了网"
+            try { Core.RestoreSystemProxy(); } catch { }
+            Thread t = new Thread(delegate()
+            {
+                try { Core.StopKernel(); } catch { }
+                Core.Log("代理已停止");
+            });
+            t.IsBackground = true;
+            t.Start();
+            if (notify) FillList();
+        }
+
+        // ---------------- 监控 + 智能切换 ----------------
+        // 内核看门狗：进程被杀/崩溃后自动拉起来，避免"界面显示已连接但流量全黑洞"
+        bool ReviveKernel()
+        {
+            Core.Log("看门狗：检测到内核进程已退出，开始自动恢复");
+            Safe(delegate { Status("内核异常退出，正在自动恢复…", WARN); });
+            string cfgPath = Path.Combine(Core.DataDir, "clash.yaml");
+            if (!File.Exists(cfgPath)) { Core.Log("看门狗：找不到配置文件，放弃恢复"); return false; }
+            string target = currentNode;
+            if (target.Length == 0 && nodes.Count > 0) target = nodes[0].Name;
+            if (Core.RestartKernel(cfgPath, ctrlPort, GROUP, target))
+            {
+                currentNode = target;
+                if (swSys.Checked && set.TakeSystemProxy) Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                hist.Clear();
+                Node tn = null;
+                foreach (Node n in nodes) if (n.Name == currentNode) { tn = n; break; }
+                SetHeroNode(currentNode.Length > 0 ? currentNode : "已连接", true, "127.0.0.1:" + port + " · 内核已自动恢复");
+                SetDelay(tn != null ? tn.Delay : 0);
+                Core.Log("看门狗：内核已恢复，当前节点 " + currentNode);
+                ShowToast("内核异常退出，已自动恢复", Ui.Green);
+                return true;
+            }
+            Core.Log("看门狗：连续重试后仍未恢复，停止代理");
+            return false;
+        }
+
+        void MonitorLoop()
+        {
+            int fails = 0;
+            int slowHits = 0;
+            while (monitorRun && kernelUp)
+            {
+                if (!Core.KernelAlive())
+                {
+                    if (!ReviveKernel())
+                    {
+                        Safe(delegate
+                        {
+                            Status("内核反复异常退出，代理已停止", WARN);
+                            ShowToast("内核反复异常退出，已停止代理", Ui.Red);
+                        });
+                        monitorRun = false;
+                        Safe(delegate { StopProxy(false); });
+                        return;
+                    }
+                    fails = 0;
+                }
+                string err;
+                double sp = Core.MeasureSpeed(port, 700 * 1024, 9000, out err, 0);
+                Safe(delegate
+                {
+                    SetHeroSpeed(sp > 0 ? Math.Round(sp).ToString() : "0", sp >= set.SwitchBelow + 40 ? Ui.Txt : (sp > 0 ? Ui.Orange : Ui.Red));
+                });
+                if (sp <= 0) fails++; else fails = 0;
+                PushSpeed(sp);
+                lastFails = fails;
+                tickCount++;
+                if (tickCount % 3 == 0 && kernelUp)
+                {
+                    int d = Core.GetDelay(ctrlPort, GROUP, 2000);
+                    if (d > 0)
+                    {
+                        SetDelay(d);
+                        foreach (Node nn in nodes) if (nn.Name == currentNode) { nn.Delay = d; break; }
+                    }
+                }
+
+                if (sp > 0 && sp < set.SwitchBelow) slowHits++; else slowHits = 0;
+                bool dead = fails >= 2;
+                // 最快优先：连续 N 次低于阈值才换，避免网络抖一下就跳节点；
+                // 故障转移：只有当前节点彻底不通才换，慢也不换。
+                bool slowNow = slowHits >= Math.Max(1, set.SwitchStrikes);
+                bool slow = set.SwitchMode == "failover" ? dead : (slowNow || dead);
+                if (Environment.GetEnvironmentVariable("NP_FORCE_SLOW") == "1") slow = true;
+                if (autoSwitch && slow && DateTime.Now > cooldownUntil)
+                {
+                    Core.Log("检测到当前节点偏慢(" + Math.Round(sp) + "KB/s，连续 " + slowHits + " 次)，尝试切换…");
+                    Safe(delegate { Status("当前节点变慢，正在挑选更快的节点…", WARN); });
+                    TryAutoSwitch();
+                }
+                for (int i = 0; i < set.CheckSec && monitorRun; i++) Thread.Sleep(1000);
+            }
+        }
+
+        void TryAutoSwitch()
+        {
+            string oldName = currentNode;
+            int oldFails = lastFails;
+            string want = set.PreferCountry == null ? "" : set.PreferCountry;
+            List<Node> cand = new List<Node>();
+            int pass = 0;
+            // 先只在该地区里找候选；该地区凑不出候选再放开到全部节点
+            while (pass < 2 && cand.Count == 0)
+            {
+                string filter = pass == 0 ? want : "";
+                foreach (Node n in nodes)
+                {
+                    if (n.Name == currentNode) continue;
+                    if (filter.Length > 0 && CountryOf(n) != filter) continue;
+                    cand.Add(n);
+                    if (cand.Count >= 8) break;
+                }
+                pass++;
+            }
+            if (cand.Count == 0)
+            {
+                Safe(delegate { Status("没有其它候选节点，请在「设置」里调低门槛后重新拉取", WARN); });
+                cooldownUntil = DateTime.Now.AddSeconds(60);
+                return;
+            }
+
+            Node best = null;
+            double bestSp = 0;
+            foreach (Node c in cand)
+            {
+                if (!monitorRun) break;
+                if (!Core.SwitchNode(ctrlPort, GROUP, c.Name, "np")) { Core.Log("  候选 " + c.Name + " 切换失败，跳过"); continue; }
+                string nowC = Core.NowNode(ctrlPort, GROUP, "np");
+                if (nowC != null && nowC != c.Name) { Core.Log("  候选 " + c.Name + " 未生效（当前 " + nowC + "），跳过"); continue; }
+                string err;
+                double sp = Core.MeasureSpeed(port, 900 * 1024, 8000, out err, 0);
+                Core.Log("  候选 " + c.Name + " → " + Math.Round(sp) + " KB/s");
+                if (sp > bestSp) { bestSp = sp; best = c; }
+            }
+
+            double accept = Math.Max(set.SwitchBelow + 20, 100);
+            if (best != null && bestSp >= accept)
+            {
+                Core.SwitchNode(ctrlPort, GROUP, best.Name, "np");
+                currentNode = best.Name;
+                cooldownUntil = DateTime.Now.AddSeconds(60);
+                Core.Log("已切换到 " + best.Name + "（" + Math.Round(bestSp) + " KB/s）");
+                Safe(delegate
+                {
+                    Status("已自动切换到 " + currentNode + " · " + Math.Round(bestSp) + " KB/s", OK);
+                });
+                SetHeroNode(currentNode, true, "127.0.0.1:" + port + " · 已自动切换");
+                SetHeroSpeed(Math.Round(bestSp).ToString(), Ui.Txt);
+                ShowToast("已自动切换到 " + currentNode + " · " + Math.Round(bestSp) + " KB/s", Ui.Green);
+
+                // 老节点连续不通则判定失效，直接从列表清掉
+                if (set.RemoveDead && oldFails >= 2 && oldName.Length > 0 && oldName != currentNode)
+                {
+                    Node dead = null;
+                    foreach (Node n in nodes) if (n.Name == oldName) { dead = n; break; }
+                    if (dead != null && nodes.Count > 1)
+                    {
+                        nodes.Remove(dead);
+                        Core.Log("已剔除失效节点 " + oldName);
+                        ShowToast("已剔除失效节点 " + oldName, Ui.Accent);
+                        Safe(delegate { SaveAliveFile(); });
+                    }
+                }
+                FillList();
+            }
+            else
+            {
+                Core.SwitchNode(ctrlPort, GROUP, currentNode, "np");
+                cooldownUntil = DateTime.Now.AddSeconds(90);
+                Core.Log("没有明显更快的节点，保持当前节点");
+                Safe(delegate { Status("当前节点偏慢，但没有更快的替代节点", WARN); });
+            }
+        }
+
+        void ManualSwitch()
+        {
+            NodeList.Row sel = nodeList.SelectedRow;
+            if (sel == null) return;
+            if (sel.Auto) { ApplyAutoSelect(); return; }
+            if (!kernelUp)
+            {
+                // 代理没开也能先选节点：记下选择，启用代理时直接用这个节点，不再自动挑最快的
+                autoFollow = false;
+                if (autoSwitch || (swAutoList != null && swAutoList.Checked))
+                {
+                    autoSwitch = false;
+                    if (swAutoList != null) swAutoList.Checked = false;
+                    if (swAuto != null) swAuto.Checked = false;
+                    UpdateFetchStat();
+                    Core.Log("已关闭自动切换（手动指定节点）");
+                }
+                preferredNode = sel.Name;
+                currentNode = sel.Name;
+                SetHeroNode(sel.Name, false, "已选中 · 点「启用代理」就用它");
+                Status("已选中 " + Ui.Clean(sel.Name) + "，启用代理后使用该节点", OK);
+                ShowToast("已选中 " + Ui.Clean(sel.Name) + "，点「启用代理」就会用它", Ui.Accent);
+                FillList();
+                Core.Log("预选节点（代理未启动）: " + Ui.Clean(sel.Name));
+                return;
+            }
+            autoFollow = false;
+            preferredNode = sel.Name;
+            if (autoSwitch || (swAutoList != null && swAutoList.Checked))
+            {
+                autoSwitch = false;
+                if (swAutoList != null) swAutoList.Checked = false;
+                if (swAuto != null) swAuto.Checked = false;
+                UpdateFetchStat();
+                Core.Log("已关闭自动切换（手动指定节点）");
+            }
+            string name = sel.Name;
+            if (!Core.SwitchNode(ctrlPort, GROUP, name, "np"))
+            {
+                Status("切换到 " + Ui.Clean(name) + " 失败", WARN);
+                ShowToast("切换失败，请稍后再试", Ui.Red);
+                Core.Log("手动切换失败: " + Ui.Clean(name));
+                return;
+            }
+            string real = Core.NowNode(ctrlPort, GROUP, "np");
+            if (real != null && real != name)
+            {
+                Core.SwitchNode(ctrlPort, GROUP, name, "np");
+                real = Core.NowNode(ctrlPort, GROUP, "np");
+                if (real != null && real != name)
+                {
+                    Status("内核未接受切换（当前 " + Ui.Clean(real) + "）", WARN);
+                    ShowToast("该节点暂时无法切换，请换一个试试", Ui.Orange);
+                    Core.Log("手动切换未生效: 期望 " + Ui.Clean(name) + " 实际 " + Ui.Clean(real));
+                    FillList();
+                    return;
+                }
+            }
+            currentNode = name;
+            foreach (Node nn in nodes) if (nn.Name == name) { SetDelay(nn.Delay); break; }
+            SetHeroNode(name, true, "127.0.0.1:" + port + " · 已手动切换");
+            Status("已手动切换到 " + name, OK);
+            ShowToast("已切换到 " + name, Ui.Accent);
+            FillList();
+            Core.Log("手动切换: " + name);
+        }
+
+        // ---------------- 自动选择（跟随最快节点） ----------------
+        Node AutoBestNode()
+        {
+            // 列表页点了某个地区就听那个；没点就按「优先连接地区」的设置来
+            string want = countrySel != "全部" ? countrySel : (set.PreferCountry == null ? "" : set.PreferCountry);
+            Node best = BestIn(want);
+            // 该地区暂时没有可用节点：退回全局最快，不能傻等着连不上
+            if (best == null && want.Length > 0) best = BestIn("");
+            return best;
+        }
+
+        Node BestIn(string code)
+        {
+            Node best = null;
+            foreach (Node n in nodes)
+            {
+                if (code.Length > 0 && CountryOf(n) != code) continue;
+                if (best == null) { best = n; continue; }
+                if (n.SpeedKB > best.SpeedKB) best = n;
+                else if (n.SpeedKB == best.SpeedKB && n.Delay > 0 && (best.Delay <= 0 || n.Delay < best.Delay)) best = n;
+            }
+            return best;
+        }
+
+        void ApplyAutoSelect()
+        {
+            Node best = AutoBestNode();
+            if (best == null)
+            {
+                ShowToast("还没有可用节点，先点「获取免费节点」", Ui.Orange);
+                Status("没有可用节点，请先获取", WARN);
+                return;
+            }
+            autoFollow = true;
+            preferredNode = "";
+            autoSwitch = true;
+            if (swAuto != null) swAuto.Checked = true;
+            if (swAutoList != null) swAutoList.Checked = true;
+            if (kernelUp)
+            {
+                if (Core.SwitchNode(ctrlPort, GROUP, best.Name, "np"))
+                {
+                    currentNode = best.Name;
+                    SetHeroNode(best.Name, true, "127.0.0.1:" + port + " · 自动选择");
+                    SetDelay(best.Delay);
+                    Status("自动选择：已切到最快的 " + best.Name, OK);
+                    ShowToast("自动选择 · 已切到 " + best.Name, Ui.Accent);
+                    Core.Log("自动选择: " + best.Name + "（" + Math.Round(best.SpeedKB) + " KB/s）");
+                }
+                else
+                {
+                    ShowToast("切换到 " + Ui.Clean(best.Name) + " 失败", Ui.Red);
+                    Core.Log("自动选择切换失败: " + Ui.Clean(best.Name));
+                }
+            }
+            else
+            {
+                currentNode = best.Name;
+                SetHeroNode(best.Name, false, "已选定最快节点 · 点「启用代理」开始连接");
+                SetDelay(best.Delay);
+                Status("自动选择：" + best.Name + "（启用代理后保持跟随最快）", OK);
+                ShowToast("自动选择 · " + best.Name, Ui.Accent);
+                Core.Log("自动选择（未连接）: " + best.Name);
+            }
+            FillList();
+        }
+    }
+
+    static class Program
+    {
+        // 1 = PROCESS_SYSTEM_DPI_AWARE，让窗口按真实 DPI 绘制，不再被系统位图拉伸
+        [System.Runtime.InteropServices.DllImport("shcore.dll")]
+        static extern int SetProcessDpiAwareness(int value);
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            Core.Init(AppDomain.CurrentDomain.BaseDirectory);
+            if (args.Length > 0 && args[0] == "--fetch")
+                return FetchTest();
+            if (args.Length > 0 && args[0] == "--selftest")
+                return SelfTest();
+            if (args.Length > 0 && args[0] == "--proxycheck")
+                return ProxyCheck();
+            if (args.Length > 0 && args[0] == "--watchdog")
+                return WatchdogTest();
+
+            // 高 DPI：先声明系统 DPI 感知，再按真实 DPI 算出统一的界面缩放系数（K），
+            // 否则 4K / 2K 屏上要么被 Windows 拉成糊的位图，要么小得看不清
+            try { SetProcessDpiAwareness(1); } catch { }
+            Ui.InitScale();
+
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            // 崩溃或被强杀时也必须把系统代理还原，否则整机断网（用户反馈过的现象）
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object es, System.Threading.ThreadExceptionEventArgs ee)
+            {
+                Core.Log("界面线程异常: " + ee.Exception);
+                try { Core.RestoreSystemProxy(); } catch { }
+                MessageBox.Show("程序遇到异常已中止：\n" + ee.Exception.Message + "\n\n网络设置已自动还原，可以直接上网。", "AirPort",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object es, UnhandledExceptionEventArgs ee)
+            {
+                Core.Log("未处理异常: " + ee.ExceptionObject);
+                try { Core.RestoreSystemProxy(); } catch { }
+            };
+            AppDomain.CurrentDomain.ProcessExit += delegate { try { Core.RestoreSystemProxy(); } catch { } };
+            Application.ApplicationExit += delegate { try { Core.RestoreSystemProxy(); } catch { } };
+
+            // 上次异常退出可能把系统代理留在了死端口：启动即自愈，避免"装了就连不上网"
+            try { Core.HealStaleSystemProxy(7897); } catch { }
+
+            // 单实例：已经在托盘里运行时，再次双击 exe 直接把窗口叫出来
+            // --uicheck 例外：它是无人值守的界面自检，必须能独立跑（否则会被已在运行的实例挡回去、
+            // 返回 0 却不写任何日志，等于假通过）。
+            bool guiCheck = args.Length > 0 && args[0] == "--uicheck";
+            bool uiShot = args.Length > 0 && args[0] == "--uishot";
+            System.Threading.Mutex one = null;
+            bool created = true;
+            if (!guiCheck && !uiShot)
+            {
+                one = new System.Threading.Mutex(true, "AirPort_Single_71C4", out created);
+                if (!created)
+                {
+                    IntPtr h = FindWindow(null, "AirPort");
+                    if (h != IntPtr.Zero)
+                    {
+                        PostMessage(h, 0x8001, IntPtr.Zero, IntPtr.Zero);
+                        ShowWindow(h, 9);
+                        SetForegroundWindow(h);
+                    }
+                    return 0;
+                }
+
+                // 双保险：同目录已有实例在跑就直接唤回并退出，避免两个实例同时抓取互相踩内核
+                try
+                {
+                    foreach (System.Diagnostics.Process pr in System.Diagnostics.Process.GetProcessesByName("AirPort"))
+                    {
+                        if (pr.Id == System.Diagnostics.Process.GetCurrentProcess().Id) continue;
+                        IntPtr h2 = FindWindow(null, "AirPort");
+                        if (h2 != IntPtr.Zero)
+                        {
+                            PostMessage(h2, 0x8001, IntPtr.Zero, IntPtr.Zero);
+                            ShowWindow(h2, 9);
+                            SetForegroundWindow(h2);
+                        }
+                        return 0;
+                    }
+                }
+                catch { }
+            }
+
+            Core.Log("==== 启动 AirPort ====");
+            if (uiShot)
+            {
+                MainForm mf = new MainForm();
+                mf.Show();
+                Application.DoEvents();
+                string dir = Path.Combine(Core.DataDir, "uishot");
+                mf.ShotPages(dir);
+                Core.Log("[uishot] 截图输出到 " + dir);
+                mf.Close();
+                GC.KeepAlive(one);
+                return 0;
+            }
+            Application.Run(new MainForm());
+            GC.KeepAlive(one);
+            return 0;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr FindWindow(string cls, string title);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool ShowWindow(IntPtr h, int cmd);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool SetForegroundWindow(IntPtr h);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+
+        // 无界面自检：抓 3 个源 → 抽节点 → 端口筛 → 测延迟/测速 → 起生产内核 → 验证 204
+        // 看门狗实测：启动内核 -> 强杀进程 -> 自动恢复 -> 校验节点是否选回
+        static int WatchdogTest()
+        {
+            try
+            {
+                Core.Log("---- 看门狗测试开始 ----");
+                string cfgPath = Path.Combine(Core.DataDir, "clash.yaml");
+                if (!File.Exists(cfgPath)) { Core.Log("没有 clash.yaml，请先完成一次获取"); return 5; }
+                int ctrl = Core.FreePort();
+                // clash.yaml 里写死了 external-controller 端口，测试必须用配置里的端口，否则永远等不到就绪
+                try
+                {
+                    foreach (string ln in File.ReadAllLines(cfgPath))
+                    {
+                        string t = ln.Trim();
+                        if (!t.StartsWith("external-controller:")) continue;
+                        string v = t.Substring(t.LastIndexOf(':') + 1).Trim();
+                        int pv;
+                        if (int.TryParse(v, out pv) && pv > 0) ctrl = pv;
+                        break;
+                    }
+                }
+                catch { }
+                Core.Log("使用配置内控制端口 " + ctrl);
+                if (!Core.StartKernel(cfgPath, ctrl) || !Core.WaitKernel(ctrl, 15000)) { Core.Log("初次启动失败"); return 6; }
+                string before = Core.NowNode(ctrl, "PROXY", "np");
+                Core.Log("内核已启动，节点 = " + before + "，pid = " + Core.KernelProc.Id);
+                Core.KillKernelForTest();
+                Thread.Sleep(1000);
+                bool alive = Core.KernelAlive();
+                Core.Log("已强杀内核进程，KernelAlive = " + alive + "（期望 False）");
+                if (alive) { Core.Log("看门狗测试失败：内核仍存活"); return 7; }
+                Stopwatch sw = Stopwatch.StartNew();
+                bool ok = Core.RestartKernel(cfgPath, ctrl, "PROXY", before);
+                sw.Stop();
+                string after = ok ? Core.NowNode(ctrl, "PROXY", "np") : null;
+                Core.Log("恢复结果 = " + ok + "，耗时 " + sw.ElapsedMilliseconds + " ms，恢复后节点 = " + after + "（期望 " + before + "）");
+                Core.StopKernel();
+                bool pass = ok && after != null && after == before;
+                Core.Log(pass ? "看门狗测试通过" : "看门狗测试未通过");
+                Core.Log("---- 看门狗测试结束 ----");
+                return pass ? 0 : 8;
+            }
+            catch (Exception ex) { Core.Log("看门狗测试异常: " + ex); return 9; }
+        }
+
+        static int SelfTest()
+        {
+            try
+            {
+                Core.Log("---- 自检开始 ----");
+                List<string> texts = new List<string>();
+                for (int i = 0; i < 4 && i < Core.Sources.Length; i++)
+                {
+                    string t = Core.FetchSource(Core.Sources[i]);
+                    Core.Log("源 " + i + " -> " + (t == null ? "失败" : t.Length + " 字节"));
+                    if (t != null) texts.Add(t);
+                }
+                int raw, dup;
+                List<Node> all = Core.BuildNodes(texts, out raw, out dup);
+                Core.Log("原始 " + raw + " 去重 " + all.Count);
+                List<Node> alive = Core.TcpFilter(all, 1500);
+                Core.Log("端口可达 " + alive.Count);
+                if (alive.Count > 12) alive = alive.GetRange(0, 12);
+
+                List<string> names = new List<string>();
+                for (int i = 0; i < alive.Count; i++) { alive[i].Name = "t" + i; alive[i].Block = Core.RetagBlock(alive[i].Block, alive[i].Name); names.Add(alive[i].Name); }
+                int testPort = Core.FreePort();
+                int testCtrl = Core.FreePort();
+                string cfg = Core.BuildConfig(alive, "SEL", names, testPort, testCtrl, false);
+                string p = Path.Combine(Core.DataDir, "selftest.yaml");
+                File.WriteAllText(p, cfg, new UTF8Encoding(false));
+                Core.StartKernel(p, testCtrl);
+                bool ready = Core.WaitKernel(testCtrl, 15000);
+                Core.Log("内核就绪: " + ready);
+                if (!ready) { Core.StopKernel(); Core.Log("自检失败: 内核未就绪"); return 2; }
+
+                int okDelay = 0, fast = 0;
+                foreach (Node n in alive)
+                {
+                    Core.SwitchNode(testCtrl, "SEL", n.Name, "np");
+                    int d = Core.GetDelay(testCtrl, "SEL", 2000);
+                    string err;
+                    double sp = d > 0 ? Core.MeasureSpeed(testPort, 1024 * 1024, 8000, out err) : 0;
+                    if (d > 0) okDelay++;
+                    if (sp >= 120) fast++;
+                    Core.Log("  " + n.Type + " " + n.Server + ":" + n.Port + " delay=" + d + " speed=" + Math.Round(sp) + "KB/s");
+                }
+                Core.StopKernel();
+                Core.Log("自检小结: 延迟可用 " + okDelay + "/" + alive.Count + "，达标 " + fast + " 个");
+                Core.Log("---- 自检结束 ----");
+                return fast > 0 ? 0 : 3;
+            }
+            catch (Exception ex)
+            {
+                Core.Log("自检异常: " + ex);
+                return 4;
+            }
+        }
+
+        // 无界面自检：真实读写系统代理注册表，验证"设置→备份→还原"整条链路
+        static int ProxyCheck()
+        {
+            Core.Log("[proxycheck] ===== 开始系统代理链路自检 =====");
+            bool pass = false;
+            try
+            {
+                string bak = Path.Combine(Core.DataDir, "proxy-backup.bak");
+                string srv0;
+                bool local0 = Core.SystemProxyPointsToLocal(out srv0);
+                Core.Log("[proxycheck] 初始：指向本机=" + local0 + " server=" + srv0 + " 备份存在=" + File.Exists(bak));
+
+                Core.SetSystemProxy(true, "127.0.0.1:7897");
+                string srv1;
+                bool local1 = Core.SystemProxyPointsToLocal(out srv1);
+                bool bakOk = File.Exists(bak);
+                Core.Log("[proxycheck] 设置后：指向本机=" + local1 + " server=" + srv1 + " 备份已建=" + bakOk);
+
+                Core.RestoreSystemProxy();
+                string srv2;
+                bool local2 = Core.SystemProxyPointsToLocal(out srv2);
+                bool bakGone = !File.Exists(bak);
+                int en = -1;
+                try
+                {
+                    using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                        @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", false))
+                    {
+                        if (k != null) { object o = k.GetValue("ProxyEnable"); en = o == null ? 0 : Convert.ToInt32(o); }
+                    }
+                }
+                catch { }
+                Core.Log("[proxycheck] 还原后：指向本机=" + local2 + " ProxyEnable=" + en + " 备份已清=" + bakGone);
+
+                pass = local1 && bakOk && !local2 && en == 0 && bakGone;
+            }
+            catch (Exception ex)
+            {
+                Core.Log("[proxycheck] 异常: " + ex);
+            }
+            finally
+            {
+                // 无论如何不把机器留在代理状态
+                try { Core.RestoreSystemProxy(); } catch { }
+            }
+            Core.Log("[proxycheck] " + (pass ? "PASS" : "FAIL"));
+            return pass ? 0 : 9;
+        }
+
+        // 无界面自动化入口：真实跑一遍完整获取+测速流水线，用于自测耗时与结果
+        static int FetchTest()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            MainForm f = new MainForm();
+            f.Show();
+            f.BeginFetchPublic();
+            DateTime t0 = DateTime.Now;
+            int guard = 0;
+            while (f.BusyPublic && guard++ < 2400)
+            {
+                Application.DoEvents();
+                Thread.Sleep(100);
+            }
+            Application.DoEvents();
+            int n = f.NodeCountPublic;
+            double sec = (DateTime.Now - t0).TotalSeconds;
+            Core.Log("[fetchtest] 结束 节点数=" + n + " 用时=" + sec.ToString("F1") + "s");
+            f.Close();
+            return n > 0 ? 0 : 7;
+        }
+
+    }
+
+}
+
+
