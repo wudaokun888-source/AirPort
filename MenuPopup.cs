@@ -27,11 +27,11 @@ namespace AirPort
         }
 
         List<Item> items = new List<Item>();
-        Bitmap back;
+        Bitmap back;      // 绘制缓冲（非预乘 ARGB，GDI+ 文字/阴影都正常）
+        Bitmap layer;     // 交给 UpdateLayeredWindow 的预乘副本，否则半透明像素被再亮一次，字就发虚
         int hover = -1;
         int itemH, cardW, cardH, shadow, padL, padR, padT, sepH;
         Font fMain, fNote;
-        const TextFormatFlags TxtFlags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.Left;
 
         public MenuPopup()
         {
@@ -72,18 +72,21 @@ namespace AirPort
             padR = Ui.Z(14);
             itemH = Ui.Z(34);
             sepH = Ui.Z(9);
-            fMain = Ui.F(9.8f, false);
-            fNote = Ui.F(8.2f, false);
+            fMain = Ui.F(10.2f, true);
+            fNote = Ui.F(8.6f, false);
 
             float w = 0;
             int h = padT * 2;
+            using (Bitmap mb = new Bitmap(1, 1))
+            using (Graphics g = Graphics.FromImage(mb))
+            using (StringFormat sf = StringFormat.GenericTypographic)
             {
                 foreach (Item it in items)
                 {
                     if (it.Sep) { h += sepH; continue; }
-                    float tw = TextRenderer.MeasureText(it.Text, fMain, new Size(0, 0), TxtFlags).Width + Ui.Z(20);
+                    float tw = g.MeasureString(it.Text, fMain, 4000, sf).Width + Ui.Z(10);
                     if (it.Dot != Color.Empty) tw += Ui.Z(16);
-                    float nw = string.IsNullOrEmpty(it.Note) ? 0f : TextRenderer.MeasureText(it.Note, fNote, new Size(0, 0), TxtFlags).Width + Ui.Z(18);
+                    float nw = string.IsNullOrEmpty(it.Note) ? 0f : g.MeasureString(it.Note, fNote, 4000, sf).Width + Ui.Z(18);
                     if (tw + nw > w) w = tw + nw;
                     h += itemH;
                 }
@@ -120,7 +123,6 @@ namespace AirPort
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.Clear(Color.Transparent);
-
                 RectangleF card = new RectangleF(shadow, shadow, cardW, cardH);
                 float rad = Ui.Z(12);
 
@@ -173,21 +175,65 @@ namespace AirPort
                             g.FillEllipse(db, tx, y + itemH / 2f - Ui.Z(3), Ui.Z(6), Ui.Z(6));
                         tx += Ui.Z(14);
                     }
-                    int tw2 = TextRenderer.MeasureText(it.Text, fMain, new Size(0, 0), TxtFlags).Width;
-                    TextRenderer.DrawText(g, it.Text, fMain,
-                        new Rectangle((int)tx, (int)y, tw2 + Ui.Z(4), itemH), fg, TxtFlags);
+                    // 文字用 GDI+ 画（和主界面 Ui.Text 同一套抗锯齿），预乘位图上边缘的 Alpha 才正确，
+                    // 不会像 GDI 那样在分层窗口里发虚
+                    using (StringFormat sf = StringFormat.GenericTypographic)
+                    using (SolidBrush fb = new SolidBrush(fg))
+                    {
+                        sf.FormatFlags |= StringFormatFlags.NoWrap;
+                        float th = g.MeasureString(it.Text, fMain, 4000, sf).Height;
+                        g.DrawString(it.Text, fMain, fb, tx, y + (itemH - th) / 2f);
+                    }
 
                     if (!string.IsNullOrEmpty(it.Note))
                     {
-                        int nw2 = TextRenderer.MeasureText(it.Note, fNote, new Size(0, 0), TxtFlags).Width;
-                        TextRenderer.DrawText(g, it.Note, fNote,
-                            new Rectangle((int)row.Right - Ui.Z(12) - nw2, (int)y, nw2 + Ui.Z(4), itemH),
-                            Color.FromArgb(235, Ui.Sub), TxtFlags);
+                        using (StringFormat nf = StringFormat.GenericTypographic)
+                        using (SolidBrush nb = new SolidBrush(Color.FromArgb(235, Ui.Sub)))
+                        {
+                            nf.FormatFlags |= StringFormatFlags.NoWrap;
+                            SizeF ns = g.MeasureString(it.Note, fNote, 4000, nf);
+                            g.DrawString(it.Note, fNote, nb,
+                                row.Right - Ui.Z(12) - ns.Width, y + (itemH - ns.Height) / 2f);
+                        }
                     }
                     y += itemH;
                 }
             }
+            layer = Premultiply(back);
             PushLayered();
+        }
+
+        /// <summary>ARGB → 预乘 ARGB。UpdateLayeredWindow 按预乘解释像素，
+        /// 直接喂非预乘位图时文字边缘会被再亮一遍，看起来发虚发糊。</summary>
+        static Bitmap Premultiply(Bitmap src)
+        {
+            int w = src.Width, h = src.Height;
+            Bitmap dst = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            BitmapData sd = null, dd = null;
+            try
+            {
+                sd = src.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                dd = dst.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                int bytes = Math.Abs(sd.Stride) * h;
+                byte[] buf = new byte[bytes];
+                Marshal.Copy(sd.Scan0, buf, 0, bytes);
+                for (int i = 0; i + 3 < bytes; i += 4)
+                {
+                    int a = buf[i + 3];
+                    if (a == 255) continue;
+                    if (a == 0) { buf[i] = 0; buf[i + 1] = 0; buf[i + 2] = 0; continue; }
+                    buf[i] = (byte)(buf[i] * a / 255);
+                    buf[i + 1] = (byte)(buf[i + 1] * a / 255);
+                    buf[i + 2] = (byte)(buf[i + 2] * a / 255);
+                }
+                Marshal.Copy(buf, 0, dd.Scan0, bytes);
+            }
+            finally
+            {
+                if (sd != null) src.UnlockBits(sd);
+                if (dd != null) dst.UnlockBits(dd);
+            }
+            return dst;
         }
 
         // ---------------- 分层窗口 ----------------
@@ -218,13 +264,13 @@ namespace AirPort
 
         void PushLayered()
         {
-            if (back == null || !IsHandleCreated) return;
+            if (layer == null || !IsHandleCreated) return;
             IntPtr screenDc = GetDC(IntPtr.Zero);
             IntPtr memDc = CreateCompatibleDC(screenDc);
             IntPtr hBmp = IntPtr.Zero, oldBmp = IntPtr.Zero;
             try
             {
-                hBmp = back.GetHbitmap(Color.FromArgb(0));
+                hBmp = layer.GetHbitmap(Color.FromArgb(0));
                 oldBmp = SelectObject(memDc, hBmp);
                 POINT dst = new POINT(); dst.X = Left; dst.Y = Top;
                 SIZE sz = new SIZE(); sz.cx = Width; sz.cy = Height;
@@ -312,7 +358,11 @@ namespace AirPort
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && back != null) { back.Dispose(); back = null; }
+            if (disposing)
+            {
+                if (back != null) { back.Dispose(); back = null; }
+                if (layer != null) { layer.Dispose(); layer = null; }
+            }
             base.Dispose(disposing);
         }
 
