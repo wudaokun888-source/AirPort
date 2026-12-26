@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -1180,7 +1180,7 @@ namespace AirPort
                 if (alive.Count > cap) { alive = alive.GetRange(0, cap); Core.Log("[3/6] 候选排序后取最快建连的 " + cap + " 个进入握手测延迟"); }
 
                 Status("正在并行测延迟（" + alive.Count + " 个节点，160 线程）…", TXT);
-                Core.Log("[4/6] 真实握手测延迟：候选 " + alive.Count + " 个，160 线程并发，单个超时 2.5 秒，攒够 70 个即停");
+                Core.Log("[4/6] 真实握手测延迟：候选 " + alive.Count + " 个，160 线程并发，单个超时 2.5 秒，攒够 160 个即停");
                 currentNodeCache = alive;
                 if (!EnsureTestKernel()) return;
 
@@ -1198,7 +1198,7 @@ namespace AirPort
                             int i2;
                             lock (dg)
                             {
-                                if (delayOk.Count >= 70) return;   // 攒够就停，省下的时间留给下载测速
+                                if (delayOk.Count >= 160) return;   // 多攒一些候选：真正快的节点未必是延迟最低的那批
                                 di++; i2 = di;
                             }
                             if (i2 >= alive.Count) return;
@@ -1227,17 +1227,15 @@ namespace AirPort
                 delayOk.Sort(delegate(Node a, Node b) { return a.Delay.CompareTo(b.Delay); });
 
                 int target = set.TargetCount; if (target < 30) target = 30; if (target > 50) target = 50;
-                int want = target + 8;
-                int speedCap = delayOk.Count;
-                Status("正在真实下载测速（最多 " + speedCap + " 个，目标 " + target + " 个可用）…", TXT);
-                Core.Log("[5/6] 真实下载测速：达标线 " + set.MinSpeed + " KB/s，按延迟从快到慢最多测 " + speedCap + " 个，目标保留 " + target + " 个");
+                int speedCap = delayOk.Count; if (Environment.GetEnvironmentVariable("AIRPORT_QUICK") == "1") speedCap = Math.Min(speedCap, 24);
+                int wantPrecise = Math.Min(speedCap, target + 12); if (Environment.GetEnvironmentVariable("AIRPORT_QUICK") == "1") wantPrecise = Math.Min(wantPrecise, 6);
+                Status("第一轮粗筛测速（候选 " + speedCap + " 个，多路并发）…", TXT);
+                Core.Log("[5/6] 第一轮粗筛：" + speedCap + " 个候选，多路并发只判有没有吞吐，速度值不作最终依据");
 
-                List<Node> fast = new List<Node>();
-                List<Node> weak = new List<Node>();
+                List<Node> rough = new List<Node>();
                 object slk = new object();
 
-                // ---- 多路并发测速：主测试内核 + 若干附加内核（独立工作目录），同时下载，互不干扰 ----
-                // 附加内核并行启动，避免一个个等就绪把时间浪费在启动上
+                // ---- 第一轮：主测试内核 + 若干附加内核，多路并发粗筛（快而糙，只用来挑出前 N 个候选） ----
                 int extraWant = Math.Max(2, Math.Min(6, Environment.ProcessorCount / 2));
                 List<int> spPorts = new List<int>(); spPorts.Add(testPort);
                 List<int> spCtrls = new List<int>(); spCtrls.Add(testCtrl);
@@ -1271,7 +1269,7 @@ namespace AirPort
                 foreach (Thread bt in booters) bt.Join();
                 spPorts.AddRange(exPorts); spCtrls.AddRange(exCtrls);
                 int lanes = spPorts.Count;
-                Core.Log("[5/6] 测速并发：" + lanes + " 路同时下载（附加内核 " + exPorts.Count + "/" + extraWant + "）");
+                Core.Log("[5/6] 粗筛并发：" + lanes + " 路同时下载（附加内核 " + exPorts.Count + "/" + extraWant + "）");
                 int cursor2 = -1, done2 = 0;
                 List<Thread> sts = new List<Thread>();
                 for (int w2 = 0; w2 < lanes; w2++)
@@ -1285,8 +1283,7 @@ namespace AirPort
                             int i2;
                             lock (slk)
                             {
-                                if (fast.Count >= want && weak.Count >= 8) return;
-                                if (DateTime.Now.Subtract(t0).TotalMinutes > 13) return;
+                                if (DateTime.Now.Subtract(t0).TotalMinutes > 9) return;
                                 i2 = ++cursor2;
                             }
                             if (i2 >= speedCap) return;
@@ -1306,57 +1303,118 @@ namespace AirPort
                                 }
                             }
                             string err2;
-                            double sp = Core.MeasureSpeed(spPorts[lane], 1200 * 1024, 8000, out err2, set.MinSpeed);
-                            n.SpeedKB = sp;
-                            int doneNow, fastNow;
-                            bool passed = sp >= set.MinSpeed;
+                            double sp = Core.MeasureSpeed(spPorts[lane], 700 * 1024, 5000, out err2);
+                            int doneNow, roughNow;
                             lock (slk)
                             {
-                                if (passed) fast.Add(n); else if (sp > 10) weak.Add(n);
-                                done2++; doneNow = done2; fastNow = fast.Count;
+                                if (sp > 0) { n.SpeedKB = sp; rough.Add(n); }
+                                done2++; doneNow = done2; roughNow = rough.Count;
                             }
-                            Report("测速 " + doneNow + "/" + speedCap + "  达标 " + fastNow, 60 + doneNow * 38 / Math.Max(1, speedCap));
-                            if (i2 < 3 || (i2 + 1) % 5 == 0)
-                                Core.Log("  第 " + (i2 + 1) + " 个 " + Ui.Clean(n.Name) + "：" + Math.Round(sp) + " KB/s · " + n.Delay + " ms" + (passed ? " · 达标" : " · 偏慢"));
-                            if (passed)
-                            {
-                                List<Node> snap;
-                                lock (slk) { snap = new List<Node>(fast); }
-                                LivePushSpeed(snap);   // 边测边显示：通过测速就立刻进列表
-                            }
+                            Report("粗筛 " + doneNow + "/" + speedCap + "  有吞吐 " + roughNow, 40 + doneNow * 30 / Math.Max(1, speedCap));
+                            if (i2 < 3 || (i2 + 1) % 10 == 0)
+                                Core.Log("  粗筛 " + (i2 + 1) + "/" + speedCap + " " + Ui.Clean(n.Name) + "：" + Math.Round(sp) + " KB/s");
                         }
                     });
                     st.IsBackground = true; sts.Add(st); st.Start();
                 }
                 foreach (Thread st in sts) st.Join();
                 CheckCancel();
+                rough.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
+                Core.Log("[5/6] 粗筛完成：有吞吐 " + rough.Count + " 个，取前 " + Math.Min(wantPrecise, rough.Count) + " 个进精确复测，用时 " + Elapsed(t0));
+                if (rough.Count > wantPrecise) rough = rough.GetRange(0, wantPrecise);
 
-                // 保底：握手已通过但测速偏慢/超时的节点同样是可用代理，一并保留（排在达标节点之后）
-                weak.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
-                int lowCnt = 0;
-                foreach (Node n in weak)
+                // 粗筛过的一律是「真能下载」的节点，先整体留下让用户马上可用；
+                // 精测只是在这个基础上一轮轮把更快的顶上来、把最慢的挤下去。
+                List<Node> kept = new List<Node>();
+                HashSet<string> keepKeys = new HashSet<string>();
+                foreach (Node n in rough)
                 {
-                    if (fast.Count >= target) break;
-                    if (fast.Contains(n)) continue;
-                    fast.Add(n); lowCnt++;
+                    if (kept.Count >= set.MaxKeep) break;
+                    if (!keepKeys.Add(n.Type + "|" + n.Server + "|" + n.Port)) continue;
+                    kept.Add(n);
                 }
-                if (fast.Count < target)
+                kept.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
+                if (kept.Count > 0) LivePushSpeed(new List<Node>(kept));
+
+                // ---- 第二轮：单车道精确复测。多路并发时大家抢同一条宽带，测出来的是「被摊薄后的速度」，
+                //      排序会失真；这里逐个节点独占带宽，再用两条连接同时下载，才拿得到真实吞吐。 ----
+                List<Node> precise = new List<Node>();
+                if (rough.Count > 0)
                 {
-                    List<Node> handshake = new List<Node>();
-                    foreach (Node n in delayOk) if (!fast.Contains(n)) handshake.Add(n);
-                    handshake.Sort(delegate(Node a, Node b) { return a.Delay.CompareTo(b.Delay); });
-                    foreach (Node n in handshake)
+                    Status("第二轮精确复测（" + rough.Count + " 个逐个独占带宽）…", TXT);
+                    Core.Log("[5/6] 第二轮精测：" + rough.Count + " 个，单车道串行，2 条连接同时下载，样本 6 MB / 窗口 6.5 秒");
+                    int pi = 0;
+                    foreach (Node n in rough)
                     {
-                        if (fast.Count >= target) break;
-                        if (n.SpeedKB <= 0) { fast.Add(n); lowCnt++; }
+                        if (fetchCancel) break;
+                        pi++;
+                        if (!Core.SwitchNode(spCtrls[0], "SEL", n.Name, "np")) continue;
+                        string now2 = Core.NowNode(spCtrls[0], "SEL", "np");
+                        if (now2 != null && now2 != n.Name)
+                        {
+                            Core.SwitchNode(spCtrls[0], "SEL", n.Name, "np");
+                            now2 = Core.NowNode(spCtrls[0], "SEL", "np");
+                            if (now2 != null && now2 != n.Name)
+                            {
+                                Core.Log("  精测跳过 " + Ui.Clean(n.Name) + "：内核切换未生效");
+                                continue;
+                            }
+                        }
+                        string err3;
+                        double sp2 = Core.MeasureSpeedMulti(spPorts[0], 2, 6 * 1024 * 1024, 6500, out err3);
+                        if (sp2 > 0) n.SpeedKB = sp2;
+                        precise.Add(n);
+                        // 精测结果比当前保留列表里最慢的还快，就顶掉最慢的那个；否则不占名额
+                        bool kicked = false;
+                        if (sp2 > 0)
+                        {
+                            string nk = n.Type + "|" + n.Server + "|" + n.Port;
+                            if (keepKeys.Contains(nk)) { /* 已在列表里，速度已就地更新 */ }
+                            else if (kept.Count < set.MaxKeep)
+                            {
+                                keepKeys.Add(nk); kept.Add(n);
+                            }
+                            else if (kept.Count > 0 && sp2 > kept[kept.Count - 1].SpeedKB)
+                            {
+                                Node worst = kept[kept.Count - 1];
+                                keepKeys.Remove(worst.Type + "|" + worst.Server + "|" + worst.Port);
+                                kept.RemoveAt(kept.Count - 1);
+                                keepKeys.Add(nk); kept.Add(n);
+                                kicked = true;
+                            }
+                            kept.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
+                        }
+                        Report("精测 " + pi + "/" + rough.Count + "  " + Math.Round(sp2) + " KB/s", 72 + pi * 22 / Math.Max(1, rough.Count));
+                        if (pi <= 3 || pi % 5 == 0)
+                            Core.Log("  精测 " + pi + "/" + rough.Count + " " + Ui.Clean(n.Name) + "：" + Math.Round(sp2) + " KB/s · " + n.Delay + " ms" + (kicked ? " · 已顶掉最慢节点" : ""));
+                        if (kept.Count > 0) LivePushSpeed(new List<Node>(kept));   // 边测边刷新：快的往上顶，慢的掉出列表
                     }
                 }
-                if (lowCnt > 0) Core.Log("补入低速/仅握手可用节点 " + lowCnt + " 个，共 " + fast.Count + " 个");
-
+                if (fetchCancel) throw new Exception("__cancel__");
                 Core.StopKernel();
-                Core.Log("[5/6] 测速结束：达标 " + fast.Count + " 个，偏慢 " + weak.Count + " 个，用时 " + Elapsed(t0));
-                if (fast.Count == 0) { Status("没有节点通过真实测速，请稍后重试", WARN); return; }
+                Core.Log("[5/6] 测速结束：精测 " + precise.Count + " 个，用时 " + Elapsed(t0));
 
+                // 最终以精测后的保留列表为准；不足设置里的目标数量时，用粗筛 / 仅握手可用的节点补到目标数
+                List<Node> fast = new List<Node>(kept);
+                HashSet<string> picked = new HashSet<string>(keepKeys);
+                int lowCnt = 0;
+                if (fast.Count < target)
+                {
+                    foreach (Node n in rough)
+                    {
+                        if (fast.Count >= target) break;
+                        if (!picked.Add(n.Type + "|" + n.Server + "|" + n.Port)) continue;
+                        fast.Add(n); lowCnt++;
+                    }
+                    foreach (Node n in delayOk)
+                    {
+                        if (fast.Count >= target) break;
+                        if (!picked.Add(n.Type + "|" + n.Server + "|" + n.Port)) continue;
+                        fast.Add(n); lowCnt++;
+                    }
+                }
+                if (lowCnt > 0) Core.Log("快节点不足 " + target + " 个，补入次快/仅握手可用节点 " + lowCnt + " 个，共 " + fast.Count + " 个");
+                if (fast.Count == 0) { Status("没有节点通过真实测速，请稍后重试", WARN); return; }
                 fast.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
                 if (fast.Count > set.MaxKeep) fast.RemoveRange(set.MaxKeep, fast.Count - set.MaxKeep);
 
@@ -1367,6 +1425,16 @@ namespace AirPort
                 if (nodes.Count < target) msg += "（未达 " + target + " 个，可再点一次补测）";
                 Status(msg, nodes.Count >= target ? OK : WARN);
                 Core.Log(msg + "  用时 " + Math.Round(DateTime.Now.Subtract(t0).TotalMinutes, 1) + " 分钟");
+                // 自动选择模式（含「优先连接地区」）：测速一结束就直接切到/选定最快的那个节点
+                try
+                {
+                    if (autoSwitch && nodes.Count > 0)
+                    {
+                        ApplyAutoSelect();
+                        Core.Log("测速完成后已自动选择最快节点（自动选择模式）");
+                    }
+                }
+                catch (Exception ex) { Core.Log("测速后自动选择失败: " + ex.Message); }
                 Core.Log("[6/6] 结果已写入本地，正在生成手机订阅并上传…");
                 SaveAliveFile();
                 lastFetch = DateTime.Now;
@@ -1561,7 +1629,7 @@ namespace AirPort
                                 if (Core.SwitchNode(rCtrls[lane3], "SEL", n.Name, "np"))
                                 {
                                     string err;
-                                    double sp = Core.MeasureSpeed(rPorts[lane3], 700 * 1024, 8000, out err, set.MinSpeed);
+                                    double sp = Core.MeasureSpeed(rPorts[lane3], 700 * 1024, 8000, out err, 0);
                                     n.SpeedKB = sp;
                                     if (sp <= 0) { lock (g) { fail++; } }
                                 }
@@ -1877,7 +1945,8 @@ namespace AirPort
                 {
                     List<Node> live = new List<Node>(src);
                     live.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
-                    if (live.Count <= 3 || live.Count % 3 == 0) LabelCountries(live);
+                    // 这里绝对不能再调 LabelCountries：它会把节点改名（美国 01 → US-01），
+                    // 而测速内核的 SEL 组里存的还是旧名字，改名后 PUT 会报 proxy not exist，后续节点全部切换失败。
                     nodes = live;
                     RefreshListLive();
                 }
@@ -2419,6 +2488,9 @@ namespace AirPort
 
     static class Program
     {
+        // 单实例锁：进程存活期间一直持有，避免开两份互相清对方内核
+        static System.Threading.Mutex InstanceMutex;
+
         // 1 = PROCESS_SYSTEM_DPI_AWARE，让窗口按真实 DPI 绘制，不再被系统位图拉伸
         [System.Runtime.InteropServices.DllImport("shcore.dll")]
         static extern int SetProcessDpiAwareness(int value);
@@ -2437,6 +2509,18 @@ namespace AirPort
                 return ProxyCheck();
             if (args.Length > 0 && args[0] == "--watchdog")
                 return WatchdogTest();
+
+            // 单实例：两个 AirPort 同时跑会互相把对方的测速内核当「残留」杀掉，测速必然全失败
+            if (args.Length == 0)
+            {
+                bool createdNew;
+                InstanceMutex = new System.Threading.Mutex(true, "AirPort.SingleInstance.v1", out createdNew);
+                if (!createdNew)
+                {
+                    MessageBox.Show("AirPort 已经在运行了，请看任务栏托盘里的图标。", "AirPort", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return 0;
+                }
+            }
 
             // 高 DPI：先声明系统 DPI 感知，再按真实 DPI 算出统一的界面缩放系数（K），
             // 否则 4K / 2K 屏上要么被 Windows 拉成糊的位图，要么小得看不清
@@ -2870,7 +2954,7 @@ namespace AirPort
             f.BeginFetchPublic();
             DateTime t0 = DateTime.Now;
             int guard = 0;
-            while (f.BusyPublic && guard++ < 2400)
+            while (f.BusyPublic && guard++ < 9000)
             {
                 Application.DoEvents();
                 Thread.Sleep(100);

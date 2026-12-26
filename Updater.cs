@@ -21,7 +21,7 @@ namespace AirPort
     static class Updater
     {
         public const string Repo = "wudaokun888-source/AirPort";
-        public const string Version = "1.23";
+        public const string Version = "1.24";
         public const string PageUrl = "https://github.com/" + Repo + "/releases";
 
         static readonly string[] Mirrors = new string[] { "", "https://gh-proxy.com", "https://ghproxy.net" };
