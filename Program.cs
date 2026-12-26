@@ -2128,6 +2128,7 @@ namespace AirPort
         {
             Safe(delegate
             {
+                SyncPreferBox();   // 列表一刷新就把「优先连接地区」的显示对齐，别显示成不限
                 List<Node> sorted = SortedNodes();
                 List<NodeList.Row> rows = new List<NodeList.Row>();
                 NodeList.Row autoRow = new NodeList.Row();
