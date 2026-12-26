@@ -1218,6 +1218,7 @@ namespace AirPort
             UpdatePower();
             pb.Value = 0;
             pb.PctText = "0%";
+            NavProgress(0, "获取节点");
             Thread t = new Thread(new ThreadStart(FetchAndTest));
             t.IsBackground = true;
             t.Start();
@@ -1676,6 +1677,7 @@ namespace AirPort
                 Safe(delegate
                 {
                     busy = false; btnFetch.Enabled = true; pb.Value = 0;
+                    NavProgress(-1, null);
                     if (btnFetchBig != null) { btnFetchBig.Enabled = true; btnFetchBig.Text = nodes.Count > 0 ? "重新获取免费节点" : "获取免费节点"; }
                     UpdatePower();
                     UpdateFetchStat();
@@ -1878,6 +1880,7 @@ namespace AirPort
         void FinishRetest(int total, int fail)
         {
             retesting = false;
+            NavProgress(-1, null);
             busy = false;
             if (btnRetest != null) { btnRetest.Enabled = true; btnRetest.Busy = false; btnRetest.Progress = -1f; btnRetest.Text = "测速测延迟"; btnRetest.Invalidate(); }
             if (btnInvRetest != null) { btnInvRetest.Enabled = true; btnInvRetest.Busy = false; btnInvRetest.Progress = -1f; btnInvRetest.Text = "测速测延迟"; btnInvRetest.Invalidate(); }
@@ -1915,12 +1918,28 @@ namespace AirPort
             }
         }
 
+        // 侧栏常驻进度：不管当前在概览/节点/获取/设置哪一页，都能看到获取百分比
+        void NavProgress(int pct, string tip)
+        {
+            if (lbNavFetch == null) return;
+            bool on = pct >= 0;
+            lbNavFetch.Visible = on;
+            if (pbNav != null)
+            {
+                pbNav.Visible = on;
+                pbNav.Value = on ? pct : 0;
+                pbNav.Invalidate();
+            }
+            if (on) lbNavFetch.Text = (tip == null ? "获取节点" : tip) + " " + pct + "%";
+        }
+
         void Report(string s, int pct)
         {
             Safe(delegate
             {
                 lbProgress.Text = s;
                 if (pct >= 0 && pct <= 100) { pb.Value = pct; pb.PctText = pct + "%"; pb.Invalidate(); if (lbFetchPct != null) lbFetchPct.Text = pct + "%"; }
+                NavProgress(pct, null);   // 侧栏常驻进度，切页也看得见
             });
         }
 

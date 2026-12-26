@@ -15,6 +15,8 @@ namespace AirPort
         PictureBox logoNav;
         Card cardNav, cardCountry, cardFetch;
         Label lbBrand, lbNavCap, lbCountryCap, lbFetchTip, lbFetchStat, lbPowerHint, lbFetchTitle, lbNavFoot, lbAbout, lbFetchPct;
+        Label lbNavFetch;          // 侧栏常驻的获取进度（哪一页都看得见）
+        LineProgress pbNav;
         Label lbPreferCap;
         PillSelect selPrefer;
         bool syncPreferBusy;      // 程序回填下拉时置位，避免被当成用户改地区
@@ -66,6 +68,18 @@ namespace AirPort
 
             lbNavFoot = Mk("节点 0 个 · 自动切换 开", 8.5f, false, Ui.Sub2);
             cardNav.Controls.Add(lbNavFoot);
+
+            // 侧栏底部的获取进度：切到任何一页都能看到百分比
+            lbNavFetch = Mk("获取节点 0%", 8.5f, true, Ui.Accent);
+            lbNavFetch.Visible = false;
+            cardNav.Controls.Add(lbNavFetch);
+
+            pbNav = new LineProgress();
+            pbNav.BackColor = Ui.CardBg;
+            pbNav.Gradient = true;
+            pbNav.Height = Z(6);
+            pbNav.Visible = false;
+            cardNav.Controls.Add(pbNav);
 
             // ---------------- 大开关 ----------------
             btnPower = new PillButton();
@@ -835,6 +849,8 @@ namespace AirPort
             navFetch.SetBounds(Z(12), ny + Z(92), nw, nh);
             navSet.SetBounds(Z(12), ny + Z(138), nw, nh);
             lbNavFoot.SetBounds(Z(16), cardNav.Height - Z(58), NAVW - Z(28), Z(44));
+            lbNavFetch.SetBounds(Z(16), cardNav.Height - Z(96), NAVW - Z(28), Z(20));
+            pbNav.SetBounds(Z(16), cardNav.Height - Z(72), NAVW - Z(28), Z(6));
             navHome.Style = page == 0 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
             navNodes.Style = page == 1 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
             navFetch.Style = page == 2 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
