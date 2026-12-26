@@ -267,6 +267,62 @@ namespace AirPort
             return b;
         }
 
+        // 数量/阈值类设置用滑块调，比手敲数字直观；右边跟数值+单位，末尾留「默认」
+        class NumSlider
+        {
+            public HSlider Sl;
+            public Label Val;
+            public string Unit = "";
+            public Func<int> Get;
+        }
+
+        void AddSliderNum(int tab, string name, string unit, int def, int min, int max,
+                          Func<int> get, Action<int> set, string keys)
+        {
+            Label cap = RowLabel(name);
+            Label val = Mk("", 9f, true, Ui.Txt);
+            val.TextAlign = ContentAlignment.MiddleLeft;
+            HSlider sl = new HSlider();
+            sl.Min = min; sl.Max = max;
+            int cur = get();
+            if (cur < min) cur = min;
+            if (cur > max) cur = max;
+            sl.SetValueSilent(cur);
+            val.Text = cur + (unit == null || unit.Length == 0 ? "" : " " + unit);
+            sl.ValueChanged += delegate
+            {
+                set(sl.Value);
+                AutoApply();
+                // 有些项会被别的约束修正（比如「上限」不能小于「保底」），
+                // 存完再回头对一次，界面数字和真实生效值保持一致
+                int real = get();
+                if (real < min) real = min;
+                if (real > max) real = max;
+                if (real != sl.Value) sl.SetValueSilent(real);
+                val.Text = real + (unit == null || unit.Length == 0 ? "" : " " + unit);
+            };
+            PillButton rst = ResetButton();
+            rst.Click += delegate
+            {
+                sl.Value = def;
+                ShowToast("已恢复「" + name + "」的默认值", Ui.Accent);
+            };
+            AddCustom(tab, name, 38, delegate(int x, int y, int w)
+            {
+                int resetW = Z(34);
+                cap.SetBounds(x, y + Z(6), Z(150), Z(24));
+                int sx = x + Z(154);
+                int spW = w - Z(154) - Z(104) - resetW - Z(8);
+                if (spW < Z(90)) spW = Z(90);
+                sl.SetBounds(sx, y + Z(4), spW, Z(28));
+                val.SetBounds(sx + spW + Z(8), y + Z(6), Z(96), Z(24));
+                rst.SetBounds(x + w - resetW, y + Z(2), resetW, Z(26));
+            }, keys, cap, sl, val, rst);
+            NumSlider ns = new NumSlider();
+            ns.Sl = sl; ns.Val = val; ns.Unit = unit == null ? "" : unit; ns.Get = get;
+            numSliders.Add(ns);
+        }
+
         void AddNum(int tab, string name, string unit, int def, int min, int max,
                     Func<int> get, Action<int> set, string keys)
         {
@@ -350,13 +406,13 @@ namespace AirPort
         void BuildRows()
         {
             // ================= 0 节点筛选 =================
-            AddNum(0, "最低速度门槛", "KB/s", 120, 10, 5000, delegate { return set.MinSpeed; }, delegate(int v) { set.MinSpeed = v; }, "速度 达标 测速");
-            AddNum(0, "保底可用节点", "个", 30, 30, 50, delegate { return set.TargetCount; }, delegate(int v) { set.TargetCount = v; }, "数量 目标 保底");
-            AddNum(0, "最多保留节点", "个", 50, 30, 50, delegate { return set.MaxKeep; }, delegate(int v) { set.MaxKeep = v; }, "上限 保留");
-            AddNum(0, "自动切换阈值", "KB/s", 130, 20, 5000, delegate { return set.SwitchBelow; }, delegate(int v) { set.SwitchBelow = v; }, "掉速 切换 阈值");
-            AddNum(0, "检测间隔", "秒", 12, 5, 600, delegate { return set.CheckSec; }, delegate(int v) { set.CheckSec = v; }, "监测 间隔 频率");
-            AddNum(0, "连续偏低次数", "次", 2, 1, 10, delegate { return set.SwitchStrikes; }, delegate(int v) { set.SwitchStrikes = v; }, "抖 连续 误判 切换");
-            AddNum(0, "最大握手延迟", "ms", 0, 0, 5000, delegate { return set.MaxDelay; }, delegate(int v) { set.MaxDelay = v; }, "延迟 上限 0 不限");
+            AddSliderNum(0, "最低速度门槛", "KB/s", 120, 10, 2000, delegate { return set.MinSpeed; }, delegate(int v) { set.MinSpeed = v; }, "速度 达标 测速");
+            AddSliderNum(0, "保底可用节点", "个", 30, 30, 200, delegate { return set.TargetCount; }, delegate(int v) { set.TargetCount = v; }, "数量 目标 保底");
+            AddSliderNum(0, "最多保留节点", "个", 50, 10, 200, delegate { return set.MaxKeep; }, delegate(int v) { set.MaxKeep = v; }, "上限 保留");
+            AddSliderNum(0, "自动切换阈值", "KB/s", 130, 20, 2000, delegate { return set.SwitchBelow; }, delegate(int v) { set.SwitchBelow = v; }, "掉速 切换 阈值");
+            AddSliderNum(0, "检测间隔", "秒", 12, 5, 120, delegate { return set.CheckSec; }, delegate(int v) { set.CheckSec = v; }, "监测 间隔 频率");
+            AddSliderNum(0, "连续偏低次数", "次", 2, 1, 10, delegate { return set.SwitchStrikes; }, delegate(int v) { set.SwitchStrikes = v; }, "抖 连续 误判 切换");
+            AddSliderNum(0, "最大握手延迟", "ms", 0, 0, 3000, delegate { return set.MaxDelay; }, delegate(int v) { set.MaxDelay = v; }, "延迟 上限 0 不限");
             AddText(0, "允许的协议（空=全部，例 ss,vmess,trojan）", "", delegate { return set.ProtocolAllow; }, delegate(string v) { set.ProtocolAllow = v; }, "协议 ss vmess trojan hysteria2 vless 白名单");
             AddMulti(0, "排除关键词 / 国家", "一行一个，节点名称里命中就直接丢弃（例：香港、剩余流量、官网）", 74, "",
                      delegate { return set.ExcludeWords; }, delegate(string v) { set.ExcludeWords = v; }, "排除 屏蔽 过滤 国家 关键词 黑名单");
@@ -787,6 +843,7 @@ namespace AirPort
         // ---- 悬浮窗文字颜色 ----
         PillButton btnFloatC1, btnFloatC2, btnFloatC3, btnFloatC4, btnFloatC5;
         HSlider slFloatOp, slFloatSz;
+        List<NumSlider> numSliders = new List<NumSlider>();
         Label lbFloatOp, lbFloatSz;
 
         PillButton FloatColorPill(string text, string hex)
@@ -1063,6 +1120,12 @@ namespace AirPort
                 if (lbFloatOp != null) lbFloatOp.Text = set.FloatOpacity + "%";
                 if (slFloatSz != null) slFloatSz.SetValueSilent(set.FloatSize);
                 if (lbFloatSz != null) lbFloatSz.Text = set.FloatSize + "%";
+                foreach (NumSlider ns in numSliders)
+                {
+                    int v = ns.Get();
+                    ns.Sl.SetValueSilent(v);
+                    ns.Val.Text = v + (ns.Unit.Length == 0 ? "" : " " + ns.Unit);
+                }
                 UpdateLanAddr();
                 UpdateKernelInfo();
                 if (swBoot != null && swBoot.Checked != set.AutoStart) swBoot.Checked = set.AutoStart;
@@ -1293,7 +1356,7 @@ namespace AirPort
             int oldLogLevel = set.LogLevel;
 
             // 两个数量项互相约束：上限不能小于保底
-            int targetParsed = 30;
+            int targetParsed = set.TargetCount;
             foreach (SetRow r in rows)
             {
                 if (r.Kind != 0 || r.Txt == null || r.SetI == null) continue;
@@ -1425,9 +1488,9 @@ namespace AirPort
                 if (s == null) return;
                 set = s;
                 if (set.TargetCount < 30) set.TargetCount = 30;
-                if (set.TargetCount > 50) set.TargetCount = 50;
+                if (set.TargetCount > 200) set.TargetCount = 200;
                 if (set.MaxKeep < set.TargetCount) set.MaxKeep = set.TargetCount;
-                if (set.MaxKeep > 50) set.MaxKeep = 50;
+                if (set.MaxKeep > 200) set.MaxKeep = 200;
                 if (set.SwitchStrikes < 1) set.SwitchStrikes = 1;
                 if (set.SwitchStrikes > 10) set.SwitchStrikes = 10;
                 if (set.LogLevel < 1) set.LogLevel = 2;
@@ -1488,7 +1551,7 @@ namespace AirPort
                 if (s == null) { ShowToast("文件里没有可用的配置", Ui.Orange); return; }
                 set = s;
                 if (set.TargetCount < 30) set.TargetCount = 30;
-                if (set.TargetCount > 50) set.TargetCount = 50;
+                if (set.TargetCount > 200) set.TargetCount = 200;
                 if (set.MaxKeep < set.TargetCount) set.MaxKeep = set.TargetCount;
                 ApplySetToUI();
                 SaveSet();

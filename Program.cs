@@ -1403,7 +1403,7 @@ namespace AirPort
 
                 delayOk.Sort(delegate(Node a, Node b) { return a.Delay.CompareTo(b.Delay); });
 
-                int target = set.TargetCount; if (target < 30) target = 30; if (target > 50) target = 50;
+                int target = set.TargetCount; if (target < 30) target = 30; if (target > 200) target = 200;
                 int speedCap = delayOk.Count; if (Environment.GetEnvironmentVariable("AIRPORT_QUICK") == "1") speedCap = Math.Min(speedCap, 24);
                 int wantPrecise = Math.Min(speedCap, target + 12); if (Environment.GetEnvironmentVariable("AIRPORT_QUICK") == "1") wantPrecise = Math.Min(wantPrecise, 6);
                 Status("第一轮粗筛测速（候选 " + speedCap + " 个，多路并发）…", TXT);
