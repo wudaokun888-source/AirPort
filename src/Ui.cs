@@ -6,7 +6,7 @@ using System.Drawing.Text;
 using System.Text;
 using System.Windows.Forms;
 
-namespace NodePilot
+namespace AirPort
 {
     // ---------------- 主题与绘制工具（iOS 浅色系统风） ----------------
     static class Ui
@@ -143,14 +143,20 @@ namespace NodePilot
         public Card()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-            BackColor = Ui.Bg;
+            // 卡片自身按下层颜色铺满，再画白色圆角；子控件取 Parent.BackColor 作底，必须拿到卡片白，
+            // 否则按钮、胶囊的方底会在圆角外露出页面灰，看着像多了一圈方块。
+            BackColor = Ui.CardBg;
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            using (SolidBrush b = new SolidBrush(Ui.Bg))
+            // 圆角外的四角用父容器的颜色：白卡里再套一层卡（设置页的分区面板）时，
+            // 四角不能刷成页面灰，否则在白底上就是四块多出来的灰色方块。
+            Color corner = (Parent != null) ? Parent.BackColor : Ui.Bg;
+            if (corner.A < 255) corner = Ui.Bg;
+            using (SolidBrush b = new SolidBrush(corner))
                 g.FillRectangle(b, ClientRectangle);
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             if (UseShadow) Ui.Shadow(g, r, Radius);

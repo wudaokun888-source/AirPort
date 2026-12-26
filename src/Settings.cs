@@ -8,7 +8,7 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-namespace NodePilot
+namespace AirPort
 {
     public partial class MainForm
     {

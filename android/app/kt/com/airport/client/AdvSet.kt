@@ -203,10 +203,12 @@ object AdvSet {
 
     // ---------------- 组装 ----------------
 
-    fun build(act: MainActivity): View {
+    /** only=-1 全部；0 节点筛选 1 启动与更新 2 内核选项 3 日志与诊断 4 内核状态 */
+    fun build(act: MainActivity, only: Int = -1): View {
         val col = LinearLayout(act)
         col.orientation = LinearLayout.VERTICAL
 
+        if (only < 0 || only == 0) {
         // 1 节点筛选
         val s1 = section(act, "节点筛选", "决定哪些节点能进入结果，改完下一次获取就按新口径跑")
         val speedChip = valueChip(act, Prefs.minSpeed(act).toString() + " KB/s") {
@@ -258,7 +260,9 @@ object AdvSet {
         }))
         s1.addView(row(act, "切换策略", "极速：延迟超标就换；稳态：彻底不通才换", modeChips(act), null))
         col.addView(wrap(act, s1))
+        }
 
+        if (only < 0 || only == 1) {
         // 2 启动与更新
         val s2 = section(act, "启动与更新", "省掉每次手动点获取和连接")
         s2.addView(row(act, "打开应用自动获取节点", "距上次获取超过设定间隔才触发，不会每开一次就刷", sw(act, Prefs.autoFetchOnOpen(act)) { v ->
@@ -290,7 +294,9 @@ object AdvSet {
         }))
         s2.addView(row(act, "触发条件", "自动更新只在应用运行或代理开启时检查，不做常驻闹钟，避免被杀后静默失效", space(act, 1f), null))
         col.addView(wrap(act, s2))
+        }
 
+        if (only < 0 || only == 2) {
         // 3 内核选项
         val s3 = section(act, "内核选项", "改完下一次建立连接生效")
         s3.addView(row(act, "IPv6", "网络支持再开，部分节点开后会变慢", sw(act, Prefs.ipv6(act)) { v ->
@@ -317,7 +323,9 @@ object AdvSet {
             act.rebuildSettings()
         }))
         col.addView(wrap(act, s3))
+        }
 
+        if (only < 0 || only == 3) {
         // 4 日志与诊断
         val s4 = section(act, "日志与诊断", "出问题时导出诊断包给作者，比口头描述准")
         s4.addView(row(act, "日志详细程度", "精简只留关键行，详细逐节点", logChips(act), null))
@@ -363,11 +371,14 @@ object AdvSet {
         toolRow.addView(diagBtn)
         s4.addView(toolRow)
         col.addView(wrap(act, s4))
+        }
 
+        if (only < 0 || only == 4) {
         // 5 内核状态
         val s5 = section(act, "内核状态", "排查“连不上”时看这里")
         s5.addView(kernelInfo(act))
         col.addView(wrap(act, s5))
+        }
         return col
     }
 

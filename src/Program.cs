@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace NodePilot
+namespace AirPort
 {
     // 窗口左上角红黄绿圆点
     class WinDot : Control
@@ -2405,7 +2405,7 @@ namespace NodePilot
             bool created = true;
             if (!guiCheck && !uiShot)
             {
-                one = new System.Threading.Mutex(true, "NodePilot_Single_71C4", out created);
+                one = new System.Threading.Mutex(true, "AirPort_Single_71C4", out created);
                 if (!created)
                 {
                     IntPtr h = FindWindow(null, "AirPort");

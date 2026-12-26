@@ -32,6 +32,8 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
@@ -273,6 +275,12 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     }
 
     override fun onBackPressed() {
+        // 设置二级页先退回目录
+        if (page == 3 && setSub != 0) {
+            setSub = 0
+            switchPage(3)
+            return
+        }
         if (subOpen) {
             subOpen = false
             switchPage(3)
@@ -440,7 +448,15 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             lp.leftMargin = dp(3f)
             lp.rightMargin = dp(3f)
-            t.setOnClickListener { switchPage(i) }
+            t.setOnClickListener {
+                // 在设置二级页里再点「设置」，回到目录
+                if (i == 3 && page == 3 && setSub != 0) {
+                    setSub = 0
+                    switchPage(3)
+                } else {
+                    switchPage(i)
+                }
+            }
             nav.addView(t, lp)
             t
         }
@@ -1649,11 +1665,20 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
     }
 
+    /** 设置一级目录：功能一项没少，按类归到二级页，先看目录再进细节 */
+    private var setSub = 0
+
     private fun pageSettings(): View {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(16f), dp(6f), dp(16f), dp(16f))
+        val vn = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (t: Throwable) {
+            ""
+        }
 
+        if (setSub == 0) {
         val pro = Prefs.isPro(this)
         val m = LinearLayout(this)
         m.orientation = LinearLayout.VERTICAL
@@ -1705,7 +1730,17 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         mgo.setOnClickListener { openMember() }
         m.addView(mgo)
         col.addView(card(m, 16f))
+            col.addView(entryCard())
+            col.addView(gap(card(powerCard(), 14f)))
+        val about = tv("AirPort " + vn + " · 免费节点自动获取、分流与智能切换\n节点来自公开订阅源，仅用于学习与网络调试", 11, SUB)
+        about.setPadding(0, dp(18f), 0, 0)
+        col.addView(about)
+            return scroll(col)
+        }
 
+        col.addView(subHead())
+        when (setSub) {
+            1 -> {
         val ap = LinearLayout(this)
         ap.orientation = LinearLayout.VERTICAL
         ap.addView(tv("外观", 15, TXT, true))
@@ -1729,7 +1764,6 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
         ap.addView(themeRow)
         col.addView(gap(card(ap, 14f)))
-
         // 节点数量：与电脑端一致，可设最低保留与最多保留条数
         val np = LinearLayout(this)
         np.orientation = LinearLayout.VERTICAL
@@ -1738,7 +1772,6 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         np.addView(npSum)
         np.setOnClickListener { nodeCountDialog(npSum) }
         col.addView(gap(card(np, 14f)))
-
         // 悬浮窗网速：单独二级页
         val fEntry = LinearLayout(this)
         fEntry.orientation = LinearLayout.HORIZONTAL
@@ -1752,7 +1785,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         fEntry.addView(tv("›", 22, SUB, true))
         fEntry.setOnClickListener { openFloatPage() }
         col.addView(gap(card(fEntry, 14f)))
-
+            }
+            2 -> {
         val rp = LinearLayout(this)
         rp.orientation = LinearLayout.VERTICAL
         val rt = LinearLayout(this)
@@ -1801,7 +1835,6 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         appBtn.setOnClickListener { openApps() }
         rp.addView(gap(appBtn, 8f))
         col.addView(gap(card(rp, 14f)))
-
         val c1 = LinearLayout(this)
         c1.orientation = LinearLayout.HORIZONTAL
         c1.gravity = Gravity.CENTER_VERTICAL
@@ -1822,7 +1855,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
         c1.addView(asw)
         col.addView(gap(card(c1, 14f)))
-
+        val pro = Prefs.isPro(this)
         val c3 = LinearLayout(this)
         c3.orientation = LinearLayout.VERTICAL
         val subHead = LinearLayout(this)
@@ -1881,7 +1914,27 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
         c3.addView(gap(cpBtn, 8f))
         col.addView(gap(card(c3, 14f)))
-
+            }
+            3 -> col.addView(AdvSet.build(this, 0))
+            4 -> {
+                col.addView(AdvSet.build(this, 1))
+        val cu = LinearLayout(this)
+        cu.orientation = LinearLayout.VERTICAL
+        cu.addView(tv("版本与更新", 15, TXT, true))
+        val verLine = tv("当前版本 AirPort " + vn, 11, SUB)
+        cu.addView(verLine)
+        val upBtn = button("检查更新", CARD2, TXT)
+        upBtn.textSize = 13f
+        upBtn.setOnClickListener { checkUpdate(upBtn, verLine, vn) }
+        cu.addView(gap(upBtn, 10f))
+        col.addView(gap(card(cu, 14f)))
+            }
+            5 -> {
+                col.addView(AdvSet.build(this, 2))
+                col.addView(AdvSet.build(this, 3))
+                col.addView(AdvSet.build(this, 4))
+            }
+            else -> {
         val c4 = LinearLayout(this)
         c4.orientation = LinearLayout.VERTICAL
         c4.addView(tv("权限与后台", 15, TXT, true))
@@ -1902,29 +1955,103 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         miBtn.setOnClickListener { openMiui() }
         c4.addView(gap(miBtn, 8f))
         col.addView(gap(card(c4, 14f)))
-
-        col.addView(AdvSet.build(this))
-
-        val vn = try {
-            packageManager.getPackageInfo(packageName, 0).versionName
-        } catch (t: Throwable) {
-            ""
+            }
         }
-        val cu = LinearLayout(this)
-        cu.orientation = LinearLayout.VERTICAL
-        cu.addView(tv("版本与更新", 15, TXT, true))
-        val verLine = tv("当前版本 AirPort " + vn, 11, SUB)
-        cu.addView(verLine)
-        val upBtn = button("检查更新", CARD2, TXT)
-        upBtn.textSize = 13f
-        upBtn.setOnClickListener { checkUpdate(upBtn, verLine, vn) }
-        cu.addView(gap(upBtn, 10f))
-        col.addView(gap(card(cu, 14f)))
-
-        val about = tv("AirPort " + vn + " · 免费节点自动获取、分流与智能切换\n节点来自公开订阅源，仅用于学习与网络调试", 11, SUB)
-        about.setPadding(0, dp(18f), 0, 0)
-        col.addView(about)
         return scroll(col)
+    }
+
+    /** 二级页顶部：返回 + 标题 */
+    private fun subHead(): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(0, 0, 0, dp(8f))
+        val back = tv("\u2039 设置", 14, ACCENT, true)
+        back.setPadding(0, dp(10f), dp(14f), dp(10f))
+        back.setOnClickListener {
+            setSub = 0
+            switchPage(3)
+        }
+        row.addView(back)
+        val titles = arrayOf("", "外观与显示", "分流与代理", "节点筛选", "启动与更新", "内核与诊断", "权限与后台")
+        val t = tv(titles.getOrElse(setSub) { "" }, 16, TXT, true)
+        t.setPadding(0, dp(10f), 0, dp(10f))
+        row.addView(t)
+        return row
+    }
+
+    /** 一级目录：六组入口，右侧小字是当前状态摘要，不用进去也知道现在什么设置 */
+    private fun entryCard(): View {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        val titles = arrayOf("外观与显示", "分流与代理", "节点筛选", "启动与更新", "内核与诊断", "权限与后台")
+        for (i in titles.indices) {
+            if (i > 0) {
+                val ln = View(this)
+                ln.setBackgroundColor(LINE)
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+                lp.leftMargin = dp(12f)
+                lp.rightMargin = dp(12f)
+                box.addView(ln, lp)
+            }
+            box.addView(entryRow(titles[i], subSummary(i + 1), i + 1))
+        }
+        return gap(card(box, 4f))
+    }
+
+    private fun entryRow(title: String, summary: String, sub: Int): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(12f), dp(13f), dp(12f), dp(13f))
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.addView(tv(title, 15, TXT, true))
+        val sm = tv(summary, 11, SUB)
+        sm.setPadding(0, dp(3f), dp(8f), 0)
+        box.addView(sm)
+        row.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(tv("\u203a", 20, SUB, true))
+        row.setOnClickListener {
+            setSub = sub
+            switchPage(3)
+        }
+        return row
+    }
+
+    private fun subSummary(i: Int): String = when (i) {
+        1 -> Theme.label(Prefs.themeMode(this)) + " \u00b7 " + nodeCountSummary()
+        2 -> (if (Prefs.smartRoute(this)) "智能分流" else "全部走代理") + " \u00b7 排除 " +
+                Rules.build(this).size + " 条 \u00b7 " + appSummary() +
+                (if (Prefs.autoSwitch(this)) " \u00b7 自动切换开" else "")
+        3 -> Prefs.minSpeed(this).toString() + " KB/s 达标 \u00b7 延迟 " +
+                (if (Prefs.maxDelay(this) == 0) "不限" else Prefs.maxDelay(this).toString() + " ms") +
+                " \u00b7 " + (if (Prefs.switchMode(this) == "fast") "极速" else "稳态")
+        4 -> "自动获取 " + (if (Prefs.autoFetchOnOpen(this)) "开" else "关") +
+                " \u00b7 " + (if (Prefs.dailyHour(this) < 0) "每日定时关" else String.format(Locale.ROOT, "每天 %02d:00", Prefs.dailyHour(this))) +
+                " \u00b7 " + (if (Prefs.everyNHours(this) > 0) "每 " + Prefs.everyNHours(this) + " 小时" else "不定时")
+        5 -> "IPv6 " + (if (Prefs.ipv6(this)) "开" else "关") + " \u00b7 嗅探 " +
+                (if (Prefs.sniff(this)) "开" else "关") + " \u00b7 日志 " +
+                arrayOf("精简", "标准", "详细")[Prefs.logLevel(this).coerceIn(0, 2)]
+        else -> permSummary()
+    }
+
+    /** 首页底部状态卡：连没连、几个节点、几个可用源 */
+    private fun powerCard(): View {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.addView(tv("运行状态", 15, TXT, true))
+        val state = if (AirportService.active) "已连接 \u00b7 " + AirportService.currentName else "未连接"
+        val nodes = Nodes.load(this)
+        val lines = ArrayList<String>()
+        lines.add("代理　" + state)
+        lines.add("节点　" + nodes.size + " 个" + (if (nodes.isEmpty()) "" else " \u00b7 最快 " + nodes.maxByOrNull { it.speed }?.name))
+        lines.add("源　" + Fetch.usableSources().size + " 个可用" + (if (Prefs.sourcesOkTime(this) > 0) " \u00b7 体检 " + SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(Prefs.sourcesOkTime(this))) else ""))
+        val t = tv(lines.joinToString("\n"), 12, SUB)
+        t.setPadding(0, dp(8f), 0, 0)
+        t.setLineSpacing(dp(4f).toFloat(), 1f)
+        box.addView(t)
+        return box
     }
 
     // ---------------- 检查更新 ----------------

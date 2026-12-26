@@ -7,7 +7,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 
-namespace NodePilot
+namespace AirPort
 {
     // 本机局域网订阅服务：把筛选后的节点发布成一条手机 Clash 可导入的订阅链接
     public static class SubServer
