@@ -1533,7 +1533,7 @@ namespace AirPort
             try
             {
                 string url = "http://127.0.0.1:" + ctrlPort + "/proxies/" + Uri.EscapeDataString(group) +
-                             "/delay?timeout=" + timeoutMs + "&url=" + Uri.EscapeDataString("http://www.gstatic.com/generate_204");
+                             "/delay?timeout=" + timeoutMs + "&url=" + Uri.EscapeDataString("https://www.gstatic.com/generate_204");
                 string r = Rest(url, "GET", null, "np", timeoutMs + 2000);
                 Match m = Regex.Match(r, "\"delay\"\\s*:\\s*(\\d+)");
                 if (m.Success) return int.Parse(m.Groups[1].Value);
@@ -1548,7 +1548,7 @@ namespace AirPort
             try
             {
                 string url = "http://127.0.0.1:" + ctrlPort + "/proxies/" + Uri.EscapeDataString(nodeName) +
-                             "/delay?timeout=" + timeoutMs + "&url=" + Uri.EscapeDataString("http://www.gstatic.com/generate_204");
+                             "/delay?timeout=" + timeoutMs + "&url=" + Uri.EscapeDataString("https://www.gstatic.com/generate_204");
                 string r = Rest(url, "GET", null, "np", timeoutMs + 2500);
                 Match m = Regex.Match(r, "\"delay\"\\s*:\\s*(\\d+)");
                 if (m.Success) return int.Parse(m.Groups[1].Value);

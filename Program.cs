@@ -1725,7 +1725,9 @@ namespace AirPort
                 // 全部节点先清空速度，统一显示「测速中」
                 retestLive.Clear();
                 retestFail.Clear();
-                foreach (Node n in nodes) { retestLive.Add(n.Name); n.SpeedKB = 0; n.Delay = 0; }
+                // 不再开测前就把速度和延迟清零：万一某个节点这次探测超时（线路正被下载占满、
+                // 或刚好被上游限速），旧数据一清就变成「失效」，看起来像节点废了。
+                foreach (Node n in nodes) { retestLive.Add(n.Name); }
                 RefreshListLive();
                 Status("正在逐个重测延迟与速度（" + nodes.Count + " 个节点）…", TXT);
                 AppendLog("开始重测 " + nodes.Count + " 个节点的延迟与速度");
@@ -1743,6 +1745,15 @@ namespace AirPort
                 if (btnRetest != null) { btnRetest.Progress = p; btnRetest.Text = txt; btnRetest.Invalidate(); }
                 if (btnInvRetest != null) { btnInvRetest.Progress = p; btnInvRetest.Text = txt; btnInvRetest.Invalidate(); }
             });
+        }
+
+        // 当前正在使用的节点只要有实时流量，就证明它确实能上网：
+        // 这时候探测超时只能说明「线路忙/抓不到 3 秒内响应」，不能判它失效。
+        bool IsServingNow(Node n)
+        {
+            if (n == null) return false;
+            if (n.Name != currentNode) return false;
+            return kernelUp && lastLiveSpeed > 1;
         }
 
         void RetestWorker()
@@ -1773,10 +1784,12 @@ namespace AirPort
                             lock (g) { idx++; i = idx; }
                             if (i >= copy.Count) return;
                             Node n = copy[i];
+                            // 探两次：3 秒超时在「线路正被下载占满」的时候太容易误判，
+                            // 第一次不通就换 5.5 秒再试，两次都不通才算连不上
                             int d = 0;
                             try { d = Core.DelayOf(testCtrl, n.Name, 3000); } catch { d = 0; }
-                            n.Delay = d;
-                            if (d <= 0) n.SpeedKB = 0;
+                            if (d <= 0 && !fetchCancel) { try { d = Core.DelayOf(testCtrl, n.Name, 5500); } catch { d = 0; } }
+                            if (d > 0) n.Delay = d;      // 没探到就保留上一次的值，不要清成「—」
                             int dn, okc;
                             lock (g)
                             {
@@ -1788,7 +1801,14 @@ namespace AirPort
                             if (d <= 0)
                             {
                                 Node nd = n;
-                                Safe(delegate { retestLive.Remove(nd.Name); retestFail.Add(nd.Name); RefreshListLive(); });
+                                Safe(delegate
+                                {
+                                    retestLive.Remove(nd.Name);
+                                    // 正在给你跑流量的当前节点不判失效：它能连上网，是探测超时而已
+                                    if (IsServingNow(nd)) retestFail.Remove(nd.Name);
+                                    else retestFail.Add(nd.Name);
+                                    RefreshListLive();
+                                });
                             }
                             if (dn % 5 == 0) Report("重测延迟 " + dn + "/" + copy.Count + "  可达 " + okc, dn * 40 / Math.Max(1, copy.Count));
                             SetRetestProgress(0.4f * dn / Math.Max(1, copy.Count), "测速中 " + (int)(0.4f * dn / Math.Max(1, copy.Count) * 100) + "%");
@@ -1855,7 +1875,10 @@ namespace AirPort
                                 {
                                     string err;
                                     double sp = Core.MeasureSpeed(rPorts[lane3], 700 * 1024, 8000, out err, 0);
-                                    n.SpeedKB = sp;
+                                    // 一次下不到不代表节点坏：很可能线路正被别的下载占满。
+                                    // 换个更小的样本、给更长的时间再试一次，别急着判死。
+                                    if (sp <= 0 && !fetchCancel) sp = Core.MeasureSpeed(rPorts[lane3], 400 * 1024, 11000, out err, 0);
+                                    if (sp > 0) n.SpeedKB = sp;
                                     if (sp <= 0) { lock (g) { fail++; } }
                                 }
                                 else n.SpeedKB = 0;
@@ -1870,7 +1893,8 @@ namespace AirPort
                             Safe(delegate
                             {
                                 retestLive.Remove(nodeNow.Name);
-                                if (nodeNow.SpeedKB <= 0) retestFail.Add(nodeNow.Name);
+                                if (nodeNow.SpeedKB <= 0 && !IsServingNow(nodeNow)) retestFail.Add(nodeNow.Name);
+                                else retestFail.Remove(nodeNow.Name);
                                 RefreshListLive();
                             });
                             float pp = 0.4f + 0.6f * myNo / Math.Max(1, okList.Count);
