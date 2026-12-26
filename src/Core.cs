@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Web.Script.Serialization;
 
 namespace NodePilot
 {
@@ -48,8 +49,11 @@ namespace NodePilot
         public static void Init(string appDir)
         {
             AppDir = appDir;
-            DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NodePilot");
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            DataDir = Path.Combine(local, "AirPort");
+            MigrateDataDir(Path.Combine(local, "NodePilot"), DataDir);
             Directory.CreateDirectory(DataDir);
+            LoadActiveSources();
             LogPath = Path.Combine(DataDir, "app.log");
             try
             {
@@ -60,6 +64,51 @@ namespace NodePilot
             catch { }
             // 进程正常退出时把最后几行日志落盘（自检、命令行模式跑完直接返回，不经过窗体关闭流程）
             try { AppDomain.CurrentDomain.ProcessExit += delegate { LogFlush(); }; } catch { }
+        }
+
+        /// <summary>
+        /// 旧版本把数据放在 %LOCALAPPDATA%\NodePilot，现在换成 AirPort。
+        /// 第一次跑新版本时把旧目录的东西整体搬过来（设置、节点、分流库、日志），旧目录留着当备份，
+        /// 用户升级后不用重新拉节点、也不用重新配一遍。
+        /// </summary>
+        static void MigrateDataDir(string oldDir, string newDir)
+        {
+            try
+            {
+                if (!Directory.Exists(oldDir)) return;
+                if (File.Exists(Path.Combine(newDir, "settings.json"))) return;   // 新目录已经有配置，不覆盖
+                Directory.CreateDirectory(newDir);
+                foreach (string f in Directory.GetFiles(oldDir))
+                {
+                    try
+                    {
+                        string to = Path.Combine(newDir, Path.GetFileName(f));
+                        if (!File.Exists(to)) File.Copy(f, to, false);
+                    }
+                    catch { }
+                }
+                foreach (string d in Directory.GetDirectories(oldDir))
+                {
+                    string name = Path.GetFileName(d);
+                    if (name.StartsWith("uishot", StringComparison.OrdinalIgnoreCase)) continue;  // 截图不值钱，不搬
+                    try
+                    {
+                        string to = Path.Combine(newDir, name);
+                        if (!Directory.Exists(to)) Directory.CreateDirectory(to);
+                        foreach (string f in Directory.GetFiles(d))
+                        {
+                            try
+                            {
+                                string tf = Path.Combine(to, Path.GetFileName(f));
+                                if (!File.Exists(tf)) File.Copy(f, tf, false);
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         // ---------------- 手机订阅上传 ----------------
@@ -395,6 +444,171 @@ namespace NodePilot
             "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml",
             "https://raw.githubusercontent.com/zhangkaiitugithub/passcro/main/speednodes.yaml",
             "https://raw.githubusercontent.com/pojiezhiyuanjun/freev2/master/0528clash.yml"        };
+
+        // 备用源池：内置源挂了从这里补。启动时会先体检内置源，不够 16 个可用就从这里往下试，
+        // 补齐到 16~20 个可用源为止；查出来的结果存在 sources.json，抓取时直接用这批。
+        public static readonly string[] ExtraSources = new string[] {
+            "https://raw.githubusercontent.com/aiboboxx/clashfree/main/clash.yml",
+            "https://raw.githubusercontent.com/aiboboxx/v2rayfree/main/v2",
+            "https://raw.githubusercontent.com/learnhard-cn/free_proxy_ss/main/clash/config.yaml",
+            "https://raw.githubusercontent.com/w1770946466/Auto_proxy/main/Long_term_subscription_num",
+            "https://raw.githubusercontent.com/mfuu/v2ray/master/clash.yaml",
+            "https://raw.githubusercontent.com/mfuu/v2ray/master/v2ray",
+            "https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub",
+            "https://raw.githubusercontent.com/Flik6/getNode/main/v2ray.txt",
+            "https://raw.githubusercontent.com/vpei/Free-Node-Merge/main/o.txt",
+            "https://raw.githubusercontent.com/freefq/free/master/v2",
+            "https://raw.githubusercontent.com/Leon406/SubCrawler/main/sub/share/all",
+            "https://raw.githubusercontent.com/Leon406/SubCrawler/main/sub/share/v2",
+            "https://raw.githubusercontent.com/ermaozi01/free_clash_vpn/main/subscribe/v2ray.txt",
+            "https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml",
+            "https://raw.githubusercontent.com/ts-sf/fly/main/v2",
+            "https://raw.githubusercontent.com/zhangkaiitugithub/passcro/main/speednodes.yaml",
+            "https://raw.githubusercontent.com/tbbatbb/Proxy/master/dist/v2ray.config.txt",
+            "https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/source/yaml/clash.yaml",
+            "https://raw.githubusercontent.com/ripaojiedian/freenode/main/sub",
+            "https://raw.githubusercontent.com/snakem982/proxypool/main/source/clash-meta.yaml",
+            "https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/nodefree.yaml",
+            "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml" };
+
+        public const int SourcesMin = 16;   // 至少保留这么多个可用源
+        public const int SourcesMax = 20;   // 体检时补到这个数就停
+
+        /// <summary>体检后可用的源列表。空表示还没体检过，抓取时退回内置 16 个。</summary>
+        public static List<string> ActiveSources = new List<string>();
+
+        static string SourcesFile() { return Path.Combine(DataDir, "sources.json"); }
+
+        /// <summary>读上次体检出来的可用源（只用来在第一次抓取前兜底，启动时仍会重新体检）。</summary>
+        public static void LoadActiveSources()
+        {
+            try
+            {
+                if (!File.Exists(SourcesFile())) return;
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> d = ser.DeserializeObject(File.ReadAllText(SourcesFile())) as Dictionary<string, object>;
+                if (d == null) return;
+                object arr;
+                if (!d.TryGetValue("ok", out arr)) return;
+                object[] list = arr as object[];
+                if (list == null) return;
+                List<string> ok = new List<string>();
+                foreach (object o in list) if (o != null && o.ToString().Trim().Length > 8) ok.Add(o.ToString().Trim());
+                ActiveSources = ok;
+            }
+            catch { }
+        }
+
+        static void SaveActiveSources()
+        {
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.Append("{\"time\":\"" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\",\"ok\":[");
+                for (int i = 0; i < ActiveSources.Count; i++)
+                {
+                    if (i > 0) sb.Append(",");
+                    sb.Append(Quote(ActiveSources[i]));
+                }
+                sb.Append("]}");
+                File.WriteAllText(SourcesFile(), sb.ToString(), Encoding.UTF8);
+            }
+            catch (Exception ex) { Log("保存源列表失败: " + ex.Message); }
+        }
+
+        static string Quote(string s)
+        {
+            StringBuilder sb = new StringBuilder("\"");
+            foreach (char c in s)
+            {
+                if (c == '"' || c == '\\') sb.Append('\\').Append(c);
+                else if (c == '\n') sb.Append("\\n");
+                else if (c == '\r') { }
+                else sb.Append(c);
+            }
+            return sb.Append("\"").ToString();
+        }
+
+        /// <summary>
+        /// 启动体检：并行试每个源，把能拿到内容的留下来；内置源不够 16 个就从备用池补，
+        /// 凑到 20 个就停（池子试完还不够 16 个也认了，日志里写明）。
+        /// 返回 "可用 N 个（内置 a + 补充 b）" 这样的说明，写给日志和界面。
+        /// </summary>
+        public static string CheckSources(Action<int, int> progress)
+        {
+            List<string> candidates = new List<string>();
+            foreach (string u in Sources) if (u != null && u.Trim().Length > 8 && !candidates.Contains(u.Trim())) candidates.Add(u.Trim());
+            List<string> extraPool = new List<string>();
+            foreach (string u in ExtraSources) if (u != null && u.Trim().Length > 8 && !candidates.Contains(u.Trim())) extraPool.Add(u.Trim());
+
+            List<string> okList = new List<string>();
+            int okBuiltin = 0;
+            object gate = new object();
+            int cursor = -1;
+            int total = candidates.Count + extraPool.Count;
+            int done = 0;
+
+            Action probe = delegate
+            {
+                while (true)
+                {
+                    int idx;
+                    lock (gate)
+                    {
+                        if (okList.Count >= SourcesMax) return;          // 够 20 个，剩下的不必再试
+                        idx = ++cursor;
+                        if (idx >= total) return;
+                    }
+                    string url = idx < candidates.Count ? candidates[idx] : extraPool[idx - candidates.Count];
+                    bool ok = false;
+                    try
+                    {
+                        string txt = FetchSource(url);
+                        ok = txt != null && txt.Length > 512;
+                    }
+                    catch { }
+                    lock (gate)
+                    {
+                        done++;
+                        if (progress != null) { try { progress(done, total); } catch { } }
+                        if (!ok) continue;
+                        if (okList.Contains(url)) continue;
+                        okList.Add(url);
+                        if (idx < candidates.Count) okBuiltin++;
+                    }
+                    if (ok) Log("  源可用 " + Short(url));
+                }
+            };
+
+            List<Thread> ths = new List<Thread>();
+            for (int i = 0; i < 8; i++)
+            {
+                Thread t = new Thread(new ThreadStart(probe));
+                t.IsBackground = true;
+                t.Start();
+                ths.Add(t);
+            }
+            foreach (Thread t in ths) t.Join(120000);
+
+            if (okList.Count > 0)
+            {
+                ActiveSources = okList;
+                SaveActiveSources();
+            }
+            int extra = okList.Count - okBuiltin;
+            string note = "可用 " + okList.Count + " 个（内置 " + okBuiltin + " + 补充 " + extra + "）";
+            if (okList.Count < SourcesMin) note += " · 不足 " + SourcesMin + " 个，已把备用池试完";
+            return note;
+        }
+
+        /// <summary>抓取用的源列表：体检结果优先，没有结果就退回内置 16 个。</summary>
+        public static List<string> FetchSources()
+        {
+            List<string> r = new List<string>();
+            IEnumerable<string> src = (ActiveSources != null && ActiveSources.Count >= SourcesMin) ? (IEnumerable<string>)ActiveSources : Sources;
+            foreach (string u in src) if (u != null && u.Trim().Length > 8 && !r.Contains(u.Trim())) r.Add(u.Trim());
+            return r;
+        }
 
         public static string HttpGet(string url, int timeoutMs)
         {

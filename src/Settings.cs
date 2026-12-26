@@ -793,6 +793,7 @@ namespace NodePilot
                 UpdateLogButtons();
                 UpdateLanAddr();
                 UpdateKernelInfo();
+                if (swBoot != null && swBoot.Checked != set.AutoStart) swBoot.Checked = set.AutoStart;
             }
             finally { applying = false; }
         }

@@ -72,11 +72,83 @@ object Fetch {
 
     private fun sources(): List<String> {
         val n = Guard.sourceCount()
-        val out = ArrayList<String>(n + 12)
+        val out = ArrayList<String>(n + 24)
         val seen = HashSet<String>()
         for (i in 0 until n) Guard.source(i)?.let { if (it.isNotEmpty() && seen.add(it)) out.add(it) }
         for (u in ExtraSources.list()) if (u.isNotEmpty() && seen.add(u)) out.add(u)
         return out
+    }
+
+    /** 全部候选源（内置 + 补充池）。 */
+    fun allSources(): List<String> = sources()
+
+    // ---- 订阅源体检：启动时后台把每个源试一遍，不够 16 个就从补充池补到 20 个 ----
+    const val SRC_MIN = 16
+    const val SRC_MAX = 20
+
+    @Volatile
+    private var usableSrc: List<String> = emptyList()
+
+    /** 上次体检出来的可用源。 */
+    fun usableSources(): List<String> = usableSrc
+
+    fun loadUsable(c: Context) {
+        usableSrc = Prefs.sourcesOk(c)
+    }
+
+    /** 抓取时真正要用的源：体检结果够 16 个就用它，否则退回全量候选。 */
+    fun fetchSources(): List<String> {
+        val u = usableSrc
+        return if (u.size >= SRC_MIN) u else sources()
+    }
+
+    /**
+     * 体检并补齐：并发试候选源，能拿到内容的留下，凑满 [SRC_MAX] 个就停；
+     * 内置源挂掉时靠这一步从补充池里自动补上，保证手里始终有 16~20 个可用源。
+     */
+    fun checkSources(c: Context, log: (String) -> Unit): String {
+        val all = sources()
+        val ok = Collections.synchronizedList(ArrayList<String>())
+        val idx = AtomicInteger(0)
+        val workers = minOf(8, maxOf(1, all.size))
+        val latch = CountDownLatch(workers)
+        for (w in 0 until workers) {
+            netPool.execute {
+                try {
+                    while (true) {
+                        if (ok.size >= SRC_MAX) break
+                        val i = idx.getAndIncrement()
+                        if (i >= all.size) break
+                        val u = all[i]
+                        val body = fetchOne(u)
+                        if (body != null && body.length > 512) {
+                            if (!ok.contains(u)) {
+                                ok.add(u)
+                                log("源可用 " + shortUrl(u))
+                            }
+                        }
+                    }
+                } catch (ignored: Throwable) {
+                } finally {
+                    latch.countDown()
+                }
+            }
+        }
+        try {
+            latch.await(120, TimeUnit.SECONDS)
+        } catch (ignored: InterruptedException) {
+        }
+        val list = ArrayList<String>(ok)
+        if (list.isNotEmpty()) {
+            usableSrc = list
+            Prefs.setSourcesOk(c, list)
+        }
+        val builtinCount = Guard.sourceCount()
+        var builtinOk = 0
+        for (u in list) if (all.indexOf(u) < builtinCount) builtinOk++
+        var note = "可用 ${list.size} 个（内置 $builtinOk + 补充 ${list.size - builtinOk}）"
+        if (list.size < SRC_MIN) note += " · 不足 $SRC_MIN 个，补充池已试完"
+        return note
     }
 
     private fun mirrors(url: String): List<String> {
@@ -315,9 +387,9 @@ object Fetch {
     private fun doRun(ctx: Context, cb: Cb, t0: Long) {
         val target = Prefs.minNodes(ctx)     // 保底保留的可用节点数（设置里可改）
         val maxOut = Prefs.maxNodes(ctx)     // 单次最多输出的节点数（设置里可改）
-        val srcs = sources()
+        val srcs = fetchSources()
         prog(cb, 2, "抓取订阅源")
-        log(cb, "[1/6] 抓取订阅源：共 ${srcs.size} 个公开源，全量并行")
+        log(cb, "[1/6] 抓取订阅源：共 ${srcs.size} 个可用源（启动体检过的），全量并行")
         if (srcs.isEmpty()) log(cb, "[1/6] 警告：源列表为空，检查内置源与 ExtraSources")
 
         val texts = Collections.synchronizedMap(LinkedHashMap<String, String>())

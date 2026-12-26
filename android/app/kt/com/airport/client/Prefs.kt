@@ -132,4 +132,16 @@ object Prefs {
         s.edit().putString("device_code", code).apply()
         return code
     }
+
+    // ---- 订阅源体检结果（每行一个可用源）----
+    fun sourcesOk(c: Context): List<String> {
+        val raw = sp(c).getString("sources_ok", "") ?: ""
+        if (raw.isEmpty()) return emptyList()
+        return raw.split("\n").filter { it.isNotBlank() }
+    }
+
+    fun setSourcesOk(c: Context, list: List<String>) =
+        sp(c).edit().putString("sources_ok", list.joinToString("\n")).putLong("sources_ok_time", System.currentTimeMillis()).apply()
+
+    fun sourcesOkTime(c: Context) = sp(c).getLong("sources_ok_time", 0L)
 }

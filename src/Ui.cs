@@ -414,8 +414,11 @@ namespace NodePilot
         Timer anim;
 
         public Kind Style { get { return kind; } set { kind = value; Invalidate(); } }
-        public float Radius = 10f;
-        public bool Square = false;     // true：直角矩形（不留圆角）
+        float radius = 10f;
+        /// <summary>圆角半径；改半径同时剪一下控件外形，否则方形的底色会在四个角露出来。</summary>
+        public float Radius { get { return radius; } set { radius = value; ApplyShape(); Invalidate(); } }
+        bool square = false;
+        public bool Square { get { return square; } set { square = value; ApplyShape(); Invalidate(); } }   // true：直角矩形（不留圆角）
         public bool Small = false;
         public bool Big = false;
         public bool UseOwnFont = false;   // true：用控件自己的 Font，不再按 Kind 强制字号
@@ -447,6 +450,20 @@ namespace NodePilot
                 if (!Busy && shownP <= 0.0015f) { shownP = 0f; busyTimer.Stop(); }
             };
         }
+
+        /// <summary>按当前圆角半径裁剪控件外形。不裁剪时，控件自身的方形底色会在四角露成一小块，跟圆角对不上。</summary>
+        void ApplyShape()
+        {
+            if (Width <= 0 || Height <= 0) { Region = null; return; }
+            float rad = square ? 0f : Math.Min(radius, Height / 2f);
+            if (rad < 0.6f) { Region = null; return; }
+            using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(new RectangleF(0f, 0f, Width, Height), rad))
+                Region = new Region(p);
+        }
+
+        protected override void OnResize(EventArgs e) { base.OnResize(e); ApplyShape(); }
+
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); ApplyShape(); }
 
         void Step()
         {
@@ -482,7 +499,9 @@ namespace NodePilot
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            using (SolidBrush bg = new SolidBrush(BackColor))
+            // 底色用父容器的颜色，别用固定的页面灰：按钮放在白色卡片上时，灰底会在圆角外圈显出一层色块
+            Color bgc = (Parent != null) ? Parent.BackColor : BackColor;
+            using (SolidBrush bg = new SolidBrush(bgc))
                 g.FillRectangle(bg, ClientRectangle);
 
             float pad = 1f + press * 1f;

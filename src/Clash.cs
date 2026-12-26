@@ -198,7 +198,7 @@ namespace NodePilot
             FillCountries();
             UpdatePower();
 
-            lbAbout = Mk("AirPort 1.18 · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
+            lbAbout = Mk("AirPort 1.19 · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
             cardSet.Controls.Add(lbAbout);
         }
 
@@ -802,7 +802,9 @@ namespace NodePilot
                 labelAuto.SetBounds(x, 26, 72, 30); x += 74;
                 swAuto.SetBounds(x, 26, 51, 31); x += 74;
                 labelSys.SetBounds(x, 26, 72, 30); x += 74;
-                swSys.SetBounds(x, 26, 51, 31);
+                swSys.SetBounds(x, 26, 51, 31); x += 74;
+                if (labelBoot != null) { labelBoot.SetBounds(x, 26, 72, 30); x += 74; }
+                if (swBoot != null) swBoot.SetBounds(x, 26, 68, 31);
             }
 
             toast.SetBounds((w - 380) / 2, h - 128, 380, 48);

@@ -77,12 +77,12 @@ namespace NodePilot
         const string GROUP = "PROXY";
 
         Label lbState, lbNode, lbSub, lbSpeedNum, lbSpeedCap, lbStatus, lbProgress,
-              lbListCount, lbListHint, lbPortTag, labelAuto, labelSys, labelAutoList;
+              lbListCount, lbListHint, lbPortTag, labelAuto, labelSys, labelAutoList, labelBoot;
         StatusChip chipState;
         bool exiting = false;
         bool trayTipShown = false;
         PillButton btnFetch, btnStart, btnStop, btnOpen, btnLog;
-        ToggleSwitch swAuto, swSys, swAutoList;
+        ToggleSwitch swAuto, swSys, swAutoList, swBoot;
         FieldBox fieldBox;
         TextBox txtPort, txtLog;
         NodeList nodeList;
@@ -248,6 +248,22 @@ namespace NodePilot
             labelSys = Mk("系统代理", 9f, false, Ui.Txt); labelSys.TextAlign = ContentAlignment.MiddleRight;
             cardBar.Controls.Add(labelSys);
 
+            // 开机自启：底部常驻一格，不用进设置页翻
+            swBoot = new ToggleSwitch();
+            swBoot.CheckedChanged += delegate
+            {
+                if (set.AutoStart == swBoot.Checked) return;
+                set.AutoStart = swBoot.Checked;
+                SaveSet();
+                ApplyAutoStart();
+                ApplySetToUI();
+                ShowToast(swBoot.Checked ? "已开启开机自启" : "已关闭开机自启", swBoot.Checked ? Ui.Green : Ui.Sub);
+            };
+            cardBar.Controls.Add(swBoot);
+
+            labelBoot = Mk("开机自启", 9f, false, Ui.Txt); labelBoot.TextAlign = ContentAlignment.MiddleRight;
+            cardBar.Controls.Add(labelBoot);
+
             lbPortTag = Mk("端口", 9f, false, Ui.Sub); lbPortTag.TextAlign = ContentAlignment.MiddleRight;
             cardBar.Controls.Add(lbPortTag);
 
@@ -389,6 +405,37 @@ namespace NodePilot
                 LoadLastResult();
                 LoadSet();
                 Core.CleanOldLogs();          // 按「日志保留天数」清掉过期的滚动日志
+                // 程序可能被挪过位置（换安装目录、从旧目录升级），开机自启的注册表项要跟着刷新，
+                // 否则自启指向一个已经不存在的 exe，用户以为开了自启却没反应
+                if (set.AutoStart) ApplyAutoStart();
+
+                // 启动体检订阅源：内置源挂了要能自己找新的补上，保证抓取时手里有 16~20 个可用源。
+                // 放后台线程做，不挡界面；体检结果写进 sources.json，下次启动也能直接拿来用。
+                bool uiCheckModeStartup = Environment.GetCommandLineArgs().Length > 1 && Environment.GetCommandLineArgs()[1] == "--uicheck";
+                if (!uiCheckModeStartup)
+                {
+                    Thread chk = new Thread(new ThreadStart(delegate
+                    {
+                        try
+                        {
+                            Core.Log("====== 订阅源体检开始（目标 16~20 个可用）======");
+                            string note = Core.CheckSources(delegate(int done, int total)
+                            {
+                                Safe(delegate { Status("正在体检订阅源 " + done + "/" + total, TXT); });
+                            });
+                            Core.Log("订阅源体检结果：" + note);
+                            Safe(delegate
+                            {
+                                Status("订阅源：" + note, TXT);
+                            });
+                            if (Core.ActiveSources.Count < Core.SourcesMin)
+                                Safe(delegate { ShowToast("可用订阅源只有 " + Core.ActiveSources.Count + " 个，已把备用池试完", Ui.Orange); });
+                        }
+                        catch (Exception ex) { Core.Log("订阅源体检异常: " + ex.Message); }
+                    }));
+                    chk.IsBackground = true;
+                    chk.Start();
+                }
                 LoadMeta();
                 RefreshSub();
                 txtPort.Text = set.Port.ToString();
@@ -987,13 +1034,13 @@ namespace NodePilot
                 Status("正在并行抓取全网免费订阅源…", TXT);
 
                 List<string> urls = new List<string>();
-                foreach (string u in Core.Sources) if (u != null && u.Trim().Length > 8) urls.Add(u.Trim());
+                foreach (string u in Core.FetchSources()) if (u != null && u.Trim().Length > 8) urls.Add(u.Trim());
                 if (set.CustomSources != null)
                 {
                     foreach (string ln in set.CustomSources.Replace("\r", "").Split('\n'))
                         if (ln.Trim().Length > 8 && ln.Trim().StartsWith("http")) urls.Add(ln.Trim());
                 }
-                Core.Log("[1/6] 抓取订阅源：共 " + urls.Count + " 个公开源，16 线程并行抓取");
+                Core.Log("[1/6] 抓取订阅源：共 " + urls.Count + " 个可用源（启动体检过的），16 线程并行抓取");
 
                 int total = urls.Count;
                 string[] texts = new string[total];

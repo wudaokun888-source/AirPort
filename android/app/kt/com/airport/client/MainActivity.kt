@@ -157,6 +157,18 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             } catch (ignored: Throwable) {
             }
         }.start()
+        // 启动体检订阅源：内置源挂了自动从补充池补齐，保证抓取时手里有 16~20 个可用源
+        Fetch.loadUsable(this)
+        Thread {
+            try {
+                val note = Fetch.checkSources(this) { msg -> android.util.Log.i("AirPort-Sources", msg) }
+                android.util.Log.i("AirPort-Sources", "源体检结果：$note")
+                if (Fetch.usableSources().size < Fetch.SRC_MIN) {
+                    runOnUiThread { android.widget.Toast.makeText(this, "可用订阅源 ${Fetch.usableSources().size} 个，补充池已试完", android.widget.Toast.LENGTH_LONG).show() }
+                }
+            } catch (ignored: Throwable) {
+            }
+        }.apply { isDaemon = true }.start()
         buildUi()
         refreshOverview()
         renderNodes()
@@ -1836,10 +1848,121 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         } catch (t: Throwable) {
             ""
         }
+        val cu = LinearLayout(this)
+        cu.orientation = LinearLayout.VERTICAL
+        cu.addView(tv("版本与更新", 15, TXT, true))
+        val verLine = tv("当前版本 AirPort " + vn, 11, SUB)
+        cu.addView(verLine)
+        val upBtn = button("检查更新", CARD2, TXT)
+        upBtn.textSize = 13f
+        upBtn.setOnClickListener { checkUpdate(upBtn, verLine, vn) }
+        cu.addView(gap(upBtn, 10f))
+        col.addView(gap(card(cu, 14f)))
+
         val about = tv("AirPort " + vn + " · 免费节点自动获取、分流与智能切换\n节点来自公开订阅源，仅用于学习与网络调试", 11, SUB)
         about.setPadding(0, dp(18f), 0, 0)
         col.addView(about)
         return scroll(col)
+    }
+
+    // ---------------- 检查更新 ----------------
+    private fun openUrl(u: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
+        } catch (t: Throwable) {
+            toast("没有可用的浏览器")
+        }
+    }
+
+    private fun checkUpdate(btn: android.widget.TextView, line: android.widget.TextView, vnAny: String?) {
+        val vn = vnAny ?: "0.0.0"
+        val old = btn.text
+        btn.isEnabled = false
+        btn.text = "正在检查…"
+        Thread {
+            var info: Updater.Info? = null
+            var err = ""
+            try {
+                info = Updater.latest(vn)
+            } catch (t: Throwable) {
+                err = t.message ?: "网络异常"
+            }
+            val got = info
+            runOnUiThread {
+                btn.isEnabled = true
+                btn.text = old
+                if (got == null) {
+                    if (err.isNotEmpty()) {
+                        line.text = "检查失败：" + err + "（可点按钮重试）"
+                    } else {
+                        line.text = "当前版本 AirPort " + vn + " · 已是最新"
+                        toast("已是最新版本 $vn")
+                    }
+                    return@runOnUiThread
+                }
+                line.text = "发现新版本 v" + got.version + "（当前 " + vn + "）"
+                AlertDialog.Builder(this)
+                    .setTitle("发现新版本 v" + got.version)
+                    .setMessage("当前版本 " + vn + "，新版 " + got.version + "。可以直接下载安装，也可以去发布页手动下载。")
+                    .setPositiveButton("下载并安装") { _, _ -> downloadApk(got.apkUrl, got.pageUrl, got.version) }
+                    .setNeutralButton("打开发布页") { _, _ -> openUrl(got.pageUrl) }
+                    .setNegativeButton("稍后", null)
+                    .show()
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun downloadApk(apkUrl: String?, pageUrl: String, version: String) {
+        if (apkUrl == null || apkUrl.isEmpty()) {
+            toast("这个版本没有安装包资产，去发布页下载")
+            openUrl(pageUrl)
+            return
+        }
+        try {
+            val dm = getSystemService(android.app.DownloadManager::class.java)
+            val name = "AirPort-" + version + ".apk"
+            val req = android.app.DownloadManager.Request(Uri.parse(apkUrl))
+                .setTitle("AirPort " + version)
+                .setDescription("正在下载新版本")
+                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalFilesDir(this, android.os.Environment.DIRECTORY_DOWNLOADS, name)
+            val id = dm.enqueue(req)
+            toast("开始下载，完成后会提示安装")
+            val done = object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: android.content.Context?, i: Intent?) {
+                    if (i == null || i.action != android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+                    if (i.getLongExtra(android.app.DownloadManager.EXTRA_DOWNLOAD_ID, -1L) != id) return
+                    try {
+                        unregisterReceiver(this)
+                    } catch (ignored: Throwable) {
+                    }
+                    runOnUiThread { installApk(id) }
+                }
+            }
+            registerReceiver(done, android.content.IntentFilter(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE))
+        } catch (t: Throwable) {
+            toast("下载失败：" + (t.message ?: "未知错误") + "，改去发布页")
+            openUrl(pageUrl)
+        }
+    }
+
+    private fun installApk(id: Long) {
+        try {
+            val dm = getSystemService(android.app.DownloadManager::class.java)
+            val uri: Uri? = dm.getUriForDownloadedFile(id)
+            if (uri == null) {
+                toast("下载的文件找不到，去发布页手动下载")
+                openUrl(Updater.PAGE)
+                return
+            }
+            val it = Intent(Intent.ACTION_VIEW)
+            it.setDataAndType(uri, "application/vnd.android.package-archive")
+            it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(it)
+        } catch (t: Throwable) {
+            toast("拉起安装失败，去发布页手动下载")
+            openUrl(Updater.PAGE)
+        }
     }
 
     /** 非会员展示：网址中间打码 */
