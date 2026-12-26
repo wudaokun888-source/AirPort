@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -2427,6 +2427,8 @@ namespace AirPort
         static int Main(string[] args)
         {
             Core.Init(AppDomain.CurrentDomain.BaseDirectory);
+            if (args.Length > 0 && string.Equals(args[0], "/uninstall", StringComparison.OrdinalIgnoreCase))
+                return UninstallFlow();
             if (args.Length > 0 && args[0] == "--fetch")
                 return FetchTest();
             if (args.Length > 0 && args[0] == "--selftest")
@@ -2521,6 +2523,179 @@ namespace AirPort
             Application.Run(new MainForm());
             GC.KeepAlive(one);
             return 0;
+        }
+
+        // ===== 卸载流程：安装包在「应用和功能」里注册的入口就是 AirPort.exe /uninstall =====
+        // 这样安装时不需要把安装器自己复制成一个 unins000.exe（那正是安全软件重点盯的行为）
+        static int UninstallFlow()
+        {
+            try { SetProcessDpiAwareness(1); } catch { }
+            try { Ui.InitScale(); } catch { }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            string dir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+            string data = Core.DataDir;
+            bool removeData = false;
+
+            using (Form f = new Form())
+            {
+                f.Text = "卸载 AirPort";
+                f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                f.MaximizeBox = false;
+                f.MinimizeBox = false;
+                f.ShowInTaskbar = false;
+                f.StartPosition = FormStartPosition.CenterScreen;
+                f.BackColor = Ui.Bg;
+                f.Font = Ui.F(9.5f, false);
+                f.ClientSize = new Size(Ui.Z(500), Ui.Z(312));
+
+                Label t = new Label();
+                t.AutoSize = false;
+                t.Text = "卸载 AirPort";
+                t.Font = Ui.F(14f, true);
+                t.ForeColor = Ui.Txt;
+                t.BackColor = Ui.Bg;
+                t.SetBounds(Ui.Z(26), Ui.Z(22), Ui.Z(400), Ui.Z(26));
+                f.Controls.Add(t);
+
+                Label sub = new Label();
+                sub.AutoSize = false;
+                sub.Text = "版本 " + Updater.Version + " · 将删除下面的程序目录";
+                sub.Font = Ui.F(8.5f, false);
+                sub.ForeColor = Ui.Sub;
+                sub.BackColor = Ui.Bg;
+                sub.SetBounds(Ui.Z(26), Ui.Z(50), Ui.Z(440), Ui.Z(18));
+                f.Controls.Add(sub);
+
+                Label p = new Label();
+                p.AutoSize = false;
+                p.Text = dir;
+                p.Font = Ui.F(9f, false);
+                p.ForeColor = Ui.Txt;
+                p.BackColor = Ui.Bg;
+                p.SetBounds(Ui.Z(26), Ui.Z(72), Ui.Z(448), Ui.Z(20));
+                f.Controls.Add(p);
+
+                CheckBox ck = new CheckBox();
+                ck.Text = "同时删除设置、节点与日志数据";
+                ck.Font = Ui.F(9.5f, false);
+                ck.ForeColor = Ui.Txt;
+                ck.BackColor = Ui.Bg;
+                ck.FlatStyle = FlatStyle.Flat;
+                ck.SetBounds(Ui.Z(26), Ui.Z(110), Ui.Z(430), Ui.Z(24));
+                f.Controls.Add(ck);
+
+                Label hint = new Label();
+                hint.AutoSize = false;
+                hint.Text = "数据目录：" + data + "\n不勾选就保留配置，之后重装可以直接接着用；卸载时会自动还原系统代理。";
+                hint.Font = Ui.F(8.5f, false);
+                hint.ForeColor = Ui.Sub;
+                hint.BackColor = Ui.Bg;
+                hint.SetBounds(Ui.Z(26), Ui.Z(140), Ui.Z(448), Ui.Z(58));
+                f.Controls.Add(hint);
+
+                PillButton cancel = new PillButton();
+                cancel.Style = PillButton.Kind.Gray;
+                cancel.Text = "取消";
+                cancel.SetBounds(Ui.Z(252), Ui.Z(244), Ui.Z(100), Ui.Z(44));
+                cancel.Click += delegate { f.DialogResult = DialogResult.Cancel; f.Close(); };
+                f.Controls.Add(cancel);
+
+                PillButton go = new PillButton();
+                go.Style = PillButton.Kind.Danger;
+                go.Text = "卸载";
+                go.SetBounds(Ui.Z(364), Ui.Z(244), Ui.Z(112), Ui.Z(44));
+                go.Click += delegate { removeData = ck.Checked; f.DialogResult = DialogResult.OK; f.Close(); };
+                f.Controls.Add(go);
+
+                if (f.ShowDialog() != DialogResult.OK) return 0;
+            }
+
+            // 别把系统代理留在死端口上
+            try { Core.RestoreSystemProxy(); } catch { }
+
+            string self = Application.ExecutablePath;
+            Core.Log("[卸载] 程序目录=" + dir + " 数据目录=" + data + " 删数据=" + removeData);
+
+            // 只动真正装着本程序的目录，且绝不碰数据目录与盘符根
+            bool safeDir = File.Exists(Path.Combine(dir, "AirPort.exe"))
+                && !string.Equals(dir.TrimEnd('\\'), data.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
+                && dir.TrimEnd('\\').Length > 3;
+            if (!safeDir)
+            {
+                Core.Log("[卸载] 目录校验不通过，已中止删除文件：" + dir);
+                MessageBox.Show("这个位置不像是 AirPort 的安装目录，为安全起见没有删除任何文件。\n\n" + dir,
+                    "AirPort", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return 0;
+            }
+
+            try
+            {
+                foreach (string file in Directory.GetFiles(dir))
+                    if (!string.Equals(file, self, StringComparison.OrdinalIgnoreCase)) SafeKill(file);
+                foreach (string sub2 in Directory.GetDirectories(dir))
+                {
+                    try { Directory.Delete(sub2, true); } catch { }
+                }
+            }
+            catch { }
+
+            SafeKill(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "AirPort.lnk"));
+            SafeKill(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "AirPort.lnk"));
+
+            try
+            {
+                Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(
+                    @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AirPort", false);
+            }
+            catch { }
+            try
+            {
+                using (Microsoft.Win32.RegistryKey run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                {
+                    if (run != null && run.GetValue("AirPort") != null) run.DeleteValue("AirPort", false);
+                }
+            }
+            catch { }
+
+            if (removeData)
+            {
+                try
+                {
+                    if (Directory.Exists(data) && !string.Equals(data.TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                    {
+                        Directory.Delete(data, true);
+                        Core.Log("[卸载] 已删除数据目录 " + data);
+                    }
+                }
+                catch (Exception ex) { Core.Log("[卸载] 数据目录删除失败：" + ex.Message); }
+            }
+
+            // 自己正跑在这个目录里，交给一个隐藏的 cmd 等进程退出后再删
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",
+                    "/c ping 127.0.0.1 -n 3 > nul & del /f /q \"" + self + "\" & rmdir \"" + dir + "\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden
+                });
+            }
+            catch { }
+
+            return 0;
+        }
+
+        static void SafeKill(string path)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                try { if (File.Exists(path)) File.Delete(path); return; }
+                catch { System.Threading.Thread.Sleep(180); }
+            }
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
