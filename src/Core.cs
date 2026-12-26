@@ -36,12 +36,14 @@ namespace NodePilot
         public static Action<string> OnLog;
 
         // 日志文件常开、攒几行再刷盘：原来每写一行开关一次文件，测速时几千行日志要开关几千次，
-        // 反而把抓取线程拖慢。文件超过 LogMaxBytes 就滚成 app.1.log（只留一份），避免无限长。
+        // 反而把抓取线程拖慢。文件超过 LogMaxBytes 就滚成 app-时间.log，按保留天数清理，避免无限长。
         const long LogMaxBytes = 4L * 1024 * 1024;
         static StreamWriter logWriter;
         static long logBytes;
         static int logPendingLines;
         static int logLastFlushTick;
+        public static int LogLevel = 2;   // 1 精简（只留关键行）/ 2 标准 / 3 详细（时间带毫秒）
+        public static int LogDays = 7;    // 日志文件保留天数
 
         public static void Init(string appDir)
         {
@@ -138,7 +140,16 @@ namespace NodePilot
 
         public static void Log(string msg)
         {
-            string line = DateTime.Now.ToString("HH:mm:ss") + "  " + msg;
+            // 精简模式把逐节点明细（缩进两格的行、候选探测行）挡掉，日志只留关键节点，
+            // 几百个节点的抓取过程从几千行降到几十行，排查时不用翻半天。
+            if (LogLevel <= 1)
+            {
+                bool detail = msg != null && (msg.StartsWith("  ") || msg.StartsWith("   "));
+                bool key = msg != null && (msg.IndexOf("失败") >= 0 || msg.IndexOf("异常") >= 0 || msg.IndexOf("错误") >= 0
+                          || msg.IndexOf("已切换") >= 0 || msg.IndexOf("已剔除") >= 0 || msg.IndexOf("========") >= 0);
+                if (detail && !key) return;
+            }
+            string line = (LogLevel >= 3 ? DateTime.Now.ToString("HH:mm:ss.fff") : DateTime.Now.ToString("HH:mm:ss")) + "  " + msg;
             lock (LogLock)
             {
                 try
@@ -196,15 +207,37 @@ namespace NodePilot
             logPendingLines = 0;
             try
             {
-                string old = LogPath + ".1";
+                // 滚动文件名带时间戳，配合「日志保留天数」按天清理；原来固定 app.1.log 只能留一份
+                string old = Path.Combine(DataDir, "app-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
                 if (File.Exists(LogPath))
                 {
                     if (File.Exists(old)) File.Delete(old);
                     File.Move(LogPath, old);
                 }
+                CleanOldLogs();
             }
             catch { }
             logBytes = 0;
+        }
+
+        /// <summary>按「日志保留天数」清掉过期的滚动日志，避免数据目录越来越大。</summary>
+        public static void CleanOldLogs()
+        {
+            try
+            {
+                if (!Directory.Exists(DataDir)) return;
+                int days = LogDays < 1 ? 7 : LogDays;
+                DateTime limit = DateTime.Now.AddDays(-days);
+                foreach (string f in Directory.GetFiles(DataDir, "app-*.log"))
+                {
+                    try
+                    {
+                        if (File.GetLastWriteTime(f) < limit) File.Delete(f);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         // ---------------- 内核 ----------------
@@ -1380,6 +1413,7 @@ namespace NodePilot
             public bool Sniffer = true;                      // 协议嗅探
             public bool AllowLan = false;                    // 允许局域网共用
             public string CustomRules = "";                  // 自定义规则，一行一条
+            public bool Ipv6 = false;                        // 允许内核走 IPv6
         }
 
         public static string BuildConfig(List<Node> nodes, string groupName, List<string> groupMembers,
@@ -1402,7 +1436,7 @@ namespace NodePilot
             if (opt.AllowLan) sb.AppendLine("bind-address: \"*\"");
             sb.AppendLine("mode: " + (opt.Mode == "global" ? "global" : (opt.Mode == "direct" ? "direct" : "rule")));
             sb.AppendLine("log-level: warning");                 // 运行期只记告警，减少磁盘与 UI 开销
-            sb.AppendLine("ipv6: false");
+            sb.AppendLine("ipv6: " + (opt.Ipv6 ? "true" : "false"));
             sb.AppendLine("unified-delay: true");
             sb.AppendLine("tcp-concurrent: true");                 // 多 IP 并发建连，首包更快
             sb.AppendLine("find-process-mode: off");              // 不再逐连接枚举进程
@@ -1416,7 +1450,7 @@ namespace NodePilot
             sb.AppendLine("  store-fakeip: false");
             sb.AppendLine("dns:");
             sb.AppendLine("  enable: true");
-            sb.AppendLine("  ipv6: false");
+            sb.AppendLine("  ipv6: " + (opt.Ipv6 ? "true" : "false"));
             sb.AppendLine("  enhanced-mode: fake-ip");
             sb.AppendLine("  fake-ip-range: 198.18.0.1/16");
             sb.AppendLine("  use-hosts: false");

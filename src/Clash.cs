@@ -198,7 +198,7 @@ namespace NodePilot
             FillCountries();
             UpdatePower();
 
-            lbAbout = Mk("AirPort 1.17 · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
+            lbAbout = Mk("AirPort 1.18 · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
             cardSet.Controls.Add(lbAbout);
         }
 
@@ -321,6 +321,34 @@ namespace NodePilot
                         DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
                         bmp.Save(Path.Combine(dir, "page" + p + "_" + sz.Width + "x" + sz.Height + ".png"),
                                  System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    // 设置页有五个分区，每个分区单独出一张，交付前逐张核对排版
+                    if (p == 3)
+                    {
+                        for (int t = 0; t < TabNames.Length; t++)
+                        {
+                            SetTab(t);
+                            for (int w = 0; w < 10; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                            using (Bitmap bmp2 = new Bitmap(Width, Height))
+                            {
+                                DrawToBitmap(bmp2, new Rectangle(0, 0, Width, Height));
+                                bmp2.Save(Path.Combine(dir, "set" + t + "_" + sz.Width + "x" + sz.Height + ".png"),
+                                          System.Drawing.Imaging.ImageFormat.Png);
+                            }
+                        }
+                        if (sz.Width == 1200)
+                        {
+                            // 再验一次搜索：输入关键词后只剩命中的行，且能自动跳到对应分区
+                            txtSearch.Text = "延迟";
+                            for (int w = 0; w < 10; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                            using (Bitmap bmp3 = new Bitmap(Width, Height))
+                            {
+                                DrawToBitmap(bmp3, new Rectangle(0, 0, Width, Height));
+                                bmp3.Save(Path.Combine(dir, "set_search.png"), System.Drawing.Imaging.ImageFormat.Png);
+                            }
+                            txtSearch.Text = "";
+                        }
+                        SetTab(0);
                     }
                 }
             }

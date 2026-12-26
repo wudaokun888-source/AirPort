@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Net;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -22,7 +23,7 @@ namespace NodePilot
             public bool RemoveDead = true;    // 自动剔除失效节点
             public bool AutoFetch = false;    // 启动时自动拉取
             public bool AutoProxy = false;    // 启动时自动开代理
-            public bool CloseToTray = true;    // 点关闭按钮最小化到托盘（默认开启）
+            public bool CloseToTray = true;   // 点关闭按钮最小化到托盘（默认开启）
             public string CustomSources = ""; // 自定义订阅源，一行一个（已移到「获取」页）
             public int Port = 7897;           // 本地代理端口
             public bool DailyFetch = true;    // 每天固定时间自动更新节点
@@ -36,27 +37,87 @@ namespace NodePilot
             // ---- 通用 ----
             public bool AllowLan = false;     // 允许局域网内的手机/车机共用本机代理
             public bool AutoStart = false;    // 开机自动启动
+            public bool TakeSystemProxy = true; // 启用代理时接管 Windows 系统代理（关掉就只开本地端口）
+            public bool Ipv6 = false;         // 允许内核走 IPv6
+            // ---- 筛选细化 ----
+            public string ProtocolAllow = ""; // 允许的协议，逗号分隔，空=全部（ss,vmess,trojan,hysteria2…）
+            public string ExcludeWords = "";  // 排除关键词/国家，一行一个，命中名称即丢弃
+            public int MaxDelay = 0;          // 最大握手延迟 ms，0=不限
+            public int SwitchStrikes = 2;     // 连续低于阈值多少次才切换
+            public string SwitchMode = "fast"; // fast 最快优先 / failover 故障转移
+            // ---- 更新 ----
+            public int UpdateEveryH = 0;      // 每 N 小时自动更新节点，0=只用每日定时
+            // ---- 诊断 ----
+            public int LogLevel = 2;          // 1 精简 / 2 标准 / 3 详细（带毫秒）
+            public int LogDays = 7;           // 日志文件保留天数
         }
 
         Settings set = new Settings();
 
-        Card cardSet, secFilter, secRoute, secMisc;
-        Label lbSetTitle, lbSetSub, lbSrcTitle, lbSrcHint;
-        Label lbSecFilter, lbSecRoute, lbSecMisc;
+        // ---------------- 设置页的行模型 ----------------
+        // 原来每一项都是一串独立字段 + 手写 y 坐标，加一项就要改三处坐标和两处读写。
+        // 现在每一项都是一行「描述 + 取值委托 + 控件」，读、写、摆位、搜索、单项重置全部走同一套循环。
+        class SetRow
+        {
+            public int Tab;
+            public int Kind;              // 0 数字 1 开关 2 单行文本 3 多行文本 4 自定义块
+            public string Name = "";      // 显示文字
+            public string Keys = "";      // 搜索关键词（标题里没有的同义词）
+            public Label Lb, Unit;
+            public FieldBox Box;
+            public TextBox Txt;
+            public ToggleSwitch Sw;
+            public PillButton Rst;
+            public Control[] Extra;
+            public int H = 32;
+            public int Di; public string Ds = ""; public bool Db;
+            public Func<int> GetI; public Action<int> SetI; public int Min, Max;
+            public Func<bool> GetB; public Action<bool> SetB;
+            public Func<string> GetS; public Action<string> SetS;
+            public Action<int, int, int> CustomLayout;
+            public Control[] Owns { get { return Extra; } }
+        }
+
+        static readonly string[] TabNames = new string[] { "节点筛选", "分流规则", "网络与代理", "更新与切换", "高级与诊断" };
+
+        Card cardSet, secPanel;
+        Label lbSetTitle, lbSetSub, lbSetEmpty;
+        bool searchCueDone = false;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
+        // 输入框为空时显示灰色提示（系统原生 cue banner，不会被输入框盖住）
+        static void SetCue(TextBox tb, string hint)
+        {
+            try { SendMessage(tb.Handle, 0x1501, (IntPtr)1, hint); }
+            catch { }
+        }
+        FieldBox boxSearch;
+        TextBox txtSearch;
         PillButton btnSetSave, btnSetReset, btnSetClose, btnSetCheck;
-        PillButton btnModeRule, btnModeGlobal, btnModeDirect, btnGeoUpdate;
-        Label[] setLabels;
-        FieldBox[] setBoxes;
-        TextBox[] setTexts;
-        Label[] setUnits;
-        Label[] swLabels;
-        ToggleSwitch[] swBoxes;
-        Label lbModeTitle, lbModeHint, lbDnsTitle, lbRulesTitle, lbRulesHint, lbPortHint, lbDailyTitle;
-        Label lbDomestic, lbSniffer, lbLan, lbBoot, lbDaily;
-        ToggleSwitch swDomestic, swSniffer, swLan, swAutoStart, swDaily, swAutoProxy, swCloseTray, swRemoveDead, swAutoFetch;
-        FieldBox boxDns, boxRules, boxPort, boxDailyHour;
-        TextBox txtDns, txtRules, txtPortSet, txtDailyHour;
+        PillButton[] tabPills = new PillButton[5];
+        List<SetRow> rows = new List<SetRow>();
+        int setTab = 0;
+        bool applying = false;
         bool setOpen = false;
+
+        // 分流规则块
+        PillButton btnModeRule, btnModeGlobal, btnModeDirect, btnGeoUpdate;
+        Label lbModeHint;
+        ToggleSwitch swDomestic;          // uicheck 阶段 8 直接引用它
+
+        // 网络块
+        Label lbLanAddr;
+        PillButton btnLanCopy;
+
+        // 高级块
+        PillButton btnLog1, btnLog2, btnLog3;
+        PillButton btnDiag, btnLogDir, btnExpCfg, btnImpCfg;
+        Label lbKernel;
+
+        // 与底部「端口」输入框同步用的引用
+        TextBox txtPortSet;
 
         void BuildSettingsUI()
         {
@@ -68,7 +129,7 @@ namespace NodePilot
             lbSetTitle = Mk("设置", 16f, true, Ui.Txt);
             cardSet.Controls.Add(lbSetTitle);
 
-            lbSetSub = Mk("筛选门槛、自动切换与节点来源 · 每天 20:00 自动更新节点", 9f, false, Ui.Sub);
+            lbSetSub = Mk("筛选、分流、网络、更新与诊断都在这里 · 改动即时保存", 9f, false, Ui.Sub);
             cardSet.Controls.Add(lbSetSub);
 
             btnSetClose = new PillButton();
@@ -79,171 +140,40 @@ namespace NodePilot
             btnSetClose.Click += delegate { SetPage(0); };
             cardSet.Controls.Add(btnSetClose);
 
-            // 三个分区卡片，把原来一长串控件按用途分开放，找一项不用来回扫
-            secFilter = new Card(); secFilter.Radius = 14f; cardSet.Controls.Add(secFilter);
-            secRoute = new Card(); secRoute.Radius = 14f; cardSet.Controls.Add(secRoute);
-            secMisc = new Card(); secMisc.Radius = 14f; cardSet.Controls.Add(secMisc);
+            // 搜索框：设置项多了以后靠翻页找太慢，直接搜
+            boxSearch = new FieldBox();
+            cardSet.Controls.Add(boxSearch);
+            txtSearch = new TextBox();
+            txtSearch.BorderStyle = BorderStyle.None;
+            txtSearch.BackColor = Color.FromArgb(242, 242, 247);
+            txtSearch.ForeColor = Ui.Txt;
+            txtSearch.Font = Ui.F(9f, false);
+            txtSearch.TextChanged += delegate { ApplySearch(); };
+            boxSearch.Controls.Add(txtSearch);
 
-            lbSecFilter = Mk("节点筛选", 10.5f, true, Ui.Txt); secFilter.Controls.Add(lbSecFilter);
-            lbSecRoute = Mk("分流规则", 10.5f, true, Ui.Txt); secRoute.Controls.Add(lbSecRoute);
-            lbSecMisc = Mk("通用", 10.5f, true, Ui.Txt); secMisc.Controls.Add(lbSecMisc);
-
-            string[] names = new string[] { "最低速度门槛", "保底可用节点", "最多保留节点", "自动切换阈值", "检测间隔" };
-            string[] units = new string[] { "KB/s", "个", "个", "KB/s", "秒" };
-            setLabels = new Label[names.Length];
-            setBoxes = new FieldBox[names.Length];
-            setTexts = new TextBox[names.Length];
-            setUnits = new Label[names.Length];
-            for (int i = 0; i < names.Length; i++)
+            for (int i = 0; i < tabPills.Length; i++)
             {
-                setLabels[i] = Mk(names[i], 9f, false, Ui.Txt);
-                secFilter.Controls.Add(setLabels[i]);
-
-                setBoxes[i] = new FieldBox();
-                secFilter.Controls.Add(setBoxes[i]);
-
-                setTexts[i] = new TextBox();
-                setTexts[i].BorderStyle = BorderStyle.None;
-                setTexts[i].TextAlign = HorizontalAlignment.Center;
-                setTexts[i].BackColor = Color.FromArgb(242, 242, 247);
-                setTexts[i].ForeColor = Ui.Txt;
-                setTexts[i].Font = Ui.F(9.5f, false);
-                setBoxes[i].Controls.Add(setTexts[i]);
-
-                setUnits[i] = Mk(units[i], 8f, false, Ui.Sub);
-                secFilter.Controls.Add(setUnits[i]);
+                int idx = i;
+                PillButton b = new PillButton();
+                b.Text = TabNames[i];
+                b.Style = PillButton.Kind.Gray;
+                b.Small = true;
+                b.Radius = 10f;
+                b.Click += delegate { SetTab(idx); };
+                cardSet.Controls.Add(b);
+                tabPills[i] = b;
             }
 
-            string[] swNames = new string[] { "自动剔除失效节点", "启动时自动拉取测速", "启动时自动开代理", "关闭按钮最小化到托盘" };
-            swLabels = new Label[4];
-            swBoxes = new ToggleSwitch[4];
-            for (int i = 0; i < 4; i++)
-            {
-                swLabels[i] = Mk(swNames[i], 9f, false, Ui.Txt);
-                (i < 2 ? secFilter : secMisc).Controls.Add(swLabels[i]);
-                swBoxes[i] = new ToggleSwitch();
-                (i < 2 ? secFilter : secMisc).Controls.Add(swBoxes[i]);
-            }
-            swBoxes[0].Checked = set.RemoveDead;
-            swBoxes[1].Checked = set.AutoFetch;
-            swBoxes[2].Checked = set.AutoProxy;
-            swBoxes[3].Checked = set.CloseToTray;
+            secPanel = new Card();
+            secPanel.Radius = 14f;
+            secPanel.UseShadow = false;
+            cardSet.Controls.Add(secPanel);
 
-            // ---------------- 分流规则 ----------------
-            lbModeTitle = Mk("代理模式", 9f, true, Ui.Txt);
-            secRoute.Controls.Add(lbModeTitle);
+            lbSetEmpty = Mk("没有匹配的设置项", 9f, false, Ui.Sub2);
+            lbSetEmpty.Visible = false;
+            secPanel.Controls.Add(lbSetEmpty);
 
-            btnModeRule = ModePill("规则分流");
-            btnModeGlobal = ModePill("全局代理");
-            btnModeDirect = ModePill("全部直连");
-            secRoute.Controls.Add(btnModeRule); secRoute.Controls.Add(btnModeGlobal); secRoute.Controls.Add(btnModeDirect);
-
-            lbModeHint = Mk("规则分流：国内直连、国外走节点，日常用这个", 8.5f, false, Ui.Sub);
-            secRoute.Controls.Add(lbModeHint);
-
-            Label lbDomestic = Mk("国内直连", 9f, false, Ui.Txt);
-            lbDomestic.Text = "国内直连（国内网站与 App 不走代理）";
-            secRoute.Controls.Add(lbDomestic);
-            this.lbDomestic = lbDomestic;
-            swDomestic = new ToggleSwitch();
-            secRoute.Controls.Add(swDomestic);
-
-            Label lbDns = Mk("DNS 服务器", 9f, false, Ui.Txt);
-            lbDns.Text = "DNS 服务器（逗号分隔，默认阿里 + 腾讯）";
-            secRoute.Controls.Add(lbDns);
-            lbDnsTitle = lbDns;
-
-            boxDns = new FieldBox(); secRoute.Controls.Add(boxDns);
-            txtDns = new TextBox();
-            txtDns.BorderStyle = BorderStyle.None;
-            txtDns.BackColor = Color.FromArgb(242, 242, 247);
-            txtDns.ForeColor = Ui.Txt;
-            txtDns.Font = Ui.F(9f, false);
-            boxDns.Controls.Add(txtDns);
-
-            Label lbSniffer = Mk("协议嗅探", 9f, false, Ui.Txt);
-            lbSniffer.Text = "协议嗅探（让纯 IP 连接也能命中域名规则）";
-            secRoute.Controls.Add(lbSniffer);
-            this.lbSniffer = lbSniffer;
-            swSniffer = new ToggleSwitch();
-            secRoute.Controls.Add(swSniffer);
-
-            lbRulesTitle = Mk("自定义规则", 9f, true, Ui.Txt);
-            secRoute.Controls.Add(lbRulesTitle);
-
-            btnGeoUpdate = new PillButton();
-            btnGeoUpdate.Text = "更新分流库";
-            btnGeoUpdate.Style = PillButton.Kind.Gray;
-            btnGeoUpdate.Small = true;
-            btnGeoUpdate.Radius = 10f;
-            btnGeoUpdate.Click += delegate
-            {
-                ShowToast("正在后台更新分流数据库…", Ui.Accent);
-                Thread t = new Thread(new ThreadStart(delegate
-                {
-                    string msg = Core.UpdateGeo();
-                    Safe(delegate { ShowToast(msg, Ui.Green); Status(msg, OK); });
-                }));
-                t.IsBackground = true;
-                t.Start();
-            };
-            secRoute.Controls.Add(btnGeoUpdate);
-
-            lbRulesHint = Mk("一行一条，例：DOMAIN-SUFFIX,example.com,DIRECT ／ IP-CIDR,10.0.0.0/8,DIRECT", 8f, false, Ui.Sub);
-            secRoute.Controls.Add(lbRulesHint);
-
-            boxRules = new FieldBox(); secRoute.Controls.Add(boxRules);
-            txtRules = new TextBox();
-            txtRules.Multiline = true;
-            txtRules.ScrollBars = ScrollBars.Vertical;
-            txtRules.BorderStyle = BorderStyle.None;
-            txtRules.BackColor = Color.FromArgb(242, 242, 247);
-            txtRules.ForeColor = Ui.Txt;
-            txtRules.Font = new Font("Consolas", 8.5F);
-            txtRules.Leave += delegate { AutoApply(); };
-            boxRules.Controls.Add(txtRules);
-
-            // ---------------- 通用 ----------------
-            lbPortHint = Mk("代理端口", 9f, false, Ui.Txt);
-            secMisc.Controls.Add(lbPortHint);
-
-            boxPort = new FieldBox(); secMisc.Controls.Add(boxPort);
-            txtPortSet = new TextBox();
-            txtPortSet.BorderStyle = BorderStyle.None;
-            txtPortSet.TextAlign = HorizontalAlignment.Center;
-            txtPortSet.BackColor = Color.FromArgb(242, 242, 247);
-            txtPortSet.ForeColor = Ui.Txt;
-            txtPortSet.Font = Ui.F(9.5f, false);
-            txtPortSet.Leave += delegate { AutoApply(); };
-            boxPort.Controls.Add(txtPortSet);
-
-            Label lbLan = Mk("局域网共用", 9f, false, Ui.Txt);
-            lbLan.Text = "允许局域网共用（手机/车机同 Wi-Fi 可用）";
-            secMisc.Controls.Add(lbLan);
-            this.lbLan = lbLan;
-            swLan = new ToggleSwitch(); secMisc.Controls.Add(swLan);
-
-            Label lbBoot = Mk("开机自启", 9f, false, Ui.Txt);
-            lbBoot.Text = "开机自动启动 AirPort";
-            secMisc.Controls.Add(lbBoot);
-            this.lbBoot = lbBoot;
-            swAutoStart = new ToggleSwitch(); secMisc.Controls.Add(swAutoStart);
-
-            lbDailyTitle = Mk("每日自动更新", 9f, false, Ui.Txt);
-            lbDailyTitle.Text = "每天定时更新节点";
-            secMisc.Controls.Add(lbDailyTitle);
-            lbDaily = lbDailyTitle;
-            swDaily = new ToggleSwitch(); secMisc.Controls.Add(swDaily);
-
-            boxDailyHour = new FieldBox(); secMisc.Controls.Add(boxDailyHour);
-            txtDailyHour = new TextBox();
-            txtDailyHour.BorderStyle = BorderStyle.None;
-            txtDailyHour.TextAlign = HorizontalAlignment.Center;
-            txtDailyHour.BackColor = Color.FromArgb(242, 242, 247);
-            txtDailyHour.ForeColor = Ui.Txt;
-            txtDailyHour.Font = Ui.F(9.5f, false);
-            txtDailyHour.Leave += delegate { AutoApply(); };
-            boxDailyHour.Controls.Add(txtDailyHour);
+            BuildRows();
 
             btnSetSave = new PillButton();
             btnSetSave.Text = "保存设置";
@@ -278,15 +208,326 @@ namespace NodePilot
             };
             cardSet.Controls.Add(btnSetCheck);
 
-            // 任何一项改动立刻写盘：不用再关心有没有按到保存按钮，点关闭缩托盘也不会丢
-            swDomestic.CheckedChanged += delegate { AutoApply(); };
-            swSniffer.CheckedChanged += delegate { AutoApply(); };
-            swLan.CheckedChanged += delegate { AutoApply(); };
-            swAutoStart.CheckedChanged += delegate { AutoApply(); };
-            swDaily.CheckedChanged += delegate { AutoApply(); };
-            for (int i = 0; i < 4; i++) swBoxes[i].CheckedChanged += delegate { AutoApply(); };
-            for (int i = 0; i < setTexts.Length; i++) setTexts[i].Leave += delegate { AutoApply(); };
+            SetTab(0);
         }
+
+        // ---------------- 行的构造 ----------------
+        Label RowLabel(string text)
+        {
+            Label l = Mk(text, 9f, false, Ui.Txt);
+            return l;
+        }
+
+        FieldBox NumBox(TextBox txt)
+        {
+            FieldBox b = new FieldBox();
+            txt.BorderStyle = BorderStyle.None;
+            txt.TextAlign = HorizontalAlignment.Center;
+            txt.BackColor = Color.FromArgb(242, 242, 247);
+            txt.ForeColor = Ui.Txt;
+            txt.Font = Ui.F(9.5f, false);
+            b.Controls.Add(txt);
+            return b;
+        }
+
+        TextBox PlainBox()
+        {
+            TextBox t = new TextBox();
+            t.BorderStyle = BorderStyle.None;
+            t.BackColor = Color.FromArgb(242, 242, 247);
+            t.ForeColor = Ui.Txt;
+            t.Font = Ui.F(9f, false);
+            return t;
+        }
+
+        PillButton ResetButton()
+        {
+            PillButton b = new PillButton();
+            b.Text = "默认";
+            b.Style = PillButton.Kind.Plain;
+            b.Small = true;
+            b.Radius = 8f;
+            b.UseOwnFont = true;
+            b.Font = Ui.F(8f, false);
+            return b;
+        }
+
+        void AddNum(int tab, string name, string unit, int def, int min, int max,
+                    Func<int> get, Action<int> set, string keys)
+        {
+            SetRow r = new SetRow();
+            r.Tab = tab; r.Kind = 0; r.Name = name; r.Keys = keys == null ? "" : keys;
+            r.Di = def; r.Min = min; r.Max = max; r.GetI = get; r.SetI = set;
+            r.Lb = RowLabel(name);
+            r.Unit = Mk(unit, 8f, false, Ui.Sub);
+            r.Txt = new TextBox();
+            r.Box = NumBox(r.Txt);
+            r.Rst = ResetButton();
+            r.Rst.Click += delegate { ResetRow(r); };
+            r.Txt.Leave += delegate { AutoApply(); };
+            secPanel.Controls.Add(r.Lb); secPanel.Controls.Add(r.Unit);
+            secPanel.Controls.Add(r.Box); secPanel.Controls.Add(r.Rst);
+            rows.Add(r);
+        }
+
+        void AddSw(int tab, string name, bool def, Func<bool> get, Action<bool> set, string keys)
+        {
+            SetRow r = new SetRow();
+            r.Tab = tab; r.Kind = 1; r.Name = name; r.Keys = keys == null ? "" : keys;
+            r.Db = def; r.GetB = get; r.SetB = set;
+            r.Lb = RowLabel(name);
+            r.Sw = new ToggleSwitch();
+            r.Sw.CheckedChanged += delegate { AutoApply(); };
+            r.Rst = ResetButton();
+            r.Rst.Click += delegate { ResetRow(r); };
+            secPanel.Controls.Add(r.Lb); secPanel.Controls.Add(r.Sw); secPanel.Controls.Add(r.Rst);
+            rows.Add(r);
+        }
+
+        void AddText(int tab, string name, string def, Func<string> get, Action<string> set, string keys)
+        {
+            SetRow r = new SetRow();
+            r.Tab = tab; r.Kind = 2; r.Name = name; r.Keys = keys == null ? "" : keys;
+            r.Ds = def == null ? "" : def; r.GetS = get; r.SetS = set;
+            r.Lb = RowLabel(name);
+            r.Txt = PlainBox();
+            r.Box = new FieldBox();
+            r.Box.Controls.Add(r.Txt);
+            r.Rst = ResetButton();
+            r.Rst.Click += delegate { ResetRow(r); };
+            r.Txt.Leave += delegate { AutoApply(); };
+            secPanel.Controls.Add(r.Lb); secPanel.Controls.Add(r.Box); secPanel.Controls.Add(r.Rst);
+            rows.Add(r);
+        }
+
+        void AddMulti(int tab, string name, string hint, int h, string def, Func<string> get, Action<string> set, string keys)
+        {
+            SetRow r = new SetRow();
+            r.Tab = tab; r.Kind = 3; r.Name = name; r.Keys = keys == null ? "" : keys;
+            r.Ds = def == null ? "" : def; r.GetS = get; r.SetS = set; r.H = h;
+            r.Lb = RowLabel(name);
+            r.Txt = PlainBox();
+            r.Txt.Multiline = true;
+            r.Txt.ScrollBars = ScrollBars.Vertical;
+            r.Txt.Font = new Font("Consolas", 8.5F);
+            r.Txt.Leave += delegate { AutoApply(); };
+            r.Box = new FieldBox();
+            r.Box.Controls.Add(r.Txt);
+            r.Rst = ResetButton();
+            r.Rst.Click += delegate { ResetRow(r); };
+            Label hintLb = Mk(hint, 8f, false, Ui.Sub);
+            r.Unit = hintLb;
+            secPanel.Controls.Add(r.Lb); secPanel.Controls.Add(hintLb);
+            secPanel.Controls.Add(r.Box); secPanel.Controls.Add(r.Rst);
+            rows.Add(r);
+        }
+
+        SetRow AddCustom(int tab, string name, int h, Action<int, int, int> layout, string keys, params Control[] ctrls)
+        {
+            SetRow r = new SetRow();
+            r.Tab = tab; r.Kind = 4; r.Name = name; r.Keys = keys == null ? "" : keys;
+            r.H = h; r.CustomLayout = layout; r.Extra = ctrls;
+            foreach (Control c in ctrls) secPanel.Controls.Add(c);
+            rows.Add(r);
+            return r;
+        }
+
+        void BuildRows()
+        {
+            // ================= 0 节点筛选 =================
+            AddNum(0, "最低速度门槛", "KB/s", 120, 10, 5000, delegate { return set.MinSpeed; }, delegate(int v) { set.MinSpeed = v; }, "速度 达标 测速");
+            AddNum(0, "保底可用节点", "个", 30, 30, 50, delegate { return set.TargetCount; }, delegate(int v) { set.TargetCount = v; }, "数量 目标 保底");
+            AddNum(0, "最多保留节点", "个", 50, 30, 50, delegate { return set.MaxKeep; }, delegate(int v) { set.MaxKeep = v; }, "上限 保留");
+            AddNum(0, "自动切换阈值", "KB/s", 130, 20, 5000, delegate { return set.SwitchBelow; }, delegate(int v) { set.SwitchBelow = v; }, "掉速 切换 阈值");
+            AddNum(0, "检测间隔", "秒", 12, 5, 600, delegate { return set.CheckSec; }, delegate(int v) { set.CheckSec = v; }, "监测 间隔 频率");
+            AddNum(0, "连续偏低次数", "次", 2, 1, 10, delegate { return set.SwitchStrikes; }, delegate(int v) { set.SwitchStrikes = v; }, "抖 连续 误判 切换");
+            AddNum(0, "最大握手延迟", "ms", 0, 0, 5000, delegate { return set.MaxDelay; }, delegate(int v) { set.MaxDelay = v; }, "延迟 上限 0 不限");
+            AddText(0, "允许的协议（空=全部，例 ss,vmess,trojan）", "", delegate { return set.ProtocolAllow; }, delegate(string v) { set.ProtocolAllow = v; }, "协议 ss vmess trojan hysteria2 vless 白名单");
+            AddMulti(0, "排除关键词 / 国家", "一行一个，节点名称里命中就直接丢弃（例：香港、剩余流量、官网）", 74, "",
+                     delegate { return set.ExcludeWords; }, delegate(string v) { set.ExcludeWords = v; }, "排除 屏蔽 过滤 国家 关键词 黑名单");
+            AddSw(0, "自动剔除失效节点", true, delegate { return set.RemoveDead; }, delegate(bool v) { set.RemoveDead = v; }, "失效 剔除 清理");
+
+            // ================= 1 分流规则 =================
+            btnModeRule = ModePill("规则分流");
+            btnModeGlobal = ModePill("全局代理");
+            btnModeDirect = ModePill("全部直连");
+            lbModeHint = Mk("规则分流：国内直连、国外走节点，日常用这个", 8.5f, false, Ui.Sub);
+            AddCustom(1, "代理模式", 56, delegate(int x, int y, int w)
+            {
+                int pw = Math.Max(70, (w - 16) / 3);
+                btnModeRule.SetBounds(x, y, pw, 30);
+                btnModeGlobal.SetBounds(x + pw + 8, y, pw, 30);
+                btnModeDirect.SetBounds(x + (pw + 8) * 2, y, pw, 30);
+                lbModeHint.SetBounds(x, y + 34, w, 18);
+            }, "模式 全局 直连 规则 分流", btnModeRule, btnModeGlobal, btnModeDirect, lbModeHint);
+
+            swDomestic = new ToggleSwitch();
+            swDomestic.CheckedChanged += delegate { AutoApply(); };
+            SetRow rDom = new SetRow();
+            rDom.Tab = 1; rDom.Kind = 1; rDom.Name = "国内直连（国内网站与 App 不走代理）"; rDom.Keys = "国内 直连 大陆 cn";
+            rDom.Db = true;
+            rDom.GetB = delegate { return set.DomesticDirect; };
+            rDom.SetB = delegate(bool v) { set.DomesticDirect = v; };
+            rDom.Lb = RowLabel(rDom.Name); rDom.Sw = swDomestic; rDom.Rst = ResetButton();
+            rDom.Rst.Click += delegate { ResetRow(rDom); };
+            secPanel.Controls.Add(rDom.Lb); secPanel.Controls.Add(rDom.Sw); secPanel.Controls.Add(rDom.Rst);
+            rows.Add(rDom);
+
+            AddText(1, "DNS 服务器", "223.5.5.5,119.29.29.29", delegate { return set.Dns; }, delegate(string v) { set.Dns = v; }, "dns 解析 服务器");
+
+            ToggleSwitch swSniff = new ToggleSwitch();
+            swSniff.CheckedChanged += delegate { AutoApply(); };
+            SetRow rSn = new SetRow();
+            rSn.Tab = 1; rSn.Kind = 1; rSn.Name = "协议嗅探（让纯 IP 连接也能命中域名规则）"; rSn.Keys = "嗅探 sniffer ip 域名";
+            rSn.Db = true;
+            rSn.GetB = delegate { return set.Sniffer; };
+            rSn.SetB = delegate(bool v) { set.Sniffer = v; };
+            rSn.Lb = RowLabel(rSn.Name); rSn.Sw = swSniff; rSn.Rst = ResetButton();
+            rSn.Rst.Click += delegate { ResetRow(rSn); };
+            secPanel.Controls.Add(rSn.Lb); secPanel.Controls.Add(rSn.Sw); secPanel.Controls.Add(rSn.Rst);
+            rows.Add(rSn);
+
+            btnGeoUpdate = new PillButton();
+            btnGeoUpdate.Text = "更新分流库";
+            btnGeoUpdate.Style = PillButton.Kind.Gray;
+            btnGeoUpdate.Small = true;
+            btnGeoUpdate.Radius = 10f;
+            btnGeoUpdate.Click += delegate
+            {
+                ShowToast("正在后台更新分流数据库…", Ui.Accent);
+                Thread t = new Thread(new ThreadStart(delegate
+                {
+                    string msg = Core.UpdateGeo();
+                    Safe(delegate { ShowToast(msg, Ui.Green); Status(msg, OK); UpdateKernelInfo(); });
+                }));
+                t.IsBackground = true;
+                t.Start();
+            };
+            Label lbGeo = Mk("分流规则库（GEOSITE / GEOIP）", 9f, false, Ui.Txt);
+            AddCustom(1, "分流规则库", 34, delegate(int x, int y, int w)
+            {
+                lbGeo.SetBounds(x, y + 5, Math.Max(80, w - 120), 24);
+                btnGeoUpdate.SetBounds(x + w - 104, y, 104, 30);
+            }, "分流库 geo geosite geoip 更新", lbGeo, btnGeoUpdate);
+
+            AddMulti(1, "自定义规则", "一行一条，例：DOMAIN-SUFFIX,example.com,DIRECT ／ IP-CIDR,10.0.0.0/8,DIRECT", 122, "",
+                     delegate { return set.CustomRules; }, delegate(string v) { set.CustomRules = v; }, "规则 自定义 domain ip-cidr");
+
+            // ================= 2 网络与代理 =================
+            AddNum(2, "代理端口", "号", 7897, 1, 65535, delegate { return set.Port; }, delegate(int v) { set.Port = v; }, "端口 port 7897");
+            foreach (SetRow rp in rows) if (rp.Name == "代理端口") txtPortSet = rp.Txt;   // 底部那条端口输入框要跟这里同步
+            AddSw(2, "接管 Windows 系统代理", true, delegate { return set.TakeSystemProxy; }, delegate(bool v) { set.TakeSystemProxy = v; }, "系统代理 注册表 接管");
+            AddSw(2, "允许局域网共用（手机 / 车机同 Wi-Fi 可用）", false, delegate { return set.AllowLan; }, delegate(bool v) { set.AllowLan = v; }, "局域网 lan 手机 车机 共享");
+            lbLanAddr = Mk("", 9f, false, Ui.Accent);
+            btnLanCopy = new PillButton();
+            btnLanCopy.Text = "复制地址";
+            btnLanCopy.Style = PillButton.Kind.Gray;
+            btnLanCopy.Small = true;
+            btnLanCopy.Radius = 10f;
+            btnLanCopy.Click += delegate
+            {
+                try { Clipboard.SetText(LanAddress()); ShowToast("已复制 " + LanAddress(), Ui.Green); }
+                catch { ShowToast("复制失败，请手动选中地址", Ui.Orange); }
+            };
+            AddCustom(2, "局域网地址", 34, delegate(int x, int y, int w)
+            {
+                lbLanAddr.SetBounds(x, y + 5, Math.Max(80, w - 116), 24);
+                btnLanCopy.SetBounds(x + w - 100, y, 100, 30);
+            }, "局域网 地址 ip 手机 填", lbLanAddr, btnLanCopy);
+            AddSw(2, "允许内核走 IPv6", false, delegate { return set.Ipv6; }, delegate(bool v) { set.Ipv6 = v; }, "ipv6 协议 地址");
+            AddSw(2, "开机自动启动 AirPort", false, delegate { return set.AutoStart; }, delegate(bool v) { set.AutoStart = v; }, "自启 开机 启动");
+            AddSw(2, "关闭按钮最小化到托盘", true, delegate { return set.CloseToTray; }, delegate(bool v) { set.CloseToTray = v; }, "关闭 托盘 最小化 退出");
+
+            // ================= 3 更新与切换 =================
+            AddSw(3, "启动时自动拉取并测速", false, delegate { return set.AutoFetch; }, delegate(bool v) { set.AutoFetch = v; }, "启动 自动 拉取 获取");
+            AddSw(3, "启动时自动开代理", false, delegate { return set.AutoProxy; }, delegate(bool v) { set.AutoProxy = v; }, "启动 自动 代理");
+            AddSw(3, "每天定时更新节点", true, delegate { return set.DailyFetch; }, delegate(bool v) { set.DailyFetch = v; }, "每天 定时 更新");
+            AddNum(3, "定时更新时刻", "点", 20, 0, 23, delegate { return set.DailyHour; }, delegate(int v) { set.DailyHour = v; }, "时刻 小时 每天");
+            AddNum(3, "每 N 小时更新", "小时", 0, 0, 72, delegate { return set.UpdateEveryH; }, delegate(int v) { set.UpdateEveryH = v; }, "间隔 小时 循环 更新 0");
+
+            btnSMMode1 = ModeStylePill("最快优先");
+            btnSMMode2 = ModeStylePill("故障转移");
+            lbSwitchHint = Mk("最快优先：速度掉下来就换更快的；故障转移：只在当前节点彻底不通时才换", 8f, false, Ui.Sub);
+            btnSMMode1.Click += delegate { SetSwitchMode("fast"); };
+            btnSMMode2.Click += delegate { SetSwitchMode("failover"); };
+            AddCustom(3, "切换策略", 56, delegate(int x, int y, int w)
+            {
+                int pw = Math.Max(80, (w - 8) / 2);
+                if (pw > 180) pw = 180;
+                btnSMMode1.SetBounds(x, y, pw, 30);
+                btnSMMode2.SetBounds(x + pw + 8, y, pw, 30);
+                lbSwitchHint.SetBounds(x, y + 34, w, 18);
+            }, "切换 策略 最快 故障转移 failover", btnSMMode1, btnSMMode2, lbSwitchHint);
+
+            // ================= 4 高级与诊断 =================
+            btnLog1 = ModeStylePill("精简");
+            btnLog2 = ModeStylePill("标准");
+            btnLog3 = ModeStylePill("详细");
+            btnLog1.Click += delegate { SetLogLevel(1); };
+            btnLog2.Click += delegate { SetLogLevel(2); };
+            btnLog3.Click += delegate { SetLogLevel(3); };
+            Label lbLogLv = Mk("日志级别", 9f, false, Ui.Txt);
+            AddCustom(4, "日志级别", 34, delegate(int x, int y, int w)
+            {
+                lbLogLv.SetBounds(x, y + 5, 84, 24);
+                int pw = 72;
+                btnLog1.SetBounds(x + 88, y, pw, 30);
+                btnLog2.SetBounds(x + 88 + pw + 8, y, pw, 30);
+                btnLog3.SetBounds(x + 88 + (pw + 8) * 2, y, pw, 30);
+            }, "日志 级别 详细 精简", lbLogLv, btnLog1, btnLog2, btnLog3);
+            AddNum(4, "日志保留天数", "天", 7, 1, 90, delegate { return set.LogDays; }, delegate(int v) { set.LogDays = v; }, "日志 保留 天数 清理");
+
+            btnDiag = new PillButton();
+            btnDiag.Text = "导出诊断包";
+            btnDiag.Style = PillButton.Kind.Tinted;
+            btnDiag.Small = true;
+            btnDiag.Radius = 10f;
+            btnDiag.Click += delegate { ExportDiagnostic(); };
+
+            btnLogDir = new PillButton();
+            btnLogDir.Text = "打开日志目录";
+            btnLogDir.Style = PillButton.Kind.Gray;
+            btnLogDir.Small = true;
+            btnLogDir.Radius = 10f;
+            btnLogDir.Click += delegate
+            {
+                try { System.Diagnostics.Process.Start("explorer.exe", Core.DataDir); }
+                catch (Exception ex) { ShowToast("打开目录失败: " + ex.Message, Ui.Orange); }
+            };
+
+            btnExpCfg = new PillButton();
+            btnExpCfg.Text = "导出配置";
+            btnExpCfg.Style = PillButton.Kind.Gray;
+            btnExpCfg.Small = true;
+            btnExpCfg.Radius = 10f;
+            btnExpCfg.Click += delegate { ExportConfig(); };
+
+            btnImpCfg = new PillButton();
+            btnImpCfg.Text = "导入配置";
+            btnImpCfg.Style = PillButton.Kind.Gray;
+            btnImpCfg.Small = true;
+            btnImpCfg.Radius = 10f;
+            btnImpCfg.Click += delegate { ImportConfig(); };
+
+            AddCustom(4, "诊断与配置", 76, delegate(int x, int y, int w)
+            {
+                int bw = Math.Max(96, (w - 8) / 2);
+                bw = Math.Min(bw, 150);
+                btnDiag.SetBounds(x, y, bw, 32);
+                btnLogDir.SetBounds(x + bw + 8, y, bw, 32);
+                btnExpCfg.SetBounds(x, y + 40, bw, 32);
+                btnImpCfg.SetBounds(x + bw + 8, y + 40, bw, 32);
+            }, "诊断 日志 目录 导出 导入 配置 备份", btnDiag, btnLogDir, btnExpCfg, btnImpCfg);
+
+            lbKernel = Mk("", 8.5f, false, Ui.Sub);
+            AddCustom(4, "内核状态", 92, delegate(int x, int y, int w)
+            {
+                lbKernel.SetBounds(x, y, w, 90);
+            }, "内核 内核版本 配置 路径 状态 运行", lbKernel);
+        }
+
+        PillButton btnSMMode1, btnSMMode2;
+        Label lbSwitchHint;
 
         PillButton ModePill(string text)
         {
@@ -299,13 +540,24 @@ namespace NodePilot
             return b;
         }
 
+        PillButton ModeStylePill(string text)
+        {
+            PillButton b = new PillButton();
+            b.Text = text;
+            b.Style = PillButton.Kind.Gray;
+            b.Radius = 11f;
+            b.Small = true;
+            return b;
+        }
+
+        // ---------------- 摆位 ----------------
         void LayoutSettings()
         {
             if (cardSet == null) return;
             int w = ClientSize.Width, h = ClientSize.Height;
             if (w < 200) return;
             int SW = Math.Min(w - 60, 900);
-            int SH = Math.Min(h - 110, 486);
+            int SH = Math.Min(h - 110, 640);
             if (SW < 520) SW = w - 40;
             if (SH < 380) SH = h - 90;
             if (page == 3 && w > 700)
@@ -322,84 +574,98 @@ namespace NodePilot
                 cardSet.SetBounds((w - SW) / 2, (h - SH) / 2, SW, SH);
             }
 
-            int padX = 22, top = 16;
+            int padX = 22, top = 14;
             lbSetTitle.SetBounds(padX, top, 180, 30);
-            lbSetSub.SetBounds(padX, top + 30, Math.Max(160, SW - padX * 2 - 90), 20);
             btnSetClose.SetBounds(SW - padX - 70, top + 2, 70, 32);
+            lbSetSub.SetBounds(padX, top + 32, Math.Max(160, SW - padX * 2 - 310), 20);
+            boxSearch.SetBounds(SW - padX - 78 - 216, top + 3, 216, 30);
+            txtSearch.SetBounds(10, 6, 196, 18);
+            if (!searchCueDone)
+            {
+                SetCue(txtSearch, "搜索设置项（延迟 / DNS / 托盘…）");
+                searchCueDone = true;
+            }
+
+            // 五个分区胶囊：一页一块，找东西不用上下滚
+            int tabsY = top + 64;
+            int tgap = 8;
+            int tw = (SW - padX * 2 - tgap * 4) / 5;
+            for (int i = 0; i < tabPills.Length; i++)
+                tabPills[i].SetBounds(padX + i * (tw + tgap), tabsY, tw, 32);
 
             int by = SH - 48;
-            int gap = 12;
-            int y0 = top + 62;
-            int leftW = (int)((SW - padX * 2 - gap) * 0.43);
-            int rx = padX + leftW + gap;
-            int rightW = SW - padX - rx;
+            int py = tabsY + 42;
+            int ph = Math.Max(120, by - 10 - py);
+            secPanel.SetBounds(padX, py, SW - padX * 2, ph);
 
-            int filterH = 34 + 5 * 32 + 2 * 32 + 6;
-            if (y0 + filterH + gap + 205 > by - 8) filterH = Math.Max(190, by - 8 - gap - 205 - y0);
-            secFilter.SetBounds(padX, y0, leftW, filterH);
-            secMisc.SetBounds(padX, y0 + filterH + gap, leftW, Math.Max(150, by - 8 - (y0 + filterH + gap)));
-            secRoute.SetBounds(rx, y0, rightW, Math.Max(220, by - 8 - y0));
-
-            // 节点筛选
-            int fw = leftW;
-            lbSecFilter.SetBounds(14, 8, 160, 22);
-            int y = 34;
-            for (int i = 0; i < setLabels.Length; i++)
+            // 行按顺序往下排，被搜索过滤掉的行不占位（不留空档）
+            int x = 14, cw = secPanel.Width - 28;
+            int y = 12;
+            int shown = 0;
+            int resetW = 34, gap = 8;
+            foreach (SetRow r in rows)
             {
-                setLabels[i].SetBounds(14, y, Math.Max(60, fw - 158), 28);
-                setBoxes[i].SetBounds(fw - 140, y + 1, 64, 26);
-                setTexts[i].SetBounds(6, 4, 52, 18);
-                setUnits[i].SetBounds(fw - 72, y + 4, 60, 22);
-                y += 32;
+                bool vis = r.Tab == setTab && RowVisible(r);
+                SetRowVisible(r, vis);
+                if (!vis) continue;
+                shown++;
+                switch (r.Kind)
+                {
+                    case 0:
+                        {
+                            int unitW = 54, boxW = 64;
+                            r.Lb.SetBounds(x, y + 3, Math.Max(60, cw - resetW - gap - unitW - boxW - gap * 2), 26);
+                            r.Box.SetBounds(x + cw - resetW - gap - unitW - boxW - gap, y + 1, boxW, 26);
+                            r.Txt.SetBounds(6, 4, boxW - 12, 18);
+                            r.Unit.SetBounds(x + cw - resetW - gap - unitW, y + 4, unitW, 20);
+                            r.Rst.SetBounds(x + cw - resetW, y + 1, resetW, 26);
+                            y += r.H;
+                        }
+                        break;
+                    case 1:
+                        {
+                            r.Lb.SetBounds(x, y + 3, Math.Max(60, cw - resetW - gap - 51 - gap), 26);
+                            r.Sw.SetBounds(x + cw - resetW - gap - 51, y, 51, 31);
+                            r.Rst.SetBounds(x + cw - resetW, y + 2, resetW, 26);
+                            y += r.H;
+                        }
+                        break;
+                    case 2:
+                        {
+                            int boxW = Math.Min(260, Math.Max(140, cw / 2));
+                            r.Lb.SetBounds(x, y + 3, Math.Max(60, cw - resetW - gap - boxW - gap), 26);
+                            r.Box.SetBounds(x + cw - resetW - gap - boxW, y + 1, boxW, 26);
+                            r.Txt.SetBounds(8, 5, boxW - 16, 18);
+                            r.Rst.SetBounds(x + cw - resetW, y + 1, resetW, 26);
+                            y += r.H;
+                        }
+                        break;
+                    case 3:
+                        {
+                            r.Lb.SetBounds(x, y, Math.Max(60, cw - resetW - gap), 20);
+                            r.Unit.SetBounds(x, y + 18, Math.Max(60, cw - resetW - gap), 16);
+                            int bh = Math.Max(40, r.H - 34);
+                            r.Box.SetBounds(x, y + 34, cw - resetW - gap, bh);
+                            r.Txt.SetBounds(8, 6, cw - resetW - gap - 18, Math.Max(24, bh - 12));
+                            r.Rst.SetBounds(x + cw - resetW, y, resetW, 24);
+                            y += r.H;
+                        }
+                        break;
+                    default:
+                        if (r.CustomLayout != null) r.CustomLayout(x, y, cw);
+                        y += r.H;
+                        break;
+                }
+                if (r.Kind != 3) y += 2;
             }
-            for (int i = 0; i < 2; i++)
-            {
-                swLabels[i].SetBounds(14, y + 4, Math.Max(60, fw - 92), 24);
-                swBoxes[i].SetBounds(fw - 14 - 51, y + 1, 51, 29);
-                y += 32;
-            }
 
-            // 通用
-            int mw = leftW;
-            lbSecMisc.SetBounds(14, 8, 120, 22);
-            lbPortHint.SetBounds(14, 32, Math.Max(60, mw - 130), 26);
-            boxPort.SetBounds(mw - 14 - 78, 32, 78, 26);
-            txtPortSet.SetBounds(8, 4, 62, 18);
-            int my = 62;
-            SetRow(lbLan, swLan, 14, my, mw); my += 30;
-            SetRow(lbBoot, swAutoStart, 14, my, mw); my += 30;
-            SetRow(lbDaily, swDaily, 14, my, mw);
-            // 时刻输入框摆在开关左边，别压住开关
-            boxDailyHour.SetBounds(mw - 14 - 51 - 8 - 58, my + 2, 58, 24);
-            txtDailyHour.SetBounds(6, 3, 44, 18);
-            if (lbDaily != null) lbDaily.SetBounds(14, my + 4, Math.Max(40, mw - 92 - 66), 24);
-            my += 30;
-            SetRow(swLabels[2], swBoxes[2], 14, my, mw); my += 30;
-            SetRow(swLabels[3], swBoxes[3], 14, my, mw); my += 30;
+            lbSetEmpty.Visible = shown == 0;
+            if (shown == 0) lbSetEmpty.SetBounds(16, 16, cw, 30);
 
-            // 分流规则
-            int rw = rightW;
-            lbSecRoute.SetBounds(14, 8, 160, 22);
-            lbModeTitle.SetBounds(14, 36, 140, 22);
-            int mx = 14;
-            int pw = Math.Max(70, (rw - 28 - 16) / 3);
-            btnModeRule.SetBounds(mx, 60, pw, 30);
-            btnModeGlobal.SetBounds(mx + pw + 8, 60, pw, 30);
-            btnModeDirect.SetBounds(mx + (pw + 8) * 2, 60, pw, 30);
-            lbModeHint.SetBounds(14, 94, Math.Max(80, rw - 28), 18);
-
-            int ry = 118;
-            SetRow(lbDomestic, swDomestic, 14, ry, rw);
-            lbDnsTitle.SetBounds(14, ry + 36, Math.Max(80, rw - 28), 22);
-            boxDns.SetBounds(14, ry + 58, Math.Max(80, rw - 28), 28);
-            txtDns.SetBounds(8, 5, Math.Max(40, rw - 28 - 18), 18);
-            SetRow(lbSniffer, swSniffer, 14, ry + 92, rw);
-            lbRulesTitle.SetBounds(14, ry + 130, 140, 22);
-            btnGeoUpdate.SetBounds(rw - 14 - 104, ry + 126, 104, 28);
-            lbRulesHint.SetBounds(14, ry + 152, Math.Max(80, rw - 28), 18);
-            int rulesH = Math.Max(60, secRoute.Height - (ry + 176) - 14);
-            boxRules.SetBounds(14, ry + 176, Math.Max(80, rw - 28), rulesH);
-            txtRules.SetBounds(8, 6, Math.Max(40, rw - 28 - 18), Math.Max(30, rulesH - 12));
+            // 分区里的内容不多时把卡片收到内容高度，别留一大片空白
+            int needH = y + 8;
+            if (needH < 80) needH = 80;
+            if (needH < secPanel.Height) secPanel.Height = needH;
 
             btnSetSave.SetBounds(padX, by, 118, 38);
             btnSetReset.SetBounds(padX + 126, by, 96, 38);
@@ -407,12 +673,79 @@ namespace NodePilot
             if (lbAbout != null) lbAbout.SetBounds(padX + 356, by + 1, Math.Max(120, SW - padX * 2 - 356), 36);
 
             UpdateModeButtons();
+            UpdateLanAddr();
+            UpdateKernelInfo();
         }
 
-        void SetRow(Label lb, ToggleSwitch sw, int x, int y, int w)
+        bool MatchRow(SetRow r, string q)
         {
-            if (lb != null) lb.SetBounds(x, y + 3, Math.Max(60, w - 92), 26);
-            sw.SetBounds(x + w - 14 - 51, y, 51, 31);
+            if (q.Length == 0) return true;
+            string hay = (r.Name + " " + r.Keys).ToLower();
+            return hay.IndexOf(q) >= 0;
+        }
+
+        string curQuery = "";
+
+        bool RowVisible(SetRow r)
+        {
+            return MatchRow(r, curQuery);
+        }
+
+        void SetRowVisible(SetRow r, bool v)
+        {
+            if (r.Lb != null) r.Lb.Visible = v;
+            if (r.Unit != null) r.Unit.Visible = v;
+            if (r.Box != null) r.Box.Visible = v;
+            if (r.Rst != null) r.Rst.Visible = v;
+            if (r.Sw != null) r.Sw.Visible = v;
+            if (r.Extra != null) foreach (Control c in r.Extra) if (c != null) c.Visible = v;
+        }
+
+        void ApplySearch()
+        {
+            curQuery = (txtSearch.Text == null ? "" : txtSearch.Text.Trim().ToLower());
+            if (curQuery.Length > 0)
+            {
+                // 当前分区没命中、别的分区有，就自动跳过去，省得用户一个个点
+                bool here = false;
+                foreach (SetRow r in rows) if (r.Tab == setTab && MatchRow(r, curQuery)) { here = true; break; }
+                if (!here)
+                {
+                    for (int t = 0; t < TabNames.Length; t++)
+                    {
+                        foreach (SetRow r in rows) if (r.Tab == t && MatchRow(r, curQuery)) { SetTab(t); return; }
+                    }
+                }
+            }
+            LayoutSettings();
+        }
+
+        void SetTab(int t)
+        {
+            if (t < 0 || t >= TabNames.Length) t = 0;
+            setTab = t;
+            for (int i = 0; i < tabPills.Length; i++)
+            {
+                if (tabPills[i] == null) continue;
+                tabPills[i].Style = i == t ? PillButton.Kind.Tinted : PillButton.Kind.Gray;
+                tabPills[i].Invalidate();
+            }
+            LayoutSettings();
+        }
+
+        // ---------------- 读写 ----------------
+        void ResetRow(SetRow r)
+        {
+            applying = true;
+            try
+            {
+                if (r.Kind == 0 && r.Txt != null) r.Txt.Text = r.Di.ToString();
+                else if (r.Kind == 1 && r.Sw != null) r.Sw.Checked = r.Db;
+                else if ((r.Kind == 2 || r.Kind == 3) && r.Txt != null) r.Txt.Text = r.Ds;
+            }
+            finally { applying = false; }
+            AutoApply();
+            ShowToast("已恢复「" + r.Name + "」的默认值", Ui.Accent);
         }
 
         void ToggleSettings()
@@ -438,33 +771,28 @@ namespace NodePilot
         }
 
         string modeSel = "rule";
-        bool applying = false;
+        string switchSel = "fast";
+        int logSel = 2;
 
         void ApplySetToUI()
         {
             applying = true;
             try
             {
-                setTexts[0].Text = set.MinSpeed.ToString();
-                setTexts[1].Text = set.TargetCount.ToString();
-                setTexts[2].Text = set.MaxKeep.ToString();
-                setTexts[3].Text = set.SwitchBelow.ToString();
-                setTexts[4].Text = set.CheckSec.ToString();
-                swBoxes[0].Checked = set.RemoveDead;
-                swBoxes[1].Checked = set.AutoFetch;
-                swBoxes[2].Checked = set.AutoProxy;
-                swBoxes[3].Checked = set.CloseToTray;
-                swDomestic.Checked = set.DomesticDirect;
-                swSniffer.Checked = set.Sniffer;
-                swLan.Checked = set.AllowLan;
-                swAutoStart.Checked = set.AutoStart;
-                swDaily.Checked = set.DailyFetch;
-                txtDns.Text = set.Dns == null ? "" : set.Dns;
-                txtRules.Text = set.CustomRules == null ? "" : set.CustomRules;
-                txtPortSet.Text = set.Port.ToString();
-                txtDailyHour.Text = set.DailyHour.ToString();
+                foreach (SetRow r in rows)
+                {
+                    if (r.Kind == 0 && r.Txt != null && r.GetI != null) r.Txt.Text = r.GetI().ToString();
+                    else if (r.Kind == 1 && r.Sw != null && r.GetB != null) r.Sw.Checked = r.GetB();
+                    else if ((r.Kind == 2 || r.Kind == 3) && r.Txt != null && r.GetS != null) r.Txt.Text = r.GetS() == null ? "" : r.GetS();
+                }
                 modeSel = set.Mode == null || set.Mode.Length == 0 ? "rule" : set.Mode;
+                switchSel = set.SwitchMode == "failover" ? "failover" : "fast";
+                logSel = set.LogLevel < 1 ? 2 : (set.LogLevel > 3 ? 3 : set.LogLevel);
                 UpdateModeButtons();
+                UpdateSwitchButtons();
+                UpdateLogButtons();
+                UpdateLanAddr();
+                UpdateKernelInfo();
             }
             finally { applying = false; }
         }
@@ -474,6 +802,37 @@ namespace NodePilot
             modeSel = m;
             UpdateModeButtons();
             AutoApply();
+        }
+
+        void SetSwitchMode(string m)
+        {
+            switchSel = m == "failover" ? "failover" : "fast";
+            UpdateSwitchButtons();
+            AutoApply();
+        }
+
+        void SetLogLevel(int v)
+        {
+            logSel = v < 1 ? 1 : (v > 3 ? 3 : v);
+            UpdateLogButtons();
+            AutoApply();
+        }
+
+        void UpdateSwitchButtons()
+        {
+            if (btnSMMode1 == null) return;
+            btnSMMode1.Style = switchSel == "fast" ? PillButton.Kind.Tinted : PillButton.Kind.Gray;
+            btnSMMode2.Style = switchSel == "failover" ? PillButton.Kind.Tinted : PillButton.Kind.Gray;
+            btnSMMode1.Invalidate(); btnSMMode2.Invalidate();
+        }
+
+        void UpdateLogButtons()
+        {
+            if (btnLog1 == null) return;
+            btnLog1.Style = logSel == 1 ? PillButton.Kind.Tinted : PillButton.Kind.Gray;
+            btnLog2.Style = logSel == 2 ? PillButton.Kind.Tinted : PillButton.Kind.Gray;
+            btnLog3.Style = logSel == 3 ? PillButton.Kind.Tinted : PillButton.Kind.Gray;
+            btnLog1.Invalidate(); btnLog2.Invalidate(); btnLog3.Invalidate();
         }
 
         void UpdateModeButtons()
@@ -489,6 +848,51 @@ namespace NodePilot
                     : (modeSel == "direct" ? "全部直连：只停用分流，等于关掉代理效果" : "规则分流：国内直连、国外走节点，日常用这个");
             }
             btnModeRule.Invalidate(); btnModeGlobal.Invalidate(); btnModeDirect.Invalidate();
+        }
+
+        /// <summary>本机在局域网里的地址，手机 / 车机填这个。</summary>
+        string LanAddress()
+        {
+            string ip = "";
+            try
+            {
+                foreach (IPAddress a in Dns.GetHostAddresses(Dns.GetHostName()))
+                {
+                    if (a.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                    string s = a.ToString();
+                    if (s.StartsWith("127.")) continue;
+                    ip = s;
+                    break;
+                }
+            }
+            catch { }
+            if (ip.Length == 0) ip = "127.0.0.1";
+            return ip + ":" + set.Port;
+        }
+
+        void UpdateLanAddr()
+        {
+            if (lbLanAddr == null) return;
+            lbLanAddr.Text = set.AllowLan
+                ? "手机 / 车机填 " + LanAddress()
+                : "未开启局域网共用（开启后这里显示可用地址）";
+            lbLanAddr.ForeColor = set.AllowLan ? Ui.Accent : Ui.Sub;
+            if (btnLanCopy != null) btnLanCopy.Visible = set.AllowLan;
+        }
+
+        void UpdateKernelInfo()
+        {
+            if (lbKernel == null) return;
+            string cfg = Path.Combine(Core.DataDir, "clash.yaml");
+            string geo1 = Path.Combine(Core.DataDir, "Country.mmdb");
+            string geo2 = Path.Combine(Core.DataDir, "geosite.dat");
+            string g1 = File.Exists(geo1) ? (new FileInfo(geo1).Length / 1024).ToString() + " KB" : "缺失";
+            string g2 = File.Exists(geo2) ? (new FileInfo(geo2).Length / 1024).ToString() + " KB" : "缺失";
+            string sb = "内核    " + (kernelUp ? ("运行中 · 控制端口 127.0.0.1:" + ctrlPort + " · 代理端口 " + port) : "未运行") + "\r\n"
+                      + "配置    " + cfg + "\r\n"
+                      + "分流库  Country.mmdb " + g1 + " · geosite.dat " + g2 + "\r\n"
+                      + "节点    " + nodes.Count + " 个" + (currentNode.Length > 0 ? " · 当前 " + Ui.Clean(currentNode) : "");
+            lbKernel.Text = sb;
         }
 
         /// <summary>改一项就落盘：不再依赖「保存设置」按钮，点关闭缩到托盘也不会丢配置。</summary>
@@ -521,25 +925,30 @@ namespace NodePilot
             bool oldLan = set.AllowLan;
             string oldDns = set.Dns;
             string oldRules = set.CustomRules;
-            set.MinSpeed = ParseInt(setTexts[0].Text, 120, 10, 5000);
-            set.TargetCount = ParseInt(setTexts[1].Text, 30, 30, 50);
-            set.MaxKeep = ParseInt(setTexts[2].Text, 50, set.TargetCount, 50);
-            set.SwitchBelow = ParseInt(setTexts[3].Text, 130, 20, 5000);
-            set.CheckSec = ParseInt(setTexts[4].Text, 12, 5, 600);
-            set.RemoveDead = swBoxes[0].Checked;
-            set.AutoFetch = swBoxes[1].Checked;
-            set.AutoProxy = swBoxes[2].Checked;
-            set.CloseToTray = swBoxes[3].Checked;
+            int oldLogLevel = set.LogLevel;
+
+            // 两个数量项互相约束：上限不能小于保底
+            int targetParsed = 30;
+            foreach (SetRow r in rows)
+            {
+                if (r.Kind != 0 || r.Txt == null || r.SetI == null) continue;
+                int v = ParseInt(r.Txt.Text, r.Di, r.Min, r.Max);
+                r.SetI(v);
+                if (r.Name == "保底可用节点") targetParsed = v;
+            }
+            if (set.MaxKeep < targetParsed) set.MaxKeep = targetParsed;
+            foreach (SetRow r in rows)
+            {
+                if (r.Kind == 1 && r.Sw != null && r.SetB != null) r.SetB(r.Sw.Checked);
+                else if ((r.Kind == 2 || r.Kind == 3) && r.Txt != null && r.SetS != null)
+                    r.SetS(r.Txt.Text == null ? "" : (r.Kind == 2 ? r.Txt.Text.Trim() : r.Txt.Text));
+            }
             set.Mode = modeSel;
-            set.DomesticDirect = swDomestic.Checked;
-            set.Sniffer = swSniffer.Checked;
-            set.AllowLan = swLan.Checked;
-            set.AutoStart = swAutoStart.Checked;
-            set.DailyFetch = swDaily.Checked;
-            set.DailyHour = ParseInt(txtDailyHour.Text, 20, 0, 23);
-            set.Dns = (txtDns.Text == null ? "" : txtDns.Text.Trim());
-            set.CustomRules = txtRules.Text == null ? "" : txtRules.Text;
-            set.Port = ParseInt(txtPortSet.Text, oldPort, 1, 65535);
+            set.SwitchMode = switchSel;
+            set.LogLevel = logSel;
+            Core.LogLevel = set.LogLevel;
+            Core.LogDays = set.LogDays;
+
             ApplyAutoStart();
             if (quiet)
             {
@@ -547,6 +956,8 @@ namespace NodePilot
                 if (oldDomestic != set.DomesticDirect) Core.Log("国内直连: " + (set.DomesticDirect ? "开" : "关"));
             }
             SaveSet();
+            // 关掉「接管系统代理」就把顶栏那个开关一起关掉并还原注册表，别留着代理停了还断网
+            if (swSys != null && !set.TakeSystemProxy && swSys.Checked) swSys.Checked = false;
             // 分流相关的改动立刻热重载内核，不用重新拉节点、也不用手动停开代理
             bool routeChanged = oldMode != set.Mode || oldDomestic != set.DomesticDirect
                                 || oldSniffer != set.Sniffer || oldLan != set.AllowLan
@@ -572,6 +983,7 @@ namespace NodePilot
                 rt.IsBackground = true;
                 rt.Start();
             }
+            if (oldLogLevel != set.LogLevel) Core.Log("日志级别改为 " + set.LogLevel + "（1 精简 / 2 标准 / 3 详细）");
             if (!quiet)
             {
                 ApplySetToUI();
@@ -582,11 +994,22 @@ namespace NodePilot
             {
                 lbSetSub.Text = "已自动保存 " + DateTime.Now.ToString("HH:mm:ss") + " · 改动立即生效，无需再点保存";
             }
+            UpdateLanAddr();
             Core.Log((quiet ? "设置自动保存: " : "设置已保存: ") + "门槛 " + set.MinSpeed + " 保底 " + set.TargetCount
                      + " 上限 " + set.MaxKeep + " 切换阈值 " + set.SwitchBelow + " 间隔 " + set.CheckSec + "s 剔除=" + set.RemoveDead
-                     + " 自动拉取=" + set.AutoFetch + " 自动代理=" + set.AutoProxy + " 模式=" + set.Mode
-                     + " 国内直连=" + set.DomesticDirect + " 局域网=" + set.AllowLan + " 自启=" + set.AutoStart
-                     + " 每日更新=" + set.DailyFetch + "@" + set.DailyHour + " 端口=" + set.Port);
+                     + " 连续次数=" + set.SwitchStrikes + " 最大延迟=" + set.MaxDelay + " 协议=" + (set.ProtocolAllow == null ? "" : set.ProtocolAllow)
+                     + " 排除=" + CountLines(set.ExcludeWords) + "条 自动拉取=" + set.AutoFetch + " 自动代理=" + set.AutoProxy + " 模式=" + set.Mode
+                     + " 切换策略=" + set.SwitchMode + " 国内直连=" + set.DomesticDirect + " 局域网=" + set.AllowLan + " 接管系统代理=" + set.TakeSystemProxy
+                     + " 自启=" + set.AutoStart + " 每日更新=" + set.DailyFetch + "@" + set.DailyHour + " 每N小时=" + set.UpdateEveryH
+                     + " 端口=" + set.Port + " 日志=" + set.LogLevel + "/" + set.LogDays + "天");
+        }
+
+        int CountLines(string s)
+        {
+            if (s == null) return 0;
+            int n = 0;
+            foreach (string ln in s.Replace("\r", "").Split('\n')) if (ln.Trim().Length > 0) n++;
+            return n;
         }
 
         /// <summary>把设置页里的分流项打包给 Core 生成配置用。</summary>
@@ -599,6 +1022,7 @@ namespace NodePilot
             o.Sniffer = set.Sniffer;
             o.AllowLan = set.AllowLan;
             o.CustomRules = set.CustomRules;
+            o.Ipv6 = set.Ipv6;
             return o;
         }
 
@@ -638,6 +1062,14 @@ namespace NodePilot
                 if (set.TargetCount > 50) set.TargetCount = 50;
                 if (set.MaxKeep < set.TargetCount) set.MaxKeep = set.TargetCount;
                 if (set.MaxKeep > 50) set.MaxKeep = 50;
+                if (set.SwitchStrikes < 1) set.SwitchStrikes = 1;
+                if (set.SwitchStrikes > 10) set.SwitchStrikes = 10;
+                if (set.LogLevel < 1) set.LogLevel = 2;
+                if (set.LogLevel > 3) set.LogLevel = 3;
+                if (set.LogDays < 1) set.LogDays = 7;
+                if (set.LogDays > 90) set.LogDays = 90;
+                Core.LogLevel = set.LogLevel;
+                Core.LogDays = set.LogDays;
                 Core.Log("载入设置: 门槛 " + set.MinSpeed + " 保底 " + set.TargetCount + " 上限 " + set.MaxKeep);
             }
             catch (Exception ex) { Core.Log("载入设置失败: " + ex.Message); }
@@ -651,6 +1083,106 @@ namespace NodePilot
                 Core.SaveSettings(ser.Serialize(set));
             }
             catch (Exception ex) { Core.Log("保存设置失败: " + ex.Message); }
+        }
+
+        // ---------------- 导入 / 导出 / 诊断 ----------------
+        void ExportConfig()
+        {
+            try
+            {
+                SaveFileDialog d = new SaveFileDialog();
+                d.Title = "导出 AirPort 配置";
+                d.Filter = "配置文件 (*.json)|*.json";
+                d.FileName = "airport-settings.json";
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                File.WriteAllText(d.FileName, ser.Serialize(set), new UTF8Encoding(false));
+                Core.Log("配置已导出: " + d.FileName);
+                ShowToast("配置已导出", Ui.Green);
+            }
+            catch (Exception ex) { ShowToast("导出失败: " + ex.Message, Ui.Red); Core.Log("导出配置失败: " + ex.Message); }
+        }
+
+        void ImportConfig()
+        {
+            try
+            {
+                OpenFileDialog d = new OpenFileDialog();
+                d.Title = "导入 AirPort 配置";
+                d.Filter = "配置文件 (*.json)|*.json|所有文件 (*.*)|*.*";
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                string js = File.ReadAllText(d.FileName, Encoding.UTF8);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Settings s = ser.Deserialize<Settings>(js);
+                if (s == null) { ShowToast("文件里没有可用的配置", Ui.Orange); return; }
+                set = s;
+                if (set.TargetCount < 30) set.TargetCount = 30;
+                if (set.TargetCount > 50) set.TargetCount = 50;
+                if (set.MaxKeep < set.TargetCount) set.MaxKeep = set.TargetCount;
+                ApplySetToUI();
+                SaveSet();
+                ApplyAutoStart();
+                Core.Log("配置已导入: " + d.FileName);
+                ShowToast("配置已导入并生效", Ui.Green);
+                Status("配置已导入", OK);
+            }
+            catch (Exception ex) { ShowToast("导入失败: " + ex.Message, Ui.Red); Core.Log("导入配置失败: " + ex.Message); }
+        }
+
+        /// <summary>把日志、配置、环境信息打成一个文本包，出问题直接发给我看。</summary>
+        void ExportDiagnostic()
+        {
+            try
+            {
+                SaveFileDialog d = new SaveFileDialog();
+                d.Title = "导出诊断包";
+                d.Filter = "诊断包 (*.txt)|*.txt";
+                d.FileName = "airport-diag-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt";
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+
+                Core.LogFlush();
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("==== AirPort 诊断包 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ====");
+                sb.AppendLine("版本        " + Application.ProductVersion);
+                sb.AppendLine("系统        " + Environment.OSVersion + "  " + (Environment.Is64BitOperatingSystem ? "x64" : "x86"));
+                sb.AppendLine("处理器      " + Environment.ProcessorCount + " 核 · 机器名 " + Environment.MachineName);
+                sb.AppendLine("代理状态    " + (kernelUp ? "运行中" : "未运行") + " · 端口 " + port + " · 控制端口 " + ctrlPort);
+                sb.AppendLine("当前节点    " + currentNode + " · 列表 " + nodes.Count + " 个");
+                sb.AppendLine("数据目录    " + Core.DataDir);
+                sb.AppendLine();
+                sb.AppendLine("---- 设置 ----");
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                sb.AppendLine(ser.Serialize(set));
+                sb.AppendLine();
+                sb.AppendLine("---- clash.yaml ----");
+                try
+                {
+                    string cfg = Path.Combine(Core.DataDir, "clash.yaml");
+                    if (File.Exists(cfg)) sb.AppendLine(File.ReadAllText(cfg, Encoding.UTF8));
+                    else sb.AppendLine("（未生成）");
+                }
+                catch (Exception ex) { sb.AppendLine("读取配置失败: " + ex.Message); }
+                sb.AppendLine();
+                sb.AppendLine("---- 运行日志（末尾 1500 行） ----");
+                try
+                {
+                    string lg = Core.LogPath;
+                    if (File.Exists(lg))
+                    {
+                        string[] lines = File.ReadAllLines(lg, Encoding.UTF8);
+                        int from = Math.Max(0, lines.Length - 1500);
+                        for (int i = from; i < lines.Length; i++) sb.AppendLine(lines[i]);
+                        sb.AppendLine("（共 " + lines.Length + " 行，已附末尾 " + (lines.Length - from) + " 行）");
+                    }
+                    else sb.AppendLine("（无日志文件）");
+                }
+                catch (Exception ex) { sb.AppendLine("读取日志失败: " + ex.Message); }
+
+                File.WriteAllText(d.FileName, sb.ToString(), new UTF8Encoding(false));
+                Core.Log("诊断包已导出: " + d.FileName);
+                ShowToast("诊断包已导出", Ui.Green);
+            }
+            catch (Exception ex) { ShowToast("导出诊断包失败: " + ex.Message, Ui.Red); Core.Log("导出诊断包失败: " + ex.Message); }
         }
 
         // ---------------- 体检：把现有列表里连不上的节点清掉 ----------------

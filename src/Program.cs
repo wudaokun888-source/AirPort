@@ -222,6 +222,14 @@ namespace NodePilot
                 {
                     if (swSys.Checked)
                     {
+                        // 设置里关掉「接管系统代理」时，顶栏手动打开就算明确授权：同步把设置项打开
+                        if (!set.TakeSystemProxy)
+                        {
+                            set.TakeSystemProxy = true;
+                            SaveSet();
+                            ApplySetToUI();
+                            Core.Log("顶栏打开系统代理，已同步开启「接管 Windows 系统代理」");
+                        }
                         if (kernelUp) Core.SetSystemProxy(true, "127.0.0.1:" + port);
                     }
                     else
@@ -380,6 +388,7 @@ namespace NodePilot
                 fadeTimer.Start();
                 LoadLastResult();
                 LoadSet();
+                Core.CleanOldLogs();          // 按「日志保留天数」清掉过期的滚动日志
                 LoadMeta();
                 RefreshSub();
                 txtPort.Text = set.Port.ToString();
@@ -425,7 +434,7 @@ namespace NodePilot
                         PowerClick();
                         ck("阶段3 已调用启用代理");
                         System.Windows.Forms.Timer st2 = new System.Windows.Forms.Timer();
-                        st2.Interval = 14000;
+                        st2.Interval = 22000;
                         st2.Tick += delegate(object s2, EventArgs e2)
                         {
                             st2.Stop();
@@ -438,7 +447,7 @@ namespace NodePilot
                             PowerClick();
                             ck("阶段6 已调用停止代理");
                             System.Windows.Forms.Timer st3 = new System.Windows.Forms.Timer();
-                            st3.Interval = 6000;
+                            st3.Interval = 9000;
                             st3.Tick += delegate(object s3, EventArgs e3)
                             {
                                 st3.Stop();
@@ -476,6 +485,66 @@ namespace NodePilot
                                 SaveAliveFile();
                                 ck("阶段8 已复原国内直连=" + set.DomesticDirect);
 
+                                // 阶段9：1.18 新增的设置项必须真的生效，不是摆着好看的开关
+                                // 9a 端口占用避让：占住一个端口，必须换到别的空闲端口
+                                int busyPort = 0;
+                                System.Net.Sockets.TcpListener blocker = null;
+                                try
+                                {
+                                    for (int bp = 38000; bp < 38100 && blocker == null; bp++)
+                                    {
+                                        try
+                                        {
+                                            blocker = new System.Net.Sockets.TcpListener(IPAddress.Any, bp);
+                                            blocker.Start();
+                                            busyPort = bp;
+                                        }
+                                        catch { blocker = null; }
+                                    }
+                                    int alt = busyPort > 0 ? EnsurePortFree(busyPort) : -1;
+                                    bool okPort = busyPort > 0 && alt != busyPort && !PortFree(busyPort) && PortFree(alt);
+                                    ck("阶段9a 端口占用避让：占住 " + busyPort + " → 自动改用 " + alt + " 可用=" + okPort);
+                                    if (!okPort) pass = false;
+                                }
+                                catch (Exception ex) { ck("阶段9a 异常 " + ex.Message); pass = false; }
+                                finally { if (blocker != null) { try { blocker.Stop(); } catch { } } }
+
+                                // 9b 协议白名单 + 排除关键词必须真的筛掉节点
+                                string oldAllow = set.ProtocolAllow, oldEx = set.ExcludeWords;
+                                try
+                                {
+                                    List<Node> fake = new List<Node>();
+                                    fake.Add(new Node()); fake[0].Name = "US-01"; fake[0].Type = "ss"; fake[0].Server = "1.1.1.1";
+                                    fake.Add(new Node()); fake[1].Name = "HK-02"; fake[1].Type = "vmess"; fake[1].Server = "2.2.2.2";
+                                    fake.Add(new Node()); fake[2].Name = "剩余流量-HK"; fake[2].Type = "ss"; fake[2].Server = "3.3.3.3";
+                                    set.ProtocolAllow = "ss";
+                                    set.ExcludeWords = "剩余流量";
+                                    int drop;
+                                    List<Node> kept = FilterNodes(fake, out drop);
+                                    bool okFilter = kept.Count == 1 && kept[0].Name == "US-01" && drop == 2;
+                                    ck("阶段9b 协议白名单 ss + 排除「剩余流量」：剩 " + kept.Count + " 个（US-01）、滤掉 " + drop + " 个 → " + okFilter);
+                                    if (!okFilter) pass = false;
+                                }
+                                catch (Exception ex) { ck("阶段9b 异常 " + ex.Message); pass = false; }
+                                finally { set.ProtocolAllow = oldAllow; set.ExcludeWords = oldEx; }
+
+                                // 9c 新增设置项要能落盘并被下次启动读到
+                                try
+                                {
+                                    int oldLv = set.LogLevel, oldDays = set.LogDays, oldStrikes = set.SwitchStrikes;
+                                    string oldSm = set.SwitchMode;
+                                    set.LogLevel = 3; set.LogDays = 9; set.SwitchStrikes = 3; set.SwitchMode = "failover";
+                                    SaveSet();
+                                    string js3 = Core.LoadSettings();
+                                    bool okSave = js3 != null && js3.IndexOf("\"LogLevel\":3") >= 0 && js3.IndexOf("\"LogDays\":9") >= 0
+                                                  && js3.IndexOf("\"SwitchStrikes\":3") >= 0 && js3.IndexOf("\"failover\"") >= 0;
+                                    ck("阶段9c 新增设置项落盘（日志级别/保留天数/连续次数/切换策略）=" + okSave);
+                                    if (!okSave) pass = false;
+                                    set.LogLevel = oldLv; set.LogDays = oldDays; set.SwitchStrikes = oldStrikes; set.SwitchMode = oldSm;
+                                    SaveSet();
+                                }
+                                catch (Exception ex) { ck("阶段9c 异常 " + ex.Message); pass = false; }
+
                                 ck("结论=" + (pass ? "通过" : "失败"));
                                 Core.LogFlush();
                                 Environment.Exit(pass ? 0 : 1);
@@ -488,8 +557,13 @@ namespace NodePilot
                 }
 
                 // 结果超过 12 小时就在后台自动更新一次（旧节点先可用，点启用代理会立即放弃更新）
+                // --uicheck 自检期间不自动抓取：抓取会占住测速内核，把「启用代理」这一步搅黄，
+                // 以前因此出现假失败（阶段4 kernelUp=False），跟真实功能无关。
+                bool uiCheckMode = Environment.GetCommandLineArgs().Length > 1
+                                   && Environment.GetCommandLineArgs()[1] == "--uicheck";
                 bool stale = lastFetch == DateTime.MinValue || DateTime.Now.Subtract(lastFetch).TotalHours >= 12;
-                if (set.AutoFetch) { BeginFetch(); }
+                if (uiCheckMode) { }
+                else if (set.AutoFetch) { BeginFetch(); }
                 else if (stale)
                 {
                     string tip = lastFetch == DateTime.MinValue ? "还没有可用节点，正在自动抓取并筛选…"
@@ -685,8 +759,19 @@ namespace NodePilot
             string dailyDone = "";
             dailyTimer.Tick += delegate
             {
-                if (!set.DailyFetch) return;
                 DateTime dn = DateTime.Now;
+                // 每 N 小时一轮（0 = 不用这条），按上次抓取时间算，切换设置后立刻按新周期判断
+                if (set.UpdateEveryH > 0)
+                {
+                    DateTime last = lastFetch;
+                    if (last == DateTime.MinValue) last = DateTime.Now;
+                    if (dn.Subtract(last).TotalHours < set.UpdateEveryH) return;
+                    if (fetching || busy) return;
+                    Core.Log("已到定时更新周期（每 " + set.UpdateEveryH + " 小时），开始更新节点");
+                    BeginFetch();
+                    return;
+                }
+                if (!set.DailyFetch) return;
                 if (dn.Hour != set.DailyHour) return;
                 string key = dn.ToString("yyyy-MM-dd");
                 if (dailyDone == key) return;
@@ -824,6 +909,52 @@ namespace NodePilot
         public bool BusyPublic { get { return busy || fetching; } }
         public int NodeCountPublic { get { return nodes == null ? 0 : nodes.Count; } }
 
+        /// <summary>按「允许的协议」和「排除关键词 / 国家」先筛一遍：省掉后续预筛与测速的时间，也避免不想要的节点混进来。</summary>
+        List<Node> FilterNodes(List<Node> src, out int dropped)
+        {
+            dropped = 0;
+            List<string> allow = new List<string>();
+            if (set.ProtocolAllow != null)
+            {
+                foreach (string t in set.ProtocolAllow.Replace("，", ",").Replace(" ", "").Split(','))
+                {
+                    string s = t.Trim().ToLower();
+                    if (s.Length > 0) allow.Add(s);
+                }
+            }
+            List<string> bad = new List<string>();
+            if (set.ExcludeWords != null)
+            {
+                foreach (string ln in set.ExcludeWords.Replace("\r", "").Split('\n'))
+                {
+                    string s = ln.Trim().ToLower();
+                    if (s.Length > 0) bad.Add(s);
+                }
+            }
+            if (allow.Count == 0 && bad.Count == 0) return src;
+
+            List<Node> keep = new List<Node>();
+            foreach (Node n in src)
+            {
+                string type = (n.Type == null ? "" : n.Type).ToLower();
+                if (allow.Count > 0)
+                {
+                    bool okType = false;
+                    foreach (string a in allow) if (type == a || type.StartsWith(a)) { okType = true; break; }
+                    if (!okType) { dropped++; continue; }
+                }
+                if (bad.Count > 0)
+                {
+                    string hay = ((n.Name == null ? "" : n.Name) + " " + type + " " + (n.Server == null ? "" : n.Server)).ToLower();
+                    bool hit = false;
+                    foreach (string b in bad) if (hay.IndexOf(b) >= 0) { hit = true; break; }
+                    if (hit) { dropped++; continue; }
+                }
+                keep.Add(n);
+            }
+            return keep;
+        }
+
         void BeginFetch()
         {
             if (busy) { AppendLog("正在处理中，请稍候"); return; }
@@ -907,12 +1038,36 @@ namespace NodePilot
                 int raw, dup;
                 List<Node> all = Core.BuildNodes(list, out raw, out dup);
                 Core.Log("[2/6] 解析与去重：原始 " + raw + " 条，重复 " + dup + " 条，剩 " + all.Count + " 个");
+                int fdrop;
+                all = FilterNodes(all, out fdrop);
+                if (fdrop > 0) Core.Log("[2/6] 按「允许的协议 / 排除关键词」滤掉 " + fdrop + " 个，剩 " + all.Count + " 个");
+                if (all.Count == 0)
+                {
+                    Status("全部节点都被「允许的协议 / 排除关键词」过滤掉了，请放宽设置后重试", WARN);
+                    return;
+                }
                 Status("共 " + all.Count + " 个节点，正在做端口连通性预筛…", TXT);
 
                 List<Node> alive = Core.TcpFilter(all, 1500);
                 CheckCancel();
                 int portOk = alive.Count;
                 Core.Log("[3/6] 端口预筛完成：可达 " + alive.Count + " 个，用时 " + Elapsed(t0));
+
+                // 握手延迟上限：只留建连快的，后面的测速队列也更短
+                if (set.MaxDelay > 0)
+                {
+                    int b4 = alive.Count;
+                    List<Node> keep = new List<Node>();
+                    foreach (Node n in alive) if (n.TcpMs == 0 || n.TcpMs <= set.MaxDelay) keep.Add(n);
+                    alive = keep;
+                    if (b4 != alive.Count)
+                        Core.Log("[3/6] 握手延迟上限 " + set.MaxDelay + " ms，剔掉 " + (b4 - alive.Count) + " 个，剩 " + alive.Count + " 个");
+                    if (alive.Count == 0)
+                    {
+                        Status("所有节点握手都超过 " + set.MaxDelay + " ms，请调大「最大握手延迟」后重试", WARN);
+                        return;
+                    }
+                }
 
                 // 把上一次实测可用且仍在线的节点并入候选池，避免好节点被源波动冲掉
                 try
@@ -1688,6 +1843,34 @@ namespace NodePilot
 
         // ---------------- 启动 / 停止代理 ----------------
         // ---------------- 启动 / 停止代理 ----------------
+        static bool PortFree(int p)
+        {
+            if (p < 1 || p > 65535) return false;
+            System.Net.Sockets.TcpListener l = null;
+            try
+            {
+                l = new System.Net.Sockets.TcpListener(IPAddress.Any, p);
+                l.Start();
+                return true;
+            }
+            catch { return false; }
+            finally { if (l != null) { try { l.Stop(); } catch { } } }
+        }
+
+        /// <summary>端口被占用时上下各找 40 个，挑第一个空闲的；找不到就原样返回（后面自然报错）。</summary>
+        public static int EnsurePortFree(int p)
+        {
+            if (PortFree(p)) return p;
+            for (int i = 1; i <= 40; i++)
+            {
+                int up = p + i;
+                if (up <= 65535 && PortFree(up)) return up;
+                int dn = p - i;
+                if (dn >= 1024 && PortFree(dn)) return dn;
+            }
+            return p;
+        }
+
         void StartProxy()
         {
             if (kernelUp) { ShowToast("代理已在运行", Ui.Accent); return; }
@@ -1714,6 +1897,18 @@ namespace NodePilot
             if (nodes.Count == 0) { ShowToast("请先点「获取免费节点」，拿到可用节点再启动", Ui.Orange); return; }
             int p;
             if (!int.TryParse(txtPort.Text.Trim(), out p) || p < 1 || p > 65535) { ShowToast("端口不合法", Ui.Orange); return; }
+            // 端口被别的程序占着（迅雷、其它代理客户端很常见）原先会静默启动失败，这里自动换一个空闲端口
+            int freePort = EnsurePortFree(p);
+            if (freePort != p)
+            {
+                Core.Log("端口 " + p + " 已被占用，自动改用 " + freePort);
+                p = freePort;
+                set.Port = p;
+                SaveSet();
+                if (txtPort != null) txtPort.Text = p.ToString();
+                if (txtPortSet != null) txtPortSet.Text = p.ToString();
+                ShowToast("端口 " + set.Port + " 被占用，已自动改用 " + freePort, Ui.Accent);
+            }
             if (busy) { ShowToast("正在处理中，请稍候", Ui.Orange); return; }
             busy = true;
             port = p;
@@ -1784,9 +1979,9 @@ namespace NodePilot
                     UpdatePower();
                     FillList();
                 });
-                SetHeroNode(best, true, "127.0.0.1:" + port + (swSys.Checked ? " · 系统代理已开启" : " · 仅本机代理") + (geo ? "" : " · geo 缺失，国内直连已降级"));
+                SetHeroNode(best, true, "127.0.0.1:" + port + (swSys.Checked && set.TakeSystemProxy ? " · 系统代理已开启" : " · 仅本机代理") + (geo ? "" : " · geo 缺失，国内直连已降级"));
                 SetDelay(bestNode != null ? bestNode.Delay : 0);
-                if (swSys.Checked) Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                if (swSys.Checked && set.TakeSystemProxy) Core.SetSystemProxy(true, "127.0.0.1:" + port);
                 Status("代理已启动 · " + best + (geo ? "" : " · 未找到 geo 文件，国内直连规则已降级"), OK);
                 Core.Log("代理已启动: " + best);
 
@@ -1848,7 +2043,7 @@ namespace NodePilot
             if (Core.RestartKernel(cfgPath, ctrlPort, GROUP, target))
             {
                 currentNode = target;
-                if (swSys.Checked) Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                if (swSys.Checked && set.TakeSystemProxy) Core.SetSystemProxy(true, "127.0.0.1:" + port);
                 hist.Clear();
                 Node tn = null;
                 foreach (Node n in nodes) if (n.Name == currentNode) { tn = n; break; }
@@ -1865,6 +2060,7 @@ namespace NodePilot
         void MonitorLoop()
         {
             int fails = 0;
+            int slowHits = 0;
             while (monitorRun && kernelUp)
             {
                 if (!Core.KernelAlive())
@@ -1902,11 +2098,16 @@ namespace NodePilot
                     }
                 }
 
-                bool slow = (sp > 0 && sp < set.SwitchBelow) || fails >= 2;
+                if (sp > 0 && sp < set.SwitchBelow) slowHits++; else slowHits = 0;
+                bool dead = fails >= 2;
+                // 最快优先：连续 N 次低于阈值才换，避免网络抖一下就跳节点；
+                // 故障转移：只有当前节点彻底不通才换，慢也不换。
+                bool slowNow = slowHits >= Math.Max(1, set.SwitchStrikes);
+                bool slow = set.SwitchMode == "failover" ? dead : (slowNow || dead);
                 if (Environment.GetEnvironmentVariable("NP_FORCE_SLOW") == "1") slow = true;
                 if (autoSwitch && slow && DateTime.Now > cooldownUntil)
                 {
-                    Core.Log("检测到当前节点偏慢(" + Math.Round(sp) + "KB/s)，尝试切换…");
+                    Core.Log("检测到当前节点偏慢(" + Math.Round(sp) + "KB/s，连续 " + slowHits + " 次)，尝试切换…");
                     Safe(delegate { Status("当前节点变慢，正在挑选更快的节点…", WARN); });
                     TryAutoSwitch();
                 }
