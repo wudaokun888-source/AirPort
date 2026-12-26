@@ -229,7 +229,7 @@ namespace AirPort
     {
         public float[] Values = new float[0];
         public Color Line = Color.FromArgb(0, 122, 255);
-        public string Caption = "最近 40 次实测速度";
+        public string Caption = "最近 80 秒实时速度";
 
         public Spark()
         {
@@ -262,7 +262,7 @@ namespace AirPort
 
             if (Values == null || Values.Length < 2)
             {
-                Ui.TextCenter(g, "连接后显示实时速度", Ui.F(8.5f, false), Color.FromArgb(198, 198, 203),
+                Ui.TextCenter(g, "连接后显示实时速度曲线", Ui.F(8.5f, false), Color.FromArgb(198, 198, 203),
                     new RectangleF(padL, padT, cw, ch));
                 return;
             }
@@ -884,6 +884,99 @@ namespace AirPort
                 g.FillEllipse(sh, kr.X, kr.Y + 1.2f, kr.Width, kr.Height);
             using (SolidBrush wb = new SolidBrush(Color.White))
                 g.FillEllipse(wb, kr);
+        }
+    }
+
+    // ---------------- 音量式滑块 ----------------
+    [System.ComponentModel.DesignerCategory("Code")]
+    class HSlider : Control
+    {
+        int min = 0, max = 100, val = 50;
+        bool drag = false;
+
+        public event EventHandler ValueChanged;
+
+        public int Min { get { return min; } set { min = value; Invalidate(); } }
+        public int Max { get { return max; } set { max = value; Invalidate(); } }
+
+        public int Value
+        {
+            get { return val; }
+            set
+            {
+                int v = value;
+                if (v < min) v = min;
+                if (v > max) v = max;
+                if (v == val) { Invalidate(); return; }
+                val = v;
+                Invalidate();
+                if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+            }
+        }
+
+        public HSlider()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.CardBg;
+            Height = Ui.Z(30);
+            Cursor = Cursors.Hand;
+        }
+
+        float KnobR { get { return Math.Max(7f, Height * 0.30f); } }
+
+        void SetFromX(int x)
+        {
+            float r = KnobR;
+            float span = Width - r * 2;
+            if (span <= 1f) return;
+            float t = (x - r) / span;
+            if (t < 0f) t = 0f;
+            if (t > 1f) t = 1f;
+            Value = (int)Math.Round(min + (max - min) * t);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            drag = true;
+            SetFromX(e.X);
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (drag) SetFromX(e.X);
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            drag = false;
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Ui.Smooth(g);
+            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+
+            float r = KnobR;
+            float cy = Height / 2f;
+            float x0 = r, x1 = Width - r;
+            float t = max == min ? 0f : (float)(val - min) / (max - min);
+
+            RectangleF bg = new RectangleF(x0, cy - 2.5f, x1 - x0, 5f);
+            Ui.FillRound(g, bg, 2.5f, Color.FromArgb(229, 229, 234));
+
+            RectangleF fg = new RectangleF(x0, cy - 2.5f, Math.Max(5f, (x1 - x0) * t), 5f);
+            Ui.FillRound(g, fg, 2.5f, Ui.Accent);
+
+            float kx = x0 + (x1 - x0) * t;
+            RectangleF kr = new RectangleF(kx - r, cy - r, r * 2, r * 2);
+            using (SolidBrush sh = new SolidBrush(Color.FromArgb(30, 0, 0, 0)))
+                g.FillEllipse(sh, kr.X, kr.Y + 1.4f, kr.Width, kr.Height);
+            using (SolidBrush wb = new SolidBrush(Color.White)) g.FillEllipse(wb, kr);
+            using (Pen pen = new Pen(Color.FromArgb(224, 224, 228), 1f)) g.DrawEllipse(pen, kr);
         }
     }
 

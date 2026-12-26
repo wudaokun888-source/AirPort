@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -2066,6 +2066,85 @@ namespace AirPort
                 return true;
             }
             catch { return false; }
+        }
+
+        // ---------------- 系统代理守护进程 ----------------
+        // 主程序被强杀 / 崩溃 / 被安全软件结束进程时，进程退出事件根本来不及执行，
+        // 系统代理就永久停在 127.0.0.1:7896 这个已经没人监听的端口上——浏览器全部 ERR_PROXY_CONNECTION_FAILED，
+        // 360 断网急救箱也会一直报「浏览器配置异常」。所以代理一开就拉一个独立的小守护进程，
+        // 它只做一件事：盯着主进程，主进程一没，立刻把系统代理还原成原样。
+        static System.Diagnostics.Process guardProc = null;
+
+        public static bool PortListening(int port)
+        {
+            try
+            {
+                using (System.Net.Sockets.TcpClient c = new System.Net.Sockets.TcpClient())
+                {
+                    IAsyncResult ar = c.BeginConnect("127.0.0.1", port, null, null);
+                    bool ok = ar.AsyncWaitHandle.WaitOne(300) && c.Connected;
+                    try { c.EndConnect(ar); } catch { }
+                    return ok;
+                }
+            }
+            catch { return false; }
+        }
+
+        public static void SpawnProxyGuard(int parentPid, int port)
+        {
+            try
+            {
+                if (guardProc != null)
+                {
+                    try { if (!guardProc.HasExited) return; } catch { }
+                }
+                string exe = System.Windows.Forms.Application.ExecutablePath;
+                System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(exe,
+                    "--guard " + parentPid + " " + port);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WorkingDirectory = System.IO.Path.GetDirectoryName(exe);
+                guardProc = System.Diagnostics.Process.Start(psi);
+                Log("[guard] 系统代理守护进程已启动 pid=" + guardProc.Id + " 盯 " + parentPid + " 端口 " + port);
+            }
+            catch (Exception ex) { Log("[guard] 守护进程启动失败: " + ex.Message); }
+        }
+
+        public static void StopProxyGuard()
+        {
+            try { if (guardProc != null && !guardProc.HasExited) guardProc.Kill(); } catch { }
+            guardProc = null;
+        }
+
+        /// 守护进程主体：主进程活着就一直等；主进程没了就检查系统代理并还原
+        public static int GuardLoop(int parentPid, int port)
+        {
+            Log("[guard] 守护进程运行中，监控主进程 " + parentPid + " / 端口 " + port);
+            DateTime deadline = DateTime.Now.AddHours(12);
+            while (DateTime.Now < deadline)
+            {
+                Thread.Sleep(1200);
+                bool alive = false;
+                try
+                {
+                    System.Diagnostics.Process p = System.Diagnostics.Process.GetProcessById(parentPid);
+                    alive = !p.HasExited && p.ProcessName.ToLower().IndexOf("airport") >= 0;
+                }
+                catch { alive = false; }
+                if (alive) continue;
+
+                string srv;
+                bool points = SystemProxyPointsToLocal(out srv);
+                Log("[guard] 主进程已退出，系统代理指向本机=" + points + " server=" + (srv == null ? "" : srv));
+                if (points && !PortListening(port))
+                {
+                    RestoreSystemProxy();
+                    CleanProxyLeftover();
+                    Log("[guard] 已还原系统代理，避免整机断网");
+                }
+                return 0;
+            }
+            return 0;
         }
 
         public static void SaveSettings(string json)

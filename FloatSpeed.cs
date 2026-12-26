@@ -19,6 +19,10 @@ namespace AirPort
 
         public event EventHandler DragEnded;
         public event EventHandler HideRequested;
+        public event EventHandler SizeChangedByUser;
+
+        int boxW = 0, boxH = 0;      // 用户按 Alt 拖出来的宽高，0=按百分比算
+        bool resizing = false;
 
         public FloatSpeedForm()
         {
@@ -44,14 +48,22 @@ namespace AirPort
         /// <summary>按设置调整尺寸、透明度和文字颜色。</summary>
         public void ApplyLook(int sizePct, int opacityPct, Color txt)
         {
+            ApplyLook(sizePct, opacityPct, txt, 0, 0);
+        }
+
+        public void ApplyLook(int sizePct, int opacityPct, Color txt, int fixedW, int fixedH)
+        {
             txtColor = txt;
             if (sizePct < 70) sizePct = 70;
             if (sizePct > 160) sizePct = 160;
             double s = sizePct / 100.0;
             int w = (int)Math.Round(Ui.Z(156) * s);
             int h = (int)Math.Round(Ui.Z(62) * s);
+            boxW = fixedW; boxH = fixedH;
+            if (boxW > 0) w = boxW;
+            if (boxH > 0) h = boxH;
             if (w < 96) w = 96;
-            if (h < 46) h = 46;
+            if (h < 42) h = 42;
             if (Width != w || Height != h) Size = new Size(w, h);
             int o = opacityPct;
             if (o < 30) o = 30;
@@ -126,16 +138,39 @@ namespace AirPort
         {
             if (e.Button == MouseButtons.Left)
             {
-                dragging = true;
                 dragAt = Cursor.Position;
                 dragFrom = Location;
+                // 按住 Alt 拖动 = 调整大小，可以任意改宽窄（跟很多播放器一样）
+                if ((ModifierKeys & Keys.Alt) == Keys.Alt)
+                {
+                    resizing = true;
+                    dragW = Width;
+                    dragH = Height;
+                }
+                else
+                {
+                    dragging = true;
+                }
             }
             base.OnMouseDown(e);
         }
 
+        int dragW = 0, dragH = 0;
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            if (dragging)
+            if (resizing)
+            {
+                Point now = Cursor.Position;
+                int w = dragW + (now.X - dragAt.X);
+                int h = dragH + (now.Y - dragAt.Y);
+                if (w < 96) w = 96;
+                if (h < 42) h = 42;
+                if (w > 900) w = 900;
+                if (h > 420) h = 420;
+                Size = new Size(w, h);
+            }
+            else if (dragging)
             {
                 Point now = Cursor.Position;
                 Location = new Point(dragFrom.X + (now.X - dragAt.X), dragFrom.Y + (now.Y - dragAt.Y));
@@ -145,6 +180,13 @@ namespace AirPort
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
+            if (resizing)
+            {
+                resizing = false;
+                boxW = Width;
+                boxH = Height;
+                if (SizeChangedByUser != null) SizeChangedByUser(this, EventArgs.Empty);
+            }
             if (dragging)
             {
                 dragging = false;

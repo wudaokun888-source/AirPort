@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -995,6 +995,7 @@ namespace AirPort
             long lastD = -1, lastU = -1;
             DateTime lastT = DateTime.Now;
             double shown = 0;
+            int chartTick = 0;
             while (speedRun)
             {
                 long d, u;
@@ -1017,12 +1018,29 @@ namespace AirPort
                             Safe(delegate { SetHeroSpeed(Math.Round(v).ToString("0"), SpeedColor(v)); });
                             if (floatForm != null && floatForm.Visible) floatForm.SetSpeed(shown);
                         }
+                        // 每 2 秒往首页曲线上推一个采样点，40 个点正好覆盖最近 80 秒
+                        chartTick++;
+                        if (chartTick >= 5)
+                        {
+                            chartTick = 0;
+                            double cv = shown;
+                            Safe(delegate { PushPoint(cv); });
+                        }
                     }
                     lastD = d; lastU = u; lastT = now;
                 }
                 Thread.Sleep(400);
             }
             lastLiveSpeed = 0;
+        }
+
+        /// <summary>给首页速度曲线追加一个采样点（只追加，不重排布局）</summary>
+        void PushPoint(double kb)
+        {
+            if (hist.Count >= 40) hist.RemoveAt(0);
+            hist.Add((float)Math.Max(0, kb));
+            spark.Values = hist.ToArray();
+            spark.Invalidate();
         }
 
         void StartSpeedLoop()
@@ -1072,8 +1090,16 @@ namespace AirPort
                         ApplyFloatUi();
                         ApplySetToUI();
                     };
+                    floatForm.SizeChangedByUser += delegate
+                    {
+                        set.FloatW = floatForm.Width;
+                        set.FloatH = floatForm.Height;
+                        set.FloatX = floatForm.Left;
+                        set.FloatY = floatForm.Top;
+                        SaveSet();
+                    };
                 }
-                floatForm.ApplyLook(set.FloatSize, set.FloatOpacity, ParseColor(set.FloatColor, Color.White));
+                floatForm.ApplyLook(set.FloatSize, set.FloatOpacity, ParseColor(set.FloatColor, Color.White), set.FloatW, set.FloatH);
                 Point want = new Point(set.FloatX, set.FloatY);
                 bool bad = want.X <= -5000 || want.Y <= -5000 || want.X < -Width || want.Y > Screen.PrimaryScreen.WorkingArea.Bottom - 20
                            || want.X > Screen.PrimaryScreen.WorkingArea.Right - 20 || want.Y < -40;
@@ -2373,7 +2399,12 @@ namespace AirPort
                 });
                 SetHeroNode(best, true, "127.0.0.1:" + port + (swSys.Checked && set.TakeSystemProxy ? " · 系统代理已开启" : " · 仅本机代理"));
                 SetDelay(bestNode != null ? bestNode.Delay : 0);
-                if (swSys.Checked && set.TakeSystemProxy) Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                if (swSys.Checked && set.TakeSystemProxy)
+                {
+                    Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                    // 系统代理一开就上守护进程：主程序被强杀/崩溃时由它把代理还原，避免整机断网
+                    Core.SpawnProxyGuard(System.Diagnostics.Process.GetCurrentProcess().Id, port);
+                }
                 Status("代理已启动 · " + best, OK);
                 Core.Log("代理已启动: " + best);
 
@@ -2417,6 +2448,7 @@ namespace AirPort
 
             // 不管之前勾没勾，只要系统代理还指着本机就还原，避免"停了代理就上不了网"
             try { Core.RestoreSystemProxy(); } catch { }
+            try { Core.StopProxyGuard(); } catch { }
             Thread t = new Thread(delegate()
             {
                 try { Core.StopMainKernel(); } catch { }
@@ -2440,7 +2472,12 @@ namespace AirPort
             if (Core.RestartKernel(cfgPath, ctrlPort, GROUP, target))
             {
                 currentNode = target;
-                if (swSys.Checked && set.TakeSystemProxy) Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                if (swSys.Checked && set.TakeSystemProxy)
+                {
+                    Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                    // 系统代理一开就上守护进程：主程序被强杀/崩溃时由它把代理还原，避免整机断网
+                    Core.SpawnProxyGuard(System.Diagnostics.Process.GetCurrentProcess().Id, port);
+                }
                 hist.Clear();
                 Node tn = null;
                 foreach (Node n in nodes) if (n.Name == currentNode) { tn = n; break; }
@@ -2480,7 +2517,7 @@ namespace AirPort
                 double sp = Core.MeasureSpeed(port, 700 * 1024, 9000, out err, 0);
                 probingSpeed = false;
                 if (sp <= 0) fails++; else fails = 0;
-                PushSpeed(sp);
+                // 曲线现在由实时采样线程逐点喂，这里不再重复写，避免测速那一秒顶出一根尖刺
                 lastFails = fails;
                 tickCount++;
                 if (tickCount % 3 == 0 && kernelUp)
@@ -2752,6 +2789,15 @@ namespace AirPort
                 return DownloadCheck(args[1]);
             if (args.Length > 0 && args[0] == "--proxyfetch")
                 return ProxyDuringFetchTest();
+            // --guard <主进程pid> <端口>：系统代理守护进程，主进程被强杀时负责还原代理
+            if (args.Length > 2 && args[0] == "--guard")
+            {
+                int gpid = 0, gport = 0;
+                int.TryParse(args[1], out gpid);
+                int.TryParse(args[2], out gport);
+                if (gpid > 0 && gport > 0) return Core.GuardLoop(gpid, gport);
+                return 0;
+            }
 
             // 单实例：两个 AirPort 同时跑会互相把对方的测速内核当「残留」杀掉，测速必然全失败
             if (args.Length == 0)

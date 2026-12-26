@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -21,7 +21,7 @@ namespace AirPort
     static class Updater
     {
         public const string Repo = "wudaokun888-source/AirPort";
-        public const string Version = "1.26";
+        public const string Version = "1.27";
         public const string PageUrl = "https://github.com/" + Repo + "/releases";
 
         /// <summary>GitHub 加速镜像，空串代表直连。顺序不重要：下载前会先并发试一遍，按实测速度排。</summary>

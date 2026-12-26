@@ -57,6 +57,8 @@ namespace AirPort
             public string FloatColor = "#FFFFFF"; // 悬浮窗文字颜色
             public int FloatX = -10000;         // 上次位置（-10000 = 没存过）
             public int FloatY = -10000;
+            public int FloatW = 0;              // Alt+拖动改过宽高后记下来，0 = 按大小百分比算
+            public int FloatH = 0;
             // ---- 诊断 ----
             public int LogLevel = 2;          // 1 精简 / 2 标准 / 3 详细（带毫秒）
             public int LogDays = 7;           // 日志文件保留天数
@@ -492,10 +494,42 @@ namespace AirPort
             AddSw(4, "悬浮速度窗（置顶小窗显示实时速度）", false,
                   delegate { return set.FloatSpeed; }, delegate(bool v) { set.FloatSpeed = v; },
                   "悬浮 悬浮窗 速度 实时 小窗 浮条");
-            AddNum(4, "悬浮窗透明度", "%", 88, 30, 100,
-                   delegate { return set.FloatOpacity; }, delegate(int v) { set.FloatOpacity = v; }, "透明度 悬浮 不透明 变淡");
-            AddNum(4, "悬浮窗大小", "%", 100, 70, 160,
-                   delegate { return set.FloatSize; }, delegate(int v) { set.FloatSize = v; }, "大小 缩放 悬浮 尺寸");
+
+            lbFloatOp = Mk("88%", 9f, true, Ui.Txt);
+            lbFloatOp.TextAlign = ContentAlignment.MiddleRight;
+            slFloatOp = new HSlider();
+            slFloatOp.Min = 30; slFloatOp.Max = 100;
+            slFloatOp.ValueChanged += delegate
+            {
+                lbFloatOp.Text = slFloatOp.Value + "%";
+                set.FloatOpacity = slFloatOp.Value;
+                AutoApply();
+            };
+            AddCustom(4, "悬浮窗透明度", 34, delegate(int x, int y, int w)
+            {
+                int lw = Z(56);
+                slFloatOp.SetBounds(x, y, Math.Max(Z(120), w - lw - Z(8)), Z(30));
+                lbFloatOp.SetBounds(x + w - lw, y + Z(3), lw, Z(24));
+            }, "透明度 悬浮 不透明 变淡 滑块", slFloatOp, lbFloatOp);
+
+            lbFloatSz = Mk("100%", 9f, true, Ui.Txt);
+            lbFloatSz.TextAlign = ContentAlignment.MiddleRight;
+            slFloatSz = new HSlider();
+            slFloatSz.Min = 70; slFloatSz.Max = 160;
+            slFloatSz.ValueChanged += delegate
+            {
+                lbFloatSz.Text = slFloatSz.Value + "%";
+                set.FloatSize = slFloatSz.Value;
+                set.FloatW = 0; set.FloatH = 0;    // 改了大小时清掉手动拖出来的宽高
+                AutoApply();
+            };
+            AddCustom(4, "悬浮窗大小", 34, delegate(int x, int y, int w)
+            {
+                int lw = Z(56);
+                slFloatSz.SetBounds(x, y, Math.Max(Z(120), w - lw - Z(8)), Z(30));
+                lbFloatSz.SetBounds(x + w - lw, y + Z(3), lw, Z(24));
+            }, "大小 缩放 悬浮 尺寸 滑块", slFloatSz, lbFloatSz);
+
 
             btnFloatC1 = FloatColorPill("白", "#FFFFFF");
             btnFloatC2 = FloatColorPill("蓝", "#4DA3FF");
@@ -747,6 +781,8 @@ namespace AirPort
 
         // ---- 悬浮窗文字颜色 ----
         PillButton btnFloatC1, btnFloatC2, btnFloatC3, btnFloatC4, btnFloatC5;
+        HSlider slFloatOp, slFloatSz;
+        Label lbFloatOp, lbFloatSz;
 
         PillButton FloatColorPill(string text, string hex)
         {
@@ -1017,6 +1053,10 @@ namespace AirPort
                 UpdateSwitchButtons();
                 UpdateLogButtons();
                 UpdateFloatColorButtons();
+                if (slFloatOp != null) slFloatOp.Value = set.FloatOpacity;
+                if (lbFloatOp != null) lbFloatOp.Text = set.FloatOpacity + "%";
+                if (slFloatSz != null) slFloatSz.Value = set.FloatSize;
+                if (lbFloatSz != null) lbFloatSz.Text = set.FloatSize + "%";
                 UpdateLanAddr();
                 UpdateKernelInfo();
                 if (swBoot != null && swBoot.Checked != set.AutoStart) swBoot.Checked = set.AutoStart;

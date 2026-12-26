@@ -35,7 +35,7 @@ namespace AirPort
             spark = new Spark();
             cardHero.Controls.Add(spark);
 
-            lbSparkCap = Mk("最近 40 次实测速度", 8.5f, false, Ui.Sub2);
+            lbSparkCap = Mk("最近 80 秒实时速度", 8.5f, false, Ui.Sub2);
             cardHero.Controls.Add(lbSparkCap);
 
             cardS1 = new Card(); cardS1.Radius = 14f; cardS1.UseShadow = false;
@@ -43,8 +43,8 @@ namespace AirPort
             cardS3 = new Card(); cardS3.Radius = 14f; cardS3.UseShadow = false;
             Controls.Add(cardS1); Controls.Add(cardS2); Controls.Add(cardS3);
 
-            lbS1Cap = Mk("当前延迟", 8.5f, false, Ui.Sub); lbS1Val = Mk("—", 18f, true, Ui.Txt);
-            lbS2Cap = Mk("已连接时长", 8.5f, false, Ui.Sub); lbS2Val = Mk("—", 18f, true, Ui.Txt);
+            lbS1Cap = Mk("当前延迟", 8.5f, false, Ui.Sub); lbS1Val = Mk("未连接", 18f, true, Ui.Sub2);
+            lbS2Cap = Mk("已连接时长", 8.5f, false, Ui.Sub); lbS2Val = Mk("未连接", 18f, true, Ui.Sub2);
             lbS3Cap = Mk("可用节点", 8.5f, false, Ui.Sub); lbS3Val = Mk("0", 18f, true, Ui.Txt);
             cardS1.Controls.Add(lbS1Cap); cardS1.Controls.Add(lbS1Val);
             cardS2.Controls.Add(lbS2Cap); cardS2.Controls.Add(lbS2Val);
@@ -119,8 +119,17 @@ namespace AirPort
                 lbS2Val.Text = ts.TotalHours >= 1
                     ? ((int)ts.TotalHours).ToString("00") + ":" + ts.Minutes.ToString("00") + ":" + ts.Seconds.ToString("00")
                     : ((int)ts.TotalMinutes).ToString("00") + ":" + ts.Seconds.ToString("00");
+                lbS2Val.ForeColor = Ui.Txt;
+                if (curDelay > 0) { lbS1Val.Text = curDelay + " ms"; lbS1Val.ForeColor = Ui.Txt; }
+                else { lbS1Val.Text = "检测中"; lbS1Val.ForeColor = Ui.Sub; }
             }
-            else lbS2Val.Text = "未连接";
+            else
+            {
+                lbS2Val.Text = "未连接";
+                lbS2Val.ForeColor = Ui.Sub2;
+                lbS1Val.Text = "未连接";
+                lbS1Val.ForeColor = Ui.Sub2;
+            }
             lbS3Val.Text = nodes.Count.ToString();
         }
 
@@ -140,8 +149,9 @@ namespace AirPort
             curDelay = ms;
             Safe(delegate
             {
-                if (ms > 0) lbS1Val.Text = ms + " ms";
-                else lbS1Val.Text = kernelUp ? "检测中" : "未连接";
+                if (ms > 0) { lbS1Val.Text = ms + " ms"; lbS1Val.ForeColor = Ui.Txt; }
+                else if (kernelUp) { lbS1Val.Text = "检测中"; lbS1Val.ForeColor = Ui.Sub; }
+                else { lbS1Val.Text = "未连接"; lbS1Val.ForeColor = Ui.Sub2; }
             });
         }
 
