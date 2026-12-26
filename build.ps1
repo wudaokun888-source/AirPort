@@ -10,8 +10,26 @@ $refs = @('System.dll','System.Core.dll','System.Windows.Forms.dll','System.Draw
         ForEach-Object { "/r:$fw\$_" }
 
 # MakeIcon.cs 是单独生成 app.ico 的小工具，自带 Main，不能一起编进主程序
-$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs') |
+$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs') |
        ForEach-Object { Join-Path $here $_ }
+
+# 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
+$ver = '1.22'
+$objDir = Join-Path $here 'obj'
+New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+$asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
+@"
+using System.Reflection;
+[assembly: AssemblyTitle("AirPort")]
+[assembly: AssemblyProduct("AirPort")]
+[assembly: AssemblyCompany("凯迪小拉克")]
+[assembly: AssemblyDescription("AirPort $ver · 免费节点测速与本地代理客户端")]
+[assembly: AssemblyCopyright("Copyright © 凯迪小拉克")]
+[assembly: AssemblyVersion("$ver.0.0")]
+[assembly: AssemblyFileVersion("$ver.0.0")]
+[assembly: AssemblyInformationalVersion("$ver")]
+"@ | Set-Content -Path $asmInfo -Encoding UTF8
+$src = @($asmInfo) + $src
 
 $res = @()
 $gz = Join-Path $here 'mihomo.exe.gz'

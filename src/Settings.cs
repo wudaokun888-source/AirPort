@@ -524,6 +524,144 @@ namespace AirPort
             {
                 lbKernel.SetBounds(x, y, w, 90);
             }, "内核 内核版本 配置 路径 状态 运行", lbKernel);
+
+            // 版本与更新：和安卓一样，直连/反代/atom 都问一遍，问不到就说清原因
+            btnCheckUpd = new PillButton();
+            btnCheckUpd.Text = "检查更新";
+            btnCheckUpd.Style = PillButton.Kind.Tinted;
+            btnCheckUpd.Small = true;
+            btnCheckUpd.Radius = 10f;
+            btnCheckUpd.Click += delegate { CheckUpdateClicked(); };
+
+            lbVerUpd = Mk("当前 " + Updater.Version + "（电脑端）", 8.5f, false, Ui.Sub);
+
+            AddCustom(4, "版本与更新", 44, delegate(int x, int y, int w)
+            {
+                btnCheckUpd.SetBounds(x, y, 108, 32);
+                lbVerUpd.SetBounds(x + 116, y + 8, Math.Max(120, w - 116), 20);
+            }, "更新 版本 检查 升级 新版本 下载 重新启动", btnCheckUpd, lbVerUpd);
+        }
+
+        // ---------------- 检查更新 ----------------
+        Label lbVerUpd;
+        PillButton btnCheckUpd;
+        bool checkingUpdate = false;
+
+        bool updatingNow = false;
+
+        void CheckUpdateClicked()
+        {
+            if (checkingUpdate || updatingNow) { ShowToast("正在处理更新，稍等一下", Ui.Orange); return; }
+            checkingUpdate = true;
+            btnCheckUpd.Enabled = false;
+            lbVerUpd.Text = "正在检查…";
+            Core.Log("==== 检查更新 ====");
+            Thread t = new Thread(delegate()
+            {
+                string why = "";
+                string v = "";
+                try { v = Updater.Check(out why); }
+                catch (Exception ex) { why = ex.Message; }
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        checkingUpdate = false;
+                        btnCheckUpd.Enabled = true;
+                        if (v.Length == 0)
+                        {
+                            Core.Log("检查更新失败：" + why);
+                            lbVerUpd.Text = "检查失败：" + why;
+                            if (MessageBox.Show(this, "检查更新失败：" + why + "\n\n要打开发布页手动看看吗？",
+                                    "AirPort 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                            {
+                                try { System.Diagnostics.Process.Start(Updater.PageUrl); } catch { }
+                            }
+                            return;
+                        }
+                        Core.Log("线上最新电脑端版本：" + v + "，当前 " + Updater.Version);
+                        if (!Updater.IsNewer(v, Updater.Version))
+                        {
+                            lbVerUpd.Text = "已是最新（线上 " + v + "）";
+                            ShowToast("已是最新版本 " + Updater.Version, Ui.Green);
+                            return;
+                        }
+                        lbVerUpd.Text = "发现新版本 " + v;
+                        if (MessageBox.Show(this,
+                                "发现电脑端新版本 " + v + "（当前 " + Updater.Version + "）。\n\n" +
+                                "下载完成后会替换当前程序并自动重启，设置与节点都保留。\n现在更新？",
+                                "AirPort 更新", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+                        RunUpdateDownload(v);
+                    });
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void RunUpdateDownload(string v)
+        {
+            updatingNow = true;
+            Updater.UpdateForm f = new Updater.UpdateForm(v);
+            Thread t = new Thread(delegate()
+            {
+                Action<int, string> prog = delegate(int p, string msg)
+                {
+                    try
+                    {
+                        f.BeginInvoke((Action)delegate
+                        {
+                            f.Bar.Value = Math.Max(0, Math.Min(100, p));
+                            f.Tip.Text = msg;
+                        });
+                    }
+                    catch { }
+                };
+                Func<bool> canc = delegate { return f.Cancelled; };
+                string why = "";
+                string file = null;
+                try { file = Updater.Download(v, prog, canc, out why); }
+                catch (Exception ex) { why = ex.Message; }
+                try
+                {
+                    f.BeginInvoke((Action)delegate
+                    {
+                        updatingNow = false;
+                        try { f.DialogResult = DialogResult.OK; f.Close(); } catch { }
+                        if (file == null)
+                        {
+                            if (why == "已取消")
+                            {
+                                lbVerUpd.Text = "已取消更新";
+                                return;
+                            }
+                            Core.Log("下载新版本失败：" + why);
+                            lbVerUpd.Text = "下载失败：" + why;
+                            if (MessageBox.Show(this, "下载失败：" + why + "\n\n要打开发布页手动下载吗？",
+                                    "AirPort 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                            {
+                                try { System.Diagnostics.Process.Start(Updater.PageUrl); } catch { }
+                            }
+                            return;
+                        }
+                        string err = "";
+                        if (!Updater.InstallAndRestart(file, out err))
+                        {
+                            lbVerUpd.Text = "更新失败：" + err;
+                            MessageBox.Show(this, "替换程序失败：" + err + "\n\n新版本已经下到：" + file + "\n可以手动拷过去覆盖。",
+                                "AirPort 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return;
+                        }
+                        Core.Log("准备重启完成更新到 " + v);
+                        Application.Exit();
+                    });
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
+            f.ShowDialog(this);
         }
 
         PillButton btnSMMode1, btnSMMode2;
