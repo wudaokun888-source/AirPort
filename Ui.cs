@@ -1101,6 +1101,8 @@ namespace AirPort
             public bool Current;
             public int State;      // 0 正常 · 1 正在测速 · 2 失效
             public bool Auto;      // 自动选择（虚拟行，跟随最快节点）
+            public bool Ignored;   // 被用户右键忽略：不参与自动选择
+            public int WebOK = -1; // 网页连通性：>0 能打开常见站点，0 打不开
         }
 
         List<Row> rows = new List<Row>();
@@ -1108,6 +1110,7 @@ namespace AirPort
         float appearT = 1f;
         Timer anim;
         public event EventHandler RowActivated;
+        public event EventHandler RowRightClicked;   // 右键某一行（忽略/删除节点）
 
         public int RowHeight = 56;
 
@@ -1158,6 +1161,16 @@ namespace AirPort
         protected override void OnMouseDown(MouseEventArgs e)
         {
             int idx = (e.Y + scroll) / RowHeight;
+            if (e.Button == MouseButtons.Right)
+            {
+                if (idx >= 0 && idx < rows.Count && !rows[idx].Auto)
+                {
+                    selected = idx;
+                    Invalidate();
+                    if (RowRightClicked != null) RowRightClicked(this, EventArgs.Empty);
+                }
+                return;
+            }
             if (idx >= 0 && idx < rows.Count && rows[idx].Auto)
             {
                 selected = idx;
@@ -1254,6 +1267,7 @@ namespace AirPort
 
                 float tx = rowRect.X + 28;
                 Color nameCol = r.State == 2 ? Color.FromArgb((int)(alpha * 0.55f), Ui.Txt) : Color.FromArgb(alpha, Ui.Txt);
+                if (r.Ignored) nameCol = Color.FromArgb((int)(alpha * 0.42f), 130, 134, 142);
                 // 国家（大字加粗）> 城市（小一号浅色）> 节点代号（浅灰），三级层次一眼能分出主次
                 if (r.Region != null && r.Region.Length > 0)
                 {
@@ -1273,6 +1287,21 @@ namespace AirPort
                 }
                 Ui.Text(g, r.Type + " · " + r.Server + ":" + r.Port, fSub,
                     Color.FromArgb(alpha, Ui.Sub), tx, y + 31);
+
+                // 状态小标签：已忽略（不参与自动选择）/ 网页打不开（测速再快也不用）
+                if (r.Ignored || r.WebOK == 0)
+                {
+                    string tag = r.Ignored ? "已忽略" : "网页打不开";
+                    Color tc = r.Ignored ? Ui.Sub2 : Ui.Red;
+                    float sw0 = g.MeasureString(r.Type + " · " + r.Server + ":" + r.Port, fSub).Width;
+                    float cw = g.MeasureString(tag, fSub).Width + 10;
+                    RectangleF chip = new RectangleF(tx + sw0 + 9, y + 30, cw, 16);
+                    if (chip.Right < rowRect.Right - 96)
+                    {
+                        Ui.FillRound(g, chip, 4f, Color.FromArgb((int)(alpha * (r.Ignored ? 0.10f : 0.13f)), tc));
+                        Ui.Text(g, tag, fSub, Color.FromArgb((int)(alpha * 0.95f), tc), chip.X + 5, chip.Y + 1);
+                    }
+                }
 
                 // 右侧速度 / 测速中 / 失效
                 float right = rowRect.Right - 14;

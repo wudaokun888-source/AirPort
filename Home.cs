@@ -170,6 +170,9 @@ namespace AirPort
                 if (sortMode == 0)
                     copy.Sort(delegate(Node a, Node b)
                     {
+                        // 先按「能不能用」分层：网页打不开 / 被右键忽略的统一沉到列表底部
+                        int ta = RankOf(a), tb = RankOf(b);
+                        if (ta != tb) return ta.CompareTo(tb);
                         int pa = CountryOf(a) == prefer ? 0 : 1;
                         int pb = CountryOf(b) == prefer ? 0 : 1;
                         if (pa != pb) return pa.CompareTo(pb);
@@ -178,6 +181,8 @@ namespace AirPort
                 else
                     copy.Sort(delegate(Node a, Node b)
                     {
+                        int ta = RankOf(a), tb = RankOf(b);
+                        if (ta != tb) return ta.CompareTo(tb);
                         int pa = CountryOf(a) == prefer ? 0 : 1;
                         int pb = CountryOf(b) == prefer ? 0 : 1;
                         if (pa != pb) return pa.CompareTo(pb);
@@ -188,10 +193,17 @@ namespace AirPort
                 return copy;
             }
             if (sortMode == 0)
-                copy.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
+                copy.Sort(delegate(Node a, Node b)
+                {
+                    int ta = RankOf(a), tb = RankOf(b);
+                    if (ta != tb) return ta.CompareTo(tb);
+                    return b.SpeedKB.CompareTo(a.SpeedKB);
+                });
             else
                 copy.Sort(delegate(Node a, Node b)
                 {
+                    int ta = RankOf(a), tb = RankOf(b);
+                    if (ta != tb) return ta.CompareTo(tb);
                     int da = a.Delay <= 0 ? 99999 : a.Delay;
                     int db = b.Delay <= 0 ? 99999 : b.Delay;
                     return da.CompareTo(db);

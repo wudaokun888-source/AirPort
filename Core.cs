@@ -24,6 +24,7 @@ namespace AirPort
         public double SpeedKB = 0;
         public bool Alive = false;
         public int TcpMs = 0;      // TCP 建连耗时（端口预筛时测到，用来优先测最可能活的节点）
+        public int WebOK = -1;     // 网页连通性校验：>0 能打开常见站点，0 打不开（测速再快也没用），-1 未测
 
         public string Key { get { return Type + "|" + Server + "|" + Port; } }
     }
@@ -1555,6 +1556,48 @@ namespace AirPort
             catch { }
             return -1;
         }
+        // ---------------- 网页连通性（能打开网站才算真可用） ----------------
+        // 有些节点 CDN 大文件能跑满速，普通网站却打不开（上游半通/证书错/分流坏），
+        // 只看测速会把它排成第一。这里拿三个 generate_204 各探一次，通一个就算能上网。
+        public static int MeasureWeb(int proxyPort, int timeoutMs)
+        {
+            string[] urls = new string[] {
+                "https://www.gstatic.com/generate_204",
+                "https://cp.cloudflare.com/generate_204",
+                "https://www.youtube.com/generate_204"
+            };
+            int ok = 0;
+            Stopwatch all = Stopwatch.StartNew();
+            foreach (string u in urls)
+            {
+                if (all.ElapsedMilliseconds >= timeoutMs) break;
+                int left = (int)Math.Max(1200, timeoutMs - all.ElapsedMilliseconds);
+                try
+                {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(u);
+                    req.Proxy = new WebProxy("http://127.0.0.1:" + proxyPort);
+                    req.Timeout = Math.Min(left, 2600);
+                    req.ReadWriteTimeout = Math.Min(left, 2600);
+                    req.UserAgent = "Mozilla/5.0 AirPort/1.22";
+                    req.KeepAlive = false;
+                    req.AllowAutoRedirect = false;
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        int sc = (int)resp.StatusCode;
+                        if (sc >= 200 && sc < 400) ok++;
+                    }
+                }
+                catch (WebException we)
+                {
+                    // 403/404 也说明「能出网」，只是那个域名被挡
+                    HttpWebResponse he = we.Response as HttpWebResponse;
+                    if (he != null) { try { if ((int)he.StatusCode > 0) ok++; } catch { } }
+                }
+                catch { }
+            }
+            return ok;
+        }
+
         // ---------------- 测速 ----------------
         public static double MeasureSpeed(int proxyPort, long bytes, int timeoutMs, out string err)
         {

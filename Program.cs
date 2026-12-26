@@ -337,6 +337,7 @@ namespace AirPort
 
             nodeList = new NodeList();
             nodeList.RowActivated += delegate { ManualSwitch(); };
+            nodeList.RowRightClicked += delegate { ShowNodeMenu(); };
             cardList.Controls.Add(nodeList);
 
             // 日志卡
@@ -403,6 +404,7 @@ namespace AirPort
                 LayoutAll();
                 Opacity = 0.2;
                 fadeTimer.Start();
+                LoadIgnoreSet();              // 右键忽略过的节点，跨启动记住
                 LoadLastResult();
                 LoadSet();
                 // 「优先连接地区」不跨启动保留：每次打开都回到第一项「不限 · 全球最快」
@@ -1542,6 +1544,13 @@ namespace AirPort
                         string err3;
                         double sp2 = Core.MeasureSpeedMulti(spPorts[0], 2, 6 * 1024 * 1024, 6500, out err3);
                         if (sp2 > 0) n.SpeedKB = sp2;
+                        // 精测的节点再验一次「网页真能打开」：只测速会出现「速度最高但网站打不开」的假好节点
+                        if (sp2 > 0)
+                        {
+                            int wok = Core.MeasureWeb(spPorts[0], 2600);
+                            n.WebOK = wok > 0 ? wok : 0;
+                            if (wok == 0) Core.Log("  精测 " + Ui.Clean(n.Name) + "：" + Math.Round(sp2) + " KB/s 但网页打不开（自动选择会跳过）");
+                        }
                         precise.Add(n);
                         // 精测结果比当前保留列表里最慢的还快，就顶掉最慢的那个；否则不占名额
                         bool kicked = false;
@@ -1604,7 +1613,13 @@ namespace AirPort
                 }
                 if (lowCnt > 0) Core.Log("快节点不足 " + target + " 个，补入次快/仅握手可用节点 " + lowCnt + " 个，共 " + fast.Count + " 个");
                 if (fast.Count == 0) { Status("没有节点通过真实测速，请稍后重试", WARN); return; }
-                fast.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
+                // 排序：能打开网页/未验证的在前 → 打不开的沉底；同一档里按速度。右键忽略的排最后。
+                fast.Sort(delegate(Node a, Node b)
+                {
+                    int ra = RankOf(a), rb = RankOf(b);
+                    if (ra != rb) return ra.CompareTo(rb);
+                    return b.SpeedKB.CompareTo(a.SpeedKB);
+                });
                 if (fast.Count > set.MaxKeep) fast.RemoveRange(set.MaxKeep, fast.Count - set.MaxKeep);
 
                 // 节点名在开测之前就按国家打过标（测速内核里用的也是这套名字），这里只把号码收拢成 01、02…，
@@ -2145,6 +2160,139 @@ namespace AirPort
             return char.ConvertFromUtf32(a) + char.ConvertFromUtf32(b);
         }
 
+        // ---------------- 忽略节点（右键）与网页可用性排序 ----------------
+        // 有些节点测速能跑很高，但网页根本打不开（CDN 大文件能下去、普通站点被墙/证书错/上游半通）。
+        // 自动选择只认速度就会挑到这种，所以：① 自动给出「网页打不开」标记，② 允许右键手动忽略，
+        // 两者都不再参与自动选择，排序时也沉到列表底部。
+        readonly HashSet<string> ignoredKeys = new HashSet<string>();
+
+        static string KeyOf(Node n) { return n.Type + "|" + n.Server + "|" + n.Port; }
+
+        string IgnoreFile() { return Path.Combine(Core.DataDir, "ignored.txt"); }
+
+        void LoadIgnoreSet()
+        {
+            try
+            {
+                ignoredKeys.Clear();
+                string p = IgnoreFile();
+                if (!File.Exists(p)) return;
+                foreach (string s in File.ReadAllLines(p))
+                {
+                    string t = s.Trim();
+                    if (t.Length > 0 && !t.StartsWith("#")) ignoredKeys.Add(t);
+                }
+                Core.Log("载入忽略节点 " + ignoredKeys.Count + " 个");
+            }
+            catch (Exception ex) { Core.Log("载入忽略列表失败: " + ex.Message); }
+        }
+
+        void SaveIgnoreSet()
+        {
+            try
+            {
+                List<string> all = new List<string>(ignoredKeys);
+                all.Sort();
+                File.WriteAllLines(IgnoreFile(), all.ToArray(), new UTF8Encoding(false));
+            }
+            catch (Exception ex) { Core.Log("写入忽略列表失败: " + ex.Message); }
+        }
+
+        // 排序权重：能上网的在前，被忽略/上不了网的沉底（0 正常 · 1 已忽略 · 2 网页打不开 · 3 既忽略又打不开）
+        int RankOf(Node n)
+        {
+            bool ign = ignoredKeys.Contains(KeyOf(n));
+            if (n.WebOK == 0) return ign ? 3 : 2;
+            return ign ? 1 : 0;
+        }
+
+        void ShowNodeMenu()
+        {
+            NodeList.Row row = nodeList.SelectedRow;
+            if (row == null || row.Auto) return;
+            Node nd = null;
+            foreach (Node n in nodes)
+                if (n.Type == row.Type && n.Server == row.Server && n.Port == row.Port) { nd = n; break; }
+            if (nd == null) return;
+
+            string key = KeyOf(nd);
+            bool ign = ignoredKeys.Contains(key);
+            Node target = nd;
+            MenuPopup m = new MenuPopup();
+            m.Add(ign ? "取消忽略" : "忽略这个节点",
+                  ign ? "恢复参与自动选择" : "不参与自动选择",
+                  ign ? Ui.Sub2 : Ui.Orange, false,
+                  delegate
+                  {
+                      if (ignoredKeys.Contains(key)) ignoredKeys.Remove(key);
+                      else ignoredKeys.Add(key);
+                      SaveIgnoreSet();
+                      FillList();
+                      if (autoSwitch) ApplyAutoSelect();
+                      ShowToast(ignoredKeys.Contains(key) ? "已忽略 " + Ui.Clean(target.Name) : "已恢复 " + Ui.Clean(target.Name), Ui.Accent);
+                  });
+            m.Add("重新测速", "单测速度+网页", Ui.Accent, false,
+                  delegate { TestOneNode(target); });
+            m.Sep();
+            m.Add("复制节点名称", null, Color.Empty, false,
+                  delegate
+                  {
+                      try { Clipboard.SetText(target.Name); ShowToast("已复制 " + Ui.Clean(target.Name), Ui.Accent); }
+                      catch { }
+                  });
+            m.Add("删除这个节点", null, Color.Empty, true,
+                  delegate
+                  {
+                      nodes.Remove(target);
+                      ignoredKeys.Remove(key);
+                      SaveIgnoreSet();
+                      SaveAliveFile();
+                      FillList();
+                      ShowToast("已删除 " + Ui.Clean(target.Name), Ui.Sub);
+                  });
+            m.ShowAt(Cursor.Position);
+        }
+
+        // 右键「重新测一次」：单独起一个内核只放这个节点，测速 + 网页连通性，结果直接写回列表
+        void TestOneNode(Node nd)
+        {
+            if (busy || fetching) { ShowToast("正在获取/测速中，稍后再试", Ui.Orange); return; }
+            Thread th = new Thread(new ThreadStart(delegate
+            {
+                try
+                {
+                    List<Node> one = new List<Node>(); one.Add(nd);
+                    int pp = Core.FreePort(); int cc = Core.FreePort();
+                    string cfg = Core.BuildConfig(one, "SEL", NamesOf(one), pp, cc, false);
+                    string f = Path.Combine(Core.DataDir, "retest_one.yaml");
+                    File.WriteAllText(f, cfg, new UTF8Encoding(false));
+                    if (!Core.StartKernelExtra(f, cc, Core.ExtraWorkDir(41)) || !Core.WaitKernel(cc, 20000))
+                    {
+                        Safe(delegate { ShowToast("内核启动失败，测不了这个节点", Ui.Red); });
+                        return;
+                    }
+                    string err;
+                    double sp = Core.MeasureSpeedMulti(pp, 2, 6 * 1024 * 1024, 6500, out err);
+                    int wok = Core.MeasureWeb(pp, 3000);
+                    Safe(delegate
+                    {
+                        if (sp > 0) nd.SpeedKB = sp;
+                        nd.WebOK = wok > 0 ? wok : 0;
+                        if (wok > 0) nd.Alive = true;
+                        FillList();
+                        string txt = Math.Round(sp) + " KB/s · " + (wok > 0 ? "网页正常" : "网页打不开");
+                        ShowToast(Ui.Clean(nd.Name) + " · " + txt, wok > 0 ? Ui.Accent : Ui.Red);
+                        Status("重测 " + Ui.Clean(nd.Name) + "：" + txt, wok > 0 ? TXT : WARN);
+                        Core.Log("手动重测 " + Ui.Clean(nd.Name) + "：" + txt);
+                    });
+                }
+                catch (Exception ex) { Core.Log("重测节点失败: " + ex.Message); }
+                finally { try { Core.StopExtraKernels(); } catch { } }
+            }));
+            th.IsBackground = true;
+            th.Start();
+        }
+
         void FillList()
         {
             Safe(delegate
@@ -2171,6 +2319,8 @@ namespace AirPort
                     r.Region = CnName(CountryOf(n));
                     r.City = CityOf(n);
                     r.Current = (n.Name == currentNode);
+                    r.Ignored = ignoredKeys.Contains(KeyOf(n));
+                    r.WebOK = n.WebOK;
                     if (retestLive.Contains(n.Name)) r.State = 1;
                     else if (retestFail.Contains(n.Name)) r.State = 2;
                     rows.Add(r);
@@ -2202,6 +2352,8 @@ namespace AirPort
                         c.Region = r0.Region;
                         c.City = r0.City;
                         c.Auto = r0.Auto;
+                        c.Ignored = r0.Ignored;
+                        c.WebOK = r0.WebOK;
                         rows2.Add(c);
                     }
                     invList.SetRows(rows2, false);
@@ -2740,7 +2892,11 @@ namespace AirPort
             foreach (Node n in nodes)
             {
                 if (code.Length > 0 && CountryOf(n) != code) continue;
+                if (ignoredKeys.Contains(KeyOf(n))) continue;      // 右键忽略的不参与自动选择
                 if (best == null) { best = n; continue; }
+                // 先看「网页能不能打开」：打不开的节点速度再高也不该被自动选中
+                int rn = n.WebOK == 0 ? 1 : 0, rb = best.WebOK == 0 ? 1 : 0;
+                if (rn != rb) { if (rn < rb) best = n; continue; }
                 if (n.SpeedKB > best.SpeedKB) best = n;
                 else if (n.SpeedKB == best.SpeedKB && n.Delay > 0 && (best.Delay <= 0 || n.Delay < best.Delay)) best = n;
             }
