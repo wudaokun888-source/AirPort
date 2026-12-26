@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -139,6 +139,7 @@ namespace AirPort
             if (e.Button == MouseButtons.Left)
             {
                 dragAt = Cursor.Position;
+                Capture = true;   // 鼠标可能在拖动中跑出小窗，抓住它才不会拖一半就断
                 dragFrom = Location;
                 // 按住 Alt 拖动 = 调整大小，可以任意改宽窄（跟很多播放器一样）
                 if ((ModifierKeys & Keys.Alt) == Keys.Alt)
@@ -178,18 +179,46 @@ namespace AirPort
             base.OnMouseMove(e);
         }
 
+        /// <summary>
+        /// 松手时自动贴边：靠屏幕四边一定距离内就吸到边上，并保证整条悬浮窗都在屏幕内。
+        /// 拖着走一路不会一抖一抖地跳，只有松手才吸。
+        /// </summary>
+        void SnapToEdge()
+        {
+            try
+            {
+                Rectangle wa = Screen.FromControl(this).WorkingArea;
+                int th = Ui.Z(30);          // 距边 30 以内就吸过去
+                int gap = Ui.Z(14);         // 吸附后离边留一点空隙，不贴死
+                int x = Left, y = Top;
+                if (Math.Abs(x - wa.Left) <= th) x = wa.Left + gap;
+                if (Math.Abs(wa.Right - (x + Width)) <= th) x = wa.Right - Width - gap;
+                if (Math.Abs(y - wa.Top) <= th) y = wa.Top + gap;
+                if (Math.Abs(wa.Bottom - (y + Height)) <= th) y = wa.Bottom - Height - gap;
+                if (x < wa.Left + 2) x = wa.Left + 2;
+                if (y < wa.Top + 2) y = wa.Top + 2;
+                if (x + Width > wa.Right - 2) x = wa.Right - Width - 2;
+                if (y + Height > wa.Bottom - 2) y = wa.Bottom - Height - 2;
+                if (x != Left || y != Top) Location = new Point(x, y);
+            }
+            catch { }
+        }
+
         protected override void OnMouseUp(MouseEventArgs e)
         {
+            Capture = false;
             if (resizing)
             {
                 resizing = false;
                 boxW = Width;
                 boxH = Height;
+                SnapToEdge();
                 if (SizeChangedByUser != null) SizeChangedByUser(this, EventArgs.Empty);
             }
             if (dragging)
             {
                 dragging = false;
+                SnapToEdge();
                 if (DragEnded != null) DragEnded(this, EventArgs.Empty);
             }
             base.OnMouseUp(e);

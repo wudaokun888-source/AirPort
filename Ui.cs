@@ -914,6 +914,16 @@ namespace AirPort
             }
         }
 
+        /// 程序回填当前值用：只改位置，不触发 ValueChanged，
+        /// 否则会把用户原来的 88% / 100% 当成一次「用户改动」，一路写回设置文件
+        public void SetValueSilent(int v)
+        {
+            if (v < min) v = min;
+            if (v > max) v = max;
+            val = v;
+            Invalidate();
+        }
+
         public HSlider()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);

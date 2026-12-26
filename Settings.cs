@@ -505,12 +505,15 @@ namespace AirPort
                 set.FloatOpacity = slFloatOp.Value;
                 AutoApply();
             };
+            Label lbFloatOpCap = Mk("透明度", 9f, false, Ui.Txt);
             AddCustom(4, "悬浮窗透明度", 34, delegate(int x, int y, int w)
             {
-                int lw = Z(56);
-                slFloatOp.SetBounds(x, y, Math.Max(Z(120), w - lw - Z(8)), Z(30));
-                lbFloatOp.SetBounds(x + w - lw, y + Z(3), lw, Z(24));
-            }, "透明度 悬浮 不透明 变淡 滑块", slFloatOp, lbFloatOp);
+                // 左边写明这个滑块调的是什么，滑块固定中等长度，百分比紧跟在滑块右边
+                lbFloatOpCap.SetBounds(x, y + Z(5), Z(72), Z(24));
+                int sw = Math.Min(Z(180), Math.Max(Z(110), w - Z(72) - Z(64)));
+                slFloatOp.SetBounds(x + Z(76), y, sw, Z(30));
+                lbFloatOp.SetBounds(x + Z(76) + sw + Z(6), y + Z(3), Z(56), Z(24));
+            }, "透明度 悬浮 不透明 变淡 滑块", slFloatOp, lbFloatOp, lbFloatOpCap);
 
             lbFloatSz = Mk("100%", 9f, true, Ui.Txt);
             lbFloatSz.TextAlign = ContentAlignment.MiddleRight;
@@ -523,12 +526,14 @@ namespace AirPort
                 set.FloatW = 0; set.FloatH = 0;    // 改了大小时清掉手动拖出来的宽高
                 AutoApply();
             };
+            Label lbFloatSzCap = Mk("大小", 9f, false, Ui.Txt);
             AddCustom(4, "悬浮窗大小", 34, delegate(int x, int y, int w)
             {
-                int lw = Z(56);
-                slFloatSz.SetBounds(x, y, Math.Max(Z(120), w - lw - Z(8)), Z(30));
-                lbFloatSz.SetBounds(x + w - lw, y + Z(3), lw, Z(24));
-            }, "大小 缩放 悬浮 尺寸 滑块", slFloatSz, lbFloatSz);
+                lbFloatSzCap.SetBounds(x, y + Z(5), Z(72), Z(24));
+                int sw = Math.Min(Z(180), Math.Max(Z(110), w - Z(72) - Z(64)));
+                slFloatSz.SetBounds(x + Z(76), y, sw, Z(30));
+                lbFloatSz.SetBounds(x + Z(76) + sw + Z(6), y + Z(3), Z(56), Z(24));
+            }, "大小 缩放 悬浮 尺寸 滑块", slFloatSz, lbFloatSz, lbFloatSzCap);
 
 
             btnFloatC1 = FloatColorPill("白", "#FFFFFF");
@@ -1053,9 +1058,9 @@ namespace AirPort
                 UpdateSwitchButtons();
                 UpdateLogButtons();
                 UpdateFloatColorButtons();
-                if (slFloatOp != null) slFloatOp.Value = set.FloatOpacity;
+                if (slFloatOp != null) slFloatOp.SetValueSilent(set.FloatOpacity);
                 if (lbFloatOp != null) lbFloatOp.Text = set.FloatOpacity + "%";
-                if (slFloatSz != null) slFloatSz.Value = set.FloatSize;
+                if (slFloatSz != null) slFloatSz.SetValueSilent(set.FloatSize);
                 if (lbFloatSz != null) lbFloatSz.Text = set.FloatSize + "%";
                 UpdateLanAddr();
                 UpdateKernelInfo();
