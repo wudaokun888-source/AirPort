@@ -71,7 +71,12 @@ class FetchService : Service(), Fetch.Cb {
         try {
             if (ok.isNotEmpty()) {
                 Nodes.save(this, ok)
-                Prefs.setSelectedNode(this, ok[0].name)
+                // 测速完成后按模式落选中节点：自动选择模式下直接切到最快的那一个；
+                // 手动模式下尽量保留用户原来的选择，只有它已经不在新列表里时才回落到最快
+                val old = Prefs.selectedNode(this)
+                if (Prefs.autoPick(this) || ok.none { it.name == old }) {
+                    Prefs.setSelectedNode(this, ok[0].name)
+                }
             }
         } catch (ignored: Exception) {
         }

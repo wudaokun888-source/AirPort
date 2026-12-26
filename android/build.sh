@@ -17,6 +17,10 @@ B=build
 rm -rf $B/apk $B/classes $B/ktclasses $B/dex $B/gen $B/res.zip $B/base.apk
 mkdir -p $B/apk $B/classes $B/ktclasses $B/gen
 
+# 签名证书单独存在 .keys 下（不进 git），build 目录被清掉也不会丢
+mkdir -p $B
+[ -f $B/airport.jks ] || cp .keys/airport.jks $B/airport.jks
+
 echo "== 1. 资源编译 =="
 $BT/aapt2 compile --dir $APP/res -o $B/res.zip
 
@@ -28,7 +32,7 @@ $BT/aapt2 link -o $B/base.apk \
   -A $APP/assets \
   --java $B/gen \
   --min-sdk-version 24 --target-sdk-version 35 \
-  --version-code 1024 --version-name 1.0.23 \
+  --version-code 1025 --version-name 1.0.24 \
   --auto-add-overlay
 
 echo "== 3. 编译 R.java =="

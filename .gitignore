@@ -9,3 +9,6 @@ seller/build/
 *.bak
 *.bak2
 *.bak3
+
+# 签名证书不放仓库
+.keys/

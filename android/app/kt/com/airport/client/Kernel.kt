@@ -323,6 +323,33 @@ class Kernel(val ctrlPort: Int, val secret: String) {
             }
         }
 
+        /**
+         * 多连接聚合测速：同一节点上并发开 [conns] 条连接，各自下载 [bytesPerConn]，
+         * 把每条连接的速度加起来。单连接容易卡在服务端限速或单流窗口上，测不出真实带宽；
+         * 精测阶段独占带宽跑这个，成绩才接近实际使用体验。
+         */
+        fun speedMulti(proxyPort: Int, conns: Int, bytesPerConn: Int, timeoutMs: Int, earlyMinKBps: Double = 0.0): Double {
+            if (conns <= 1) return speed(proxyPort, bytesPerConn, timeoutMs, earlyMinKBps)
+            val res = DoubleArray(conns)
+            val ths = ArrayList<Thread>()
+            val per = if (earlyMinKBps > 0) earlyMinKBps / conns else 0.0
+            for (i in 0 until conns) {
+                val t = Thread { res[i] = speed(proxyPort, bytesPerConn, timeoutMs, per) }
+                t.isDaemon = true
+                t.start()
+                ths.add(t)
+            }
+            for (t in ths) {
+                try {
+                    t.join(timeoutMs + 5000L)
+                } catch (ignored: InterruptedException) {
+                }
+            }
+            var sum = 0.0
+            for (v in res) sum += v
+            return sum
+        }
+
         /** YAML 双引号字符串：节点名里出现冒号、井号、引号时不做转义会把配置写坏 */
     fun quoteYaml(v: String): String =
         "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
