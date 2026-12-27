@@ -24,6 +24,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
@@ -75,7 +76,10 @@ class SellerActivity : Activity() {
     private lateinit var sc: ScrollView
     private lateinit var content: LinearLayout
 
-    private var page = "list"          // list / chat / ledger / me
+    private var page = "dash"          // dash / customers / chat / ledger / codes / me
+    private var query = ""
+    private var codeDev = ""
+    private var codeOut = ""
     private var current: String? = null
     private var period = "day"
     private var pick = -1
@@ -503,9 +507,11 @@ class SellerActivity : Activity() {
         content.removeAllViews()
         when (page) {
             "chat" -> current?.let { renderChat(it) }
+            "customers" -> renderCustomers()
             "ledger" -> renderLedger()
+            "codes" -> renderCodes()
             "me" -> renderMe()
-            else -> renderList()
+            else -> renderDash()
         }
         val chatMode = page == "chat"
         composer.visibility = if (chatMode) View.VISIBLE else View.GONE
@@ -524,34 +530,30 @@ class SellerActivity : Activity() {
         bar.removeAllViews()
         val title = when (page) {
             "chat" -> current ?: ""
+            "customers" -> "客户"
             "ledger" -> "记账"
+            "codes" -> "发码"
             "me" -> "我的"
-            else -> ""
+            else -> "工作台"
         }
-        if (title.isNotEmpty()) {
-            val t = tv(title, 17, TXT, true)
-            t.gravity = Gravity.CENTER
-            bar.addView(t, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        }
+        val t = tv(title, 17, TXT, true)
+        t.gravity = Gravity.CENTER
+        bar.addView(t, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        if (page != "list") {
-            val back = tv("‹ " + when (page) {
-                "chat" -> "会话"
-                "ledger" -> "记账"
-                else -> "我的"
-            }, 17, BLUE)
+        if (page == "chat") {
+            val back = tv("‹ 客户", 17, BLUE)
             back.gravity = Gravity.CENTER_VERTICAL
-            back.setPadding(dp(4f), 0, dp(8f), 0)
+            back.setPadding(dp(10f), 0, dp(6f), 0)
             back.isClickable = true
             back.setOnClickListener {
-                page = "list"
+                page = "customers"
                 current = null
                 render()
             }
             val lp = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            lp.leftMargin = dp(8f)
+            lp.leftMargin = dp(4f)
             bar.addView(back, lp)
         }
 
@@ -561,38 +563,45 @@ class SellerActivity : Activity() {
         val rlp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT)
         rlp.gravity = Gravity.END or Gravity.CENTER_VERTICAL
-        rlp.rightMargin = dp(12f)
-        if (page == "list") {
-            val dot = tv("●", 8, if (online) GREEN else RED)
-            dot.setPadding(0, 0, dp(4f), 0)
-            right.addView(dot)
-            val sync = tv("同步", 15, BLUE)
-            sync.setPadding(dp(6f), dp(8f), dp(2f), dp(8f))
-            sync.isClickable = true
-            sync.setOnClickListener {
-                sync.text = "同步中"
-                Thread { ui.post { poll() } }.start()
-                ui.postDelayed({ buildBar() }, 1200)
-            }
-            right.addView(sync)
-        } else if (page == "chat") {
-            val cp = tv("复制", 15, BLUE)
-            cp.setPadding(dp(8f), dp(8f), dp(2f), dp(8f))
-            cp.isClickable = true
-            cp.setOnClickListener {
-                current?.let {
-                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("device", it))
-                    toast("设备码已复制")
+        rlp.rightMargin = dp(14f)
+        when (page) {
+            "chat" -> {
+                val cp = tv("复制", 16, BLUE)
+                cp.setPadding(dp(8f), dp(8f), dp(2f), dp(8f))
+                cp.isClickable = true
+                cp.setOnClickListener {
+                    current?.let {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("device", it))
+                        toast("设备码已复制")
+                    }
                 }
+                right.addView(cp)
             }
-            right.addView(cp)
-        } else if (page == "ledger") {
-            val add = tv("＋", 24, BLUE)
-            add.setPadding(dp(8f), 0, dp(2f), dp(4f))
-            add.isClickable = true
-            add.setOnClickListener { manualDialog("") }
-            right.addView(add)
+            "ledger" -> {
+                val add = tv("＋", 24, BLUE)
+                add.setPadding(dp(8f), 0, dp(2f), dp(4f))
+                add.isClickable = true
+                add.setOnClickListener { manualDialog("") }
+                right.addView(add)
+            }
+            "codes" -> {
+                // 无操作
+            }
+            else -> {
+                val dot = tv("●", 8, if (online) GREEN else RED)
+                dot.setPadding(0, 0, dp(4f), 0)
+                right.addView(dot)
+                val sync = tv("刷新", 16, BLUE)
+                sync.setPadding(dp(6f), dp(8f), dp(2f), dp(8f))
+                sync.isClickable = true
+                sync.setOnClickListener {
+                    sync.text = "刷新中"
+                    Thread { ui.post { poll() } }.start()
+                    ui.postDelayed({ buildBar() }, 1400)
+                }
+                right.addView(sync)
+            }
         }
         bar.addView(right, rlp)
     }
@@ -601,12 +610,14 @@ class SellerActivity : Activity() {
         tabbar.removeAllViews()
         val un = msgs.count { it.from == "buyer" && it.time > (readMark[it.device] ?: 0L) }
         val items = listOf(
-            Triple("list", 0, "会话"),
-            Triple("ledger", 1, "记账"),
-            Triple("me", 2, "我的")
+            Triple("dash", 0, "工作台"),
+            Triple("customers", 1, "客户"),
+            Triple("ledger", 2, "记账"),
+            Triple("codes", 3, "发码"),
+            Triple("me", 4, "我的")
         )
         for ((key, icon, label) in items) {
-            val on = (page == key) || (page == "chat" && key == "list")
+            val on = (page == key) || (page == "chat" && key == "customers")
             val col = LinearLayout(this)
             col.orientation = LinearLayout.VERTICAL
             col.gravity = Gravity.CENTER
@@ -619,7 +630,7 @@ class SellerActivity : Activity() {
             l.gravity = Gravity.CENTER
             l.setPadding(0, dp(2f), 0, 0)
             col.addView(l)
-            if (key == "list" && un > 0) {
+            if (key == "customers" && un > 0) {
                 val badge = tv(if (un > 9) "9+" else un.toString(), 9, Color.WHITE, true)
                 badge.gravity = Gravity.CENTER
                 badge.background = bg(RED, 8f)
@@ -645,14 +656,16 @@ class SellerActivity : Activity() {
 
     private fun threadOf(dev: String) = msgs.filter { it.device == dev }.sortedBy { it.time }
 
-    private fun renderList() {
+    private fun renderDash() {
         val big = tv("工作台", 32, TXT, true)
         big.setPadding(dp(2f), dp(2f), 0, 0)
         content.addView(big)
+        val devs = devices()
+        val unread = msgs.count { it.from == "buyer" && it.time > (readMark[it.device] ?: 0L) }
         val sub = tv(
-            if (online) "${devices().size} 位客户 · ${msgs.size} 条消息"
-            else "连接中断，点右上「同步」重试", 13, if (online) SUB else RED)
-        sub.setPadding(dp(2f), dp(4f), 0, dp(4f))
+            if (online) "共 ${devs.size} 位客户 · 未读 $unread 条 · ${ledger.size} 笔账单"
+            else "连接中断，点右上「刷新」重试", 13, if (online) SUB else RED)
+        sub.setPadding(dp(2f), dp(6f), 0, dp(2f))
         content.addView(sub)
 
         // 收入总览
@@ -688,11 +701,13 @@ class SellerActivity : Activity() {
         cell("本月", "¥" + money(monthSum()))
         cell("成交", ledger.size.toString() + " 笔")
         moneyCard.addView(row)
+        val mlp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        mlp.topMargin = dp(12f)
         moneyCard.isClickable = true
         moneyCard.setOnClickListener { page = "ledger"; render() }
-        content.addView(moneyCard)
+        content.addView(moneyCard, mlp)
 
-        val devs = devices()
         val pending = devs.count { d ->
             val l = threadOf(d)
             l.any { it.kind == Wire.KIND_PAY } && l.none { it.kind == Wire.KIND_CODE && it.from == "seller" }
@@ -701,17 +716,28 @@ class SellerActivity : Activity() {
             val b = tv("💳  $pending 位客户已付款，点进去发激活码", 14, ORANGE)
             b.background = bg(0x14FF9500, 12f)
             b.setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
-            val holder = FrameLayout(this)
-            holder.addView(b, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            b.isClickable = true
+            b.setOnClickListener { page = "customers"; render() }
             val hp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             hp.topMargin = dp(12f)
-            content.addView(holder, hp)
+            content.addView(b, hp)
         }
 
-        sectionHeader("会话")
-        if (devs.isEmpty()) {
+        if (devs.isNotEmpty()) {
+            sectionHeader("最近")
+            val card0 = card()
+            devs.take(3).forEachIndexed { idx, d ->
+                card0.addView(customerRow(d))
+                if (idx != minOf(devs.size, 3) - 1) card0.addView(sepRow(74f))
+            }
+            content.addView(card0)
+            val more = tv("查看全部 ${devs.size} 位客户 ›", 14, BLUE)
+            more.setPadding(dp(6f), dp(12f), 0, 0)
+            more.isClickable = true
+            more.setOnClickListener { page = "customers"; render() }
+            content.addView(more)
+        } else {
             val empty = card()
             empty.setPadding(dp(16f), dp(28f), dp(16f), dp(28f))
             val e = tv("还没有客户消息", 15, TXT, true)
@@ -721,95 +747,334 @@ class SellerActivity : Activity() {
             e2.gravity = Gravity.CENTER
             e2.setPadding(dp(8f), dp(6f), dp(8f), 0)
             empty.addView(e2)
-            content.addView(empty)
-            return
+            val elp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            elp.topMargin = dp(12f)
+            content.addView(empty, elp)
         }
-
-        val listCard = card()
-        devs.forEachIndexed { idx, d ->
-            val list = threadOf(d)
-            val last = list.last()
-            val un = list.count { it.from == "buyer" && it.time > (readMark[d] ?: 0L) }
-            val paid = list.any { it.kind == Wire.KIND_PAY }
-            val coded = list.any { it.kind == Wire.KIND_CODE && it.from == "seller" }
-            val used = list.any { it.kind == Wire.KIND_USE }
-
-            val r = LinearLayout(this)
-            r.orientation = LinearLayout.HORIZONTAL
-            r.gravity = Gravity.CENTER_VERTICAL
-            r.setPadding(dp(14f), dp(11f), dp(12f), dp(11f))
-
-            // 头像：设备码首字
-            val av = tv(d.take(1), 17, BLUE, true)
-            av.gravity = Gravity.CENTER
-            av.background = bg(0x14007AFF, 20f)
-            r.addView(av, LinearLayout.LayoutParams(dp(40f), dp(40f)))
-
-            val mid = LinearLayout(this)
-            mid.orientation = LinearLayout.VERTICAL
-            val nameRow = LinearLayout(this)
-            nameRow.orientation = LinearLayout.HORIZONTAL
-            nameRow.gravity = Gravity.CENTER_VERTICAL
-            nameRow.addView(tv(d, 16, TXT, true))
-            val tagText = when {
-                used -> "已激活"
-                coded -> "已发码"
-                paid -> "待发码"
-                else -> "咨询中"
-            }
-            val tag = tv(tagText, 11, when {
-                used || coded -> GREEN
-                paid -> ORANGE
-                else -> SUB
-            }, true)
-            tag.setPadding(dp(6f), dp(2f), 0, 0)
-            nameRow.addView(tag)
-            mid.addView(nameRow)
-
-            val model = list.lastOrNull { it.model.isNotEmpty() && it.from == "buyer" }?.model ?: ""
-            val prevText = when {
-                last.kind == Wire.KIND_USE -> "会员已开通，已记 ¥9.9"
-                last.text.isEmpty() -> model.ifEmpty { "（无内容）" }
-                last.kind == Wire.KIND_PAY -> last.text
-                else -> last.text
-            }
-            val prev = tv((if (last.from == "seller") "我：" else "") + prevText, 13, SUB)
-            prev.maxLines = 1
-            prev.setPadding(0, dp(3f), 0, 0)
-            mid.addView(prev)
-
-            val mlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            mlp.leftMargin = dp(11f)
-            r.addView(mid, mlp)
-
-            val rightCol = LinearLayout(this)
-            rightCol.orientation = LinearLayout.VERTICAL
-            rightCol.gravity = Gravity.END
-            val t = tv(fmt(last.time), 12, SUB)
-            t.gravity = Gravity.END
-            rightCol.addView(t)
-            if (un > 0) {
-                val badge = tv(un.toString(), 10, Color.WHITE, true)
-                badge.gravity = Gravity.CENTER
-                badge.background = bg(BLUE, 9f)
-                val blp = LinearLayout.LayoutParams(dp(18f), dp(18f))
-                blp.gravity = Gravity.END
-                blp.topMargin = dp(5f)
-                rightCol.addView(badge, blp)
-            }
-            r.addView(rightCol)
-            r.addView(chevron())
-
-            r.isClickable = true
-            r.setOnClickListener { current = d; page = "chat"; draft = ""; render() }
-            listCard.addView(r)
-            if (idx != devs.size - 1) listCard.addView(sepRow(65f))
-        }
-        content.addView(listCard)
 
         val foot = tv("AirPort 商家助手 · 9.9 元终身会员", 11, SUB)
         foot.gravity = Gravity.CENTER
         foot.setPadding(0, dp(22f), 0, 0)
+        content.addView(foot)
+    }
+
+    // ================= 客户 =================
+
+    private fun renderCustomers() {
+        val big = tv("客户", 32, TXT, true)
+        big.setPadding(dp(2f), dp(2f), 0, 0)
+        content.addView(big)
+
+        val devs = devices()
+        val unread = msgs.count { it.from == "buyer" && it.time > (readMark[it.device] ?: 0L) }
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.setPadding(dp(2f), dp(7f), 0, dp(2f))
+        val dot = tv("●", 8, if (online) GREEN else RED)
+        dot.setPadding(0, 0, dp(6f), 0)
+        head.addView(dot)
+        head.addView(tv(
+            if (online) "共 ${devs.size} 位 · 未读 $unread 条" else "连接中断，点右上「刷新」重试",
+            13, if (online) SUB else RED))
+        content.addView(head)
+
+        // 搜索
+        val search = EditText(this)
+        search.hint = "搜索设备码"
+        search.setText(query)
+        search.setTextSize(15f)
+        search.setTextColor(TXT)
+        search.setHintTextColor(SUB)
+        search.isSingleLine = true
+        search.background = bg(FILL, 10f)
+        search.setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
+        search.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        val slp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        slp.topMargin = dp(10f)
+        content.addView(search, slp)
+
+        val holder = LinearLayout(this)
+        holder.orientation = LinearLayout.VERTICAL
+        val hlp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        hlp.topMargin = dp(12f)
+        content.addView(holder, hlp)
+        fillCustomers(holder)
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                query = s?.toString() ?: ""
+                fillCustomers(holder)
+            }
+        })
+
+        val foot = tv("点会话进入，长按设备码可复制", 12, SUB)
+        foot.gravity = Gravity.CENTER
+        foot.setPadding(0, dp(18f), 0, 0)
+        content.addView(foot)
+    }
+
+    private fun fillCustomers(holder: LinearLayout) {
+        holder.removeAllViews()
+        val q = query.trim().uppercase()
+        val devs = devices().filter { q.isEmpty() || it.contains(q) }
+        if (devs.isEmpty()) {
+            val empty = card()
+            empty.setPadding(dp(16f), dp(26f), dp(16f), dp(26f))
+            val e = tv(if (devices().isEmpty()) "还没有客户" else "没有匹配的客户", 15, TXT, true)
+            e.gravity = Gravity.CENTER
+            empty.addView(e)
+            val e2 = tv(
+                if (devices().isEmpty()) "客户在 App「升级会员」里点「我已付款 · 通知作者」后，这里会出现会话。"
+                else "换个设备码片段再搜一次。", 13, SUB)
+            e2.gravity = Gravity.CENTER
+            e2.setPadding(dp(8f), dp(6f), dp(8f), 0)
+            empty.addView(e2)
+            holder.addView(empty)
+            return
+        }
+        val listCard = card()
+        devs.forEachIndexed { idx, d ->
+            listCard.addView(customerRow(d))
+            if (idx != devs.size - 1) listCard.addView(sepRow(74f))
+        }
+        holder.addView(listCard)
+    }
+
+    private fun statusOf(d: String): String {
+        val l = threadOf(d)
+        val paid = l.any { it.kind == Wire.KIND_PAY }
+        val coded = l.any { it.kind == Wire.KIND_CODE && it.from == "seller" }
+        val used = l.any { it.kind == Wire.KIND_USE }
+        return when {
+            used -> "已激活"
+            coded -> "已发码"
+            paid -> "待发码"
+            l.isNotEmpty() -> "未付款"
+            else -> "咨询中"
+        }
+    }
+
+    private fun avatarBg(d: String): GradientDrawable {
+        val palette = intArrayOf(
+            0xFF0A84FF.toInt(), 0xFFAF52DE.toInt(), 0xFF30B0C7.toInt(),
+            0xFFFF2D55.toInt(), 0xFFFF9500.toInt(), 0xFF34C759.toInt(), 0xFF5856D6.toInt())
+        var h = 7
+        for (c in d) h = (h * 31 + c.code) and 0x7FFFFFFF
+        val base = palette[h % palette.size]
+        val g = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(blend(base, Color.WHITE, 0.20f), base))
+        g.cornerRadius = dp(13f).toFloat()
+        return g
+    }
+
+    private fun blend(a: Int, b: Int, f: Float): Int {
+        fun ch(sh: Int): Int {
+            val x = ((a shr sh) and 0xFF) * (1f - f) + ((b shr sh) and 0xFF) * f
+            return x.toInt().coerceIn(0, 255)
+        }
+        return Color.argb(255, ch(16), ch(8), ch(0))
+    }
+
+    private fun chip(text: String, fg: Int, bgc: Int): TextView {
+        val c = tv(text, 11, fg, true)
+        c.gravity = Gravity.CENTER
+        c.background = bg(bgc, 5f)
+        c.setPadding(dp(6f), dp(2f), dp(6f), dp(2f))
+        return c
+    }
+
+    private fun customerRow(d: String): LinearLayout {
+        val list = threadOf(d)
+        val last = list.lastOrNull()
+        val r = LinearLayout(this)
+        r.orientation = LinearLayout.HORIZONTAL
+        r.gravity = Gravity.CENTER_VERTICAL
+        r.setPadding(dp(14f), dp(11f), dp(14f), dp(11f))
+
+        val av = tv(if (d.isEmpty()) "?" else d.take(1), 19, Color.WHITE, true)
+        av.gravity = Gravity.CENTER
+        av.background = avatarBg(d)
+        r.addView(av, LinearLayout.LayoutParams(dp(48f), dp(48f)))
+
+        val mid = LinearLayout(this)
+        mid.orientation = LinearLayout.VERTICAL
+
+        val line1 = LinearLayout(this)
+        line1.orientation = LinearLayout.HORIZONTAL
+        line1.gravity = Gravity.CENTER_VERTICAL
+        val code = tv(d, 17, TXT, true)
+        line1.addView(code, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val t = tv(if (last != null) fmt(last.time) else "", 12, SUB)
+        t.gravity = Gravity.END
+        line1.addView(t)
+        mid.addView(line1)
+
+        val line2 = LinearLayout(this)
+        line2.orientation = LinearLayout.HORIZONTAL
+        line2.gravity = Gravity.CENTER_VERTICAL
+        line2.setPadding(0, dp(5f), 0, 0)
+        val st = statusOf(d)
+        val fg: Int
+        val bgc: Int
+        when (st) {
+            "已激活", "已发码" -> { fg = GREEN; bgc = 0x2234C759 }
+            "待发码" -> { fg = ORANGE; bgc = 0x22FF9500 }
+            "未付款" -> { fg = SUB; bgc = 0x14000000 }
+            else -> { fg = BLUE; bgc = 0x17007AFF }
+        }
+        line2.addView(chip(st, fg, bgc))
+
+        val model = list.lastOrNull { it.model.isNotEmpty() && it.from == "buyer" }?.model ?: ""
+        val prevText = when {
+            last == null -> ""
+            last.kind == Wire.KIND_USE -> "会员已开通 · 已记账"
+            last.kind == Wire.KIND_PAY -> last.text.ifEmpty { "已付款" }
+            last.text.isEmpty() -> model.ifEmpty { "（无内容）" }
+            else -> last.text
+        }
+        val prev = tv((if (last?.from == "seller") "我：" else "") + prevText, 13, SUB)
+        prev.maxLines = 1
+        prev.ellipsize = android.text.TextUtils.TruncateAt.END
+        val plp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        plp.leftMargin = dp(7f)
+        line2.addView(prev, plp)
+        mid.addView(line2)
+
+        val mlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        mlp.leftMargin = dp(12f)
+        r.addView(mid, mlp)
+
+        r.isClickable = true
+        r.setOnClickListener { current = d; page = "chat"; draft = ""; render() }
+        r.setOnLongClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("device", d))
+            toast("设备码已复制")
+            true
+        }
+        return r
+    }
+
+    // ================= 发码 =================
+
+    private fun renderCodes() {
+        val big = tv("发码", 32, TXT, true)
+        big.setPadding(dp(2f), dp(2f), 0, 0)
+        content.addView(big)
+        val sub = tv("输入客户设备码，生成终身激活码", 13, SUB)
+        sub.setPadding(dp(2f), dp(7f), 0, dp(2f))
+        content.addView(sub)
+
+        val box = card()
+        box.setPadding(dp(16f), dp(14f), dp(16f), dp(16f))
+        box.addView(tv("设备码", 13, SUB))
+        val inp = EditText(this)
+        inp.hint = "如 P5UQVSVH"
+        inp.setText(codeDev)
+        inp.setTextSize(18f)
+        inp.setTextColor(TXT)
+        inp.setHintTextColor(SUB)
+        inp.isSingleLine = true
+        inp.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        inp.filters = arrayOf(InputFilter.AllCaps(), InputFilter.LengthFilter(20))
+        inp.background = bg(FILL, 10f)
+        inp.setPadding(dp(12f), dp(11f), dp(12f), dp(11f))
+        val ilp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        ilp.topMargin = dp(8f)
+        box.addView(inp, ilp)
+
+        val btn = primary("生成激活码")
+        btn.setTextSize(16f)
+        val blp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(46f))
+        blp.topMargin = dp(12f)
+        btn.setOnClickListener {
+            val d = inp.text.toString().trim().uppercase().replace("-", "").replace(" ", "")
+            if (d.length < 6) { toast("请填写设备码"); return@setOnClickListener }
+            codeDev = d
+            codeOut = Pay.makeCode(d)
+            render()
+            toast("已生成")
+        }
+        box.addView(btn, blp)
+        val clp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        clp.topMargin = dp(12f)
+        content.addView(box, clp)
+
+        if (codeOut.isNotEmpty()) {
+            val out = card()
+            out.setPadding(dp(16f), dp(14f), dp(16f), dp(16f))
+            out.addView(tv("激活码 · " + codeDev, 13, SUB))
+            val code = tv(codeOut, 21, TXT, true)
+            code.setPadding(0, dp(8f), 0, dp(4f))
+            code.letterSpacing = 0.04f
+            out.addView(code)
+            val tip = tv("客户在 App「升级会员」里粘贴即可，永久有效。", 12, SUB)
+            out.addView(tip)
+
+            val bar = LinearLayout(this)
+            bar.orientation = LinearLayout.HORIZONTAL
+            bar.setPadding(0, dp(14f), 0, 0)
+            val copy = tinted("复制", BLUE, 0x17007AFF)
+            copy.setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("code", codeOut))
+                toast("激活码已复制")
+            }
+            bar.addView(copy, LinearLayout.LayoutParams(0, dp(42f), 1f))
+            val send = tinted("发到会话", GREEN, 0x2234C759)
+            send.setOnClickListener {
+                push(codeDev, Wire.KIND_CODE, codeOut)
+                toast("已发到会话")
+            }
+            val slp2 = LinearLayout.LayoutParams(0, dp(42f), 1f)
+            slp2.leftMargin = dp(10f)
+            bar.addView(send, slp2)
+            out.addView(bar)
+            val olp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            olp.topMargin = dp(12f)
+            content.addView(out, olp)
+        }
+
+        val sent = msgs.filter { it.kind == Wire.KIND_CODE && it.from == "seller" }
+            .sortedByDescending { it.time }.take(10)
+        if (sent.isNotEmpty()) {
+            sectionHeader("最近发出的码")
+            val c2 = card()
+            sent.forEachIndexed { idx, m ->
+                val r = LinearLayout(this)
+                r.orientation = LinearLayout.HORIZONTAL
+                r.gravity = Gravity.CENTER_VERTICAL
+                r.setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+                val col = LinearLayout(this)
+                col.orientation = LinearLayout.VERTICAL
+                col.addView(tv(m.device, 15, TXT, true))
+                col.addView(tv(m.text, 13, SUB).also { it.setPadding(0, dp(3f), 0, 0) })
+                r.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                r.addView(tv(fmt(m.time), 12, SUB))
+                c2.addView(r)
+                if (idx != sent.size - 1) c2.addView(sepRow(14f))
+            }
+            content.addView(c2)
+        }
+
+        val tip2 = tv("激活码与设备码一对一；同一设备重新出码会覆盖上一个码。", 12, SUB)
+        tip2.setPadding(dp(6f), dp(14f), dp(6f), 0)
+        tip2.setLineSpacing(dp(2f).toFloat(), 1f)
+        content.addView(tip2)
+
+        val foot = tv("AirPort 商家助手", 11, GREY)
+        foot.gravity = Gravity.CENTER
+        foot.setPadding(0, dp(20f), 0, 0)
         content.addView(foot)
     }
 
@@ -1220,7 +1485,7 @@ class SellerActivity : Activity() {
         ))
 
         group("关于", listOf(
-            Triple("版本", "1.3.0", null),
+            Triple("版本", "1.4.0", null),
             Triple("会员价格", "¥9.9 / 终身", null),
             Triple("通道状态", if (online) "在线" else "离线", null)
         ))
@@ -1411,29 +1676,51 @@ class SellerActivity : Activity() {
             p.strokeJoin = Paint.Join.ROUND
             p.style = if (solid) Paint.Style.FILL else Paint.Style.STROKE
             when (kind) {
-                0 -> {
-                    val r = RectF(cx - s * 0.52f, cy - s * 0.48f, cx + s * 0.52f, cy + s * 0.34f)
-                    canvas.drawRoundRect(r, s * 0.30f, s * 0.30f, p)
-                    val tail = Path()
-                    tail.moveTo(cx - s * 0.18f, r.bottom - s * 0.02f)
-                    tail.lineTo(cx - s * 0.20f, r.bottom + s * 0.24f)
-                    tail.lineTo(cx + s * 0.10f, r.bottom - s * 0.02f)
-                    canvas.drawPath(tail, p)
+                0 -> { // 工作台：同心圆靶心
+                    val c0 = p.color
+                    canvas.drawCircle(cx, cy, s * 0.46f, p)
+                    if (solid) {
+                        p.color = 0xFFFFFFFF.toInt()
+                        canvas.drawCircle(cx, cy, s * 0.27f, p)
+                        p.color = c0
+                    }
+                    canvas.drawCircle(cx, cy, if (solid) s * 0.12f else s * 0.17f, p)
                 }
-                1 -> {
-                    val bw = s * 0.19f
-                    val gap = s * 0.15f
-                    val base = cy + s * 0.42f
+                1 -> { // 客户：三五条线
+                    val lw = s * 0.86f
+                    val gap = s * 0.30f
                     for (i in 0..2) {
-                        val hh = s * (0.34f + 0.26f * i)
-                        val x = cx - s * 0.44f + i * (bw + gap)
-                        canvas.drawRoundRect(RectF(x, base - hh, x + bw, base), bw / 2f, bw / 2f, p)
+                        val yy = cy - gap + i * gap
+                        val ww = if (i == 0) lw else lw * 0.82f
+                        canvas.drawLine(cx - lw / 2f, yy, cx - lw / 2f + ww, yy, p)
                     }
                 }
-                else -> {
-                    canvas.drawCircle(cx, cy - s * 0.22f, s * 0.21f, p)
-                    val r2 = RectF(cx - s * 0.34f, cy + s * 0.04f, cx + s * 0.34f, cy + s * 0.64f)
-                    canvas.drawArc(r2, 180f, 180f, false, p)
+                2 -> { // 记账：¥
+                    val hh = s * 0.36f
+                    canvas.drawLine(cx - hh, cy - s * 0.40f, cx, cy - s * 0.02f, p)
+                    canvas.drawLine(cx + hh, cy - s * 0.40f, cx, cy - s * 0.02f, p)
+                    canvas.drawLine(cx, cy - s * 0.02f, cx, cy + s * 0.40f, p)
+                    canvas.drawLine(cx - hh, cy - s * 0.06f, cx + hh, cy - s * 0.06f, p)
+                    canvas.drawLine(cx - hh, cy + s * 0.12f, cx + hh, cy + s * 0.12f, p)
+                }
+                3 -> { // 发码：票券
+                    val r = RectF(cx - s * 0.50f, cy - s * 0.32f, cx + s * 0.50f, cy + s * 0.32f)
+                    canvas.drawRoundRect(r, s * 0.16f, s * 0.16f, p)
+                    val c0 = p.color
+                    p.style = Paint.Style.STROKE
+                    if (solid) p.color = 0xFFFFFFFF.toInt()
+                    val dash = s * 0.10f
+                    var yy = cy - s * 0.20f
+                    while (yy < cy + s * 0.20f) {
+                        canvas.drawLine(cx, yy, cx, minOf(yy + dash, cy + s * 0.20f), p)
+                        yy += dash * 2f
+                    }
+                    p.color = c0
+                }
+                else -> { // 我的：三点
+                    for (i in -1..1) {
+                        canvas.drawCircle(cx + i * s * 0.30f, cy, s * 0.10f, p)
+                    }
                 }
             }
         }
