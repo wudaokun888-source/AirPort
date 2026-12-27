@@ -1736,7 +1736,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private fun pageFetch(): View {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(16f), dp(6f), dp(16f), dp(8f))
+        // 顶部留白给到 20dp：主按钮是全宽大块，贴着标题「AirPort」会显得挤成一团
+        col.setPadding(dp(16f), dp(20f), dp(16f), dp(8f))
 
         if (FetchHub.running) {
             curPct = FetchHub.pct
@@ -1769,7 +1770,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         col.addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56f)))
 
         val left = tv(usageLine(), 11, SUB)
-        left.setPadding(0, dp(8f), 0, 0)
+        left.setPadding(dp(4f), dp(10f), 0, 0)
         usageView = left
         col.addView(left)
 
