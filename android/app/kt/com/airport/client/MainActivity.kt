@@ -2527,6 +2527,150 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
     }
 
+    /**
+     * 自绘圆角卡弹窗：白卡 + 20 圆角 + 蓝色主按钮，和主界面、地区选择面板同一套视觉。
+     * 系统 AlertDialog 的灰底、全大写按钮、直角阴影跟本 App 完全不搭，所以更新流程一律走这里。
+     */
+    private fun cardDlg(
+        title: String,
+        sub: String = "",
+        content: View? = null,
+        primaryText: String? = null,
+        onPrimary: (() -> Unit)? = null,
+        secondText: String? = null,
+        onSecond: (() -> Unit)? = null,
+        cancelText: String? = "稍后",
+        cancelable: Boolean = true,
+        onCancel: (() -> Unit)? = null
+    ): android.app.Dialog {
+        val dlg = android.app.Dialog(this)
+        val wrap = android.widget.FrameLayout(this)
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.background = bg(CARD, 20f)
+        card.setPadding(dp(20f), dp(18f), dp(20f), dp(12f))
+
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val badge = tv("↑", 18, Color.WHITE, true)
+        badge.gravity = Gravity.CENTER
+        badge.background = bg(ACCENT, 12f)
+        head.addView(badge, LinearLayout.LayoutParams(dp(38f), dp(38f)))
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(12f), 0, 0, 0)
+        col.addView(tv(title, 16, TXT, true))
+        if (sub.isNotEmpty()) {
+            val st = tv(sub, 12, SUB)
+            st.setPadding(0, dp(3f), 0, 0)
+            col.addView(st)
+        }
+        head.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(head)
+
+        if (content != null) {
+            val clp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            clp.topMargin = dp(14f)
+            card.addView(content, clp)
+        }
+
+        if (primaryText != null) {
+            val pv = tv(primaryText, 15, Color.WHITE, true)
+            pv.gravity = Gravity.CENTER
+            pv.background = bg(ACCENT, 13f)
+            pv.setOnClickListener {
+                dismissQuiet(dlg)
+                onPrimary?.invoke()
+            }
+            val plp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48f))
+            plp.topMargin = dp(18f)
+            card.addView(pv, plp)
+        }
+        if (secondText != null) {
+            val sv = tv(secondText, 14, TXT, true)
+            sv.gravity = Gravity.CENTER
+            sv.background = bg(CARD2, 13f)
+            sv.setOnClickListener {
+                dismissQuiet(dlg)
+                onSecond?.invoke()
+            }
+            val slp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44f))
+            slp.topMargin = dp(8f)
+            card.addView(sv, slp)
+        }
+        if (cancelText != null) {
+            val cv = tv(cancelText, 14, SUB, true)
+            cv.gravity = Gravity.CENTER
+            cv.setPadding(0, dp(14f), 0, dp(6f))
+            cv.setOnClickListener {
+                dismissQuiet(dlg)
+                onCancel?.invoke()
+            }
+            card.addView(cv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        wrap.addView(
+            card, android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+            )
+        )
+        dlg.setContentView(wrap)
+        dlg.setCancelable(cancelable)
+        val win0 = dlg.window
+        if (win0 != null) {
+            win0.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            win0.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            win0.setDimAmount(0.5f)
+        }
+        dlg.show()
+        val w2 = dlg.window
+        if (w2 != null) {
+            val lp = w2.attributes
+            lp.width = resources.displayMetrics.widthPixels - dp(56f)
+            w2.attributes = lp
+        }
+        return dlg
+    }
+
+    private fun dismissQuiet(d: android.app.Dialog?) {
+        try {
+            d?.dismiss()
+        } catch (ignored: Throwable) {
+        }
+    }
+
+    /** 弹窗正文：13 号灰字、行距放宽一点，长句更好读 */
+    private fun cardText(s: String): TextView {
+        val t = tv(s, 13, SUB)
+        t.setLineSpacing(dp(3f).toFloat(), 1f)
+        return t
+    }
+
+    /** 版本对比条：当前版本 → 最新版本 */
+    private fun verRow(from: String, to: String): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.background = bg(CARD2, 14f)
+        row.setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+        fun cell(label: String, value: String, accent: Boolean): LinearLayout {
+            val c = LinearLayout(this)
+            c.orientation = LinearLayout.VERTICAL
+            c.addView(tv(label, 11, SUB))
+            val v = tv(value, 16, if (accent) ACCENT else TXT, true)
+            v.setPadding(0, dp(2f), 0, 0)
+            c.addView(v)
+            return c
+        }
+        row.addView(cell("当前版本", from, false), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(tv("→", 16, SUB, true))
+        val right = cell("最新版本", to, true)
+        right.gravity = Gravity.END
+        row.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        return row
+    }
+
     private fun checkUpdate(btn: android.widget.TextView, line: android.widget.TextView, vnAny: String?) {
         val vn = vnAny ?: "0.0.0"
         val old = btn.text
@@ -2552,23 +2696,28 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                     } else {
                         // 网络不通、接口限流都如实说出来，不再一律当「已是最新」
                         line.text = "检查失败：" + why + "（可点按钮重试）"
-                        AlertDialog.Builder(this)
-                            .setTitle("检查更新失败")
-                            .setMessage(why + "。可以稍后重试，也可以直接打开发布页手动下载。")
-                            .setPositiveButton("打开发布页") { _, _ -> openUrl(Updater.PAGE) }
-                            .setNegativeButton("知道了", null)
-                            .show()
+                        cardDlg(
+                            title = "检查更新失败",
+                            sub = "当前版本 " + vn,
+                            content = cardText(why + "。可以稍后重试，也可以直接打开发布页手动下载。"),
+                            primaryText = "打开发布页",
+                            onPrimary = { openUrl(Updater.PAGE) },
+                            cancelText = "知道了"
+                        )
                     }
                     return@runOnUiThread
                 }
                 line.text = "发现新版本 v" + got.version + "（当前 " + vn + "）"
-                AlertDialog.Builder(this)
-                    .setTitle("发现新版本 v" + got.version)
-                    .setMessage("当前版本 " + vn + "，新版 " + got.version + "。可以直接下载安装，也可以去发布页手动下载。")
-                    .setPositiveButton("下载并安装") { _, _ -> downloadApk(got.apkUrl, got.pageUrl, got.version) }
-                    .setNeutralButton("打开发布页") { _, _ -> openUrl(got.pageUrl) }
-                    .setNegativeButton("稍后", null)
-                    .show()
+                cardDlg(
+                    title = "发现新版本",
+                    sub = "AirPort " + got.version + " · 可直接在应用内更新",
+                    content = verRow(vn, got.version),
+                    primaryText = "下载并安装",
+                    onPrimary = { downloadApk(got.apkUrl, got.pageUrl, got.version) },
+                    secondText = "打开发布页",
+                    onSecond = { openUrl(got.pageUrl) },
+                    cancelText = "稍后"
+                )
             }
         }.apply { isDaemon = true }.start()
     }
@@ -2586,25 +2735,39 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
         downloading = true
         val path = apkUrl
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22f), dp(18f), dp(22f), dp(4f))
-        }
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
         val tip = tv("正在连接下载地址…", 13, SUB)
-        tip.setPadding(0, 0, 0, dp(12f))
         val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         bar.max = 100
         bar.progress = 0
-        box.addView(tip, LinearLayout.LayoutParams(-1, -2))
-        box.addView(bar, LinearLayout.LayoutParams(-1, dp(6f)))
+        bar.progressTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+        bar.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(CARD2)
+        box.addView(tip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val blp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6f))
+        blp.topMargin = dp(12f)
+        box.addView(bar, blp)
+        val cancelBtn = tv("取消下载", 14, SUB, true)
+        cancelBtn.gravity = Gravity.CENTER
+        cancelBtn.background = bg(CARD2, 13f)
+        val clp2 = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44f))
+        clp2.topMargin = dp(16f)
+        box.addView(cancelBtn, clp2)
         dlCancel = false
-        val dlg = android.app.AlertDialog.Builder(this)
-            .setTitle("下载 AirPort " + version)
-            .setView(box)
-            .setCancelable(false)
-            .setNegativeButton("取消") { _, _ -> dlCancel = true }
-            .create()
-        dlg.show()
+        tip.text = "正在连接下载地址…"
+        cancelBtn.setOnClickListener {
+            if (dlCancel) return@setOnClickListener
+            dlCancel = true
+            tip.text = "正在取消…"
+            cancelBtn.text = "取消中…"
+        }
+        val dlg = cardDlg(
+            title = "正在下载更新",
+            sub = "AirPort " + version,
+            content = box,
+            cancelText = null,
+            cancelable = false
+        )
 
         Thread {
             fun ui(p: Int, msg: String) = runOnUiThread { bar.progress = p; tip.text = msg }
@@ -2649,21 +2812,25 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     /** 下载完先问一句再装，装不了就把原因说清楚 */
     private fun askInstall(f: java.io.File, pageUrl: String) {
-        android.app.AlertDialog.Builder(this)
-            .setTitle("下载完成")
-            .setMessage("AirPort 安装包已存到程序内目录（" + mb(f.length()) + " MB）。安装时如果系统提示「未知来源」，选允许即可。")
-            .setPositiveButton("立即安装") { _, _ -> installApkFile(f, pageUrl) }
-            .setNegativeButton("稍后", null)
-            .show()
+        cardDlg(
+            title = "安装包已下载",
+            sub = mb(f.length()) + " MB · 已完成",
+            content = cardText("安装时如果系统提示「未知来源」或「风险应用」，选允许继续即可。"),
+            primaryText = "立即安装",
+            onPrimary = { installApkFile(f, pageUrl) },
+            cancelText = "稍后"
+        )
     }
 
     private fun installApkFile(f: java.io.File, pageUrl: String) {
         try {
             if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-                android.app.AlertDialog.Builder(this)
-                    .setTitle("先允许安装应用")
-                    .setMessage("系统还没允许 AirPort 安装应用。去打开这个开关，回来再点一次「立即安装」。")
-                    .setPositiveButton("去开启") { _, _ ->
+                cardDlg(
+                    title = "先允许安装应用",
+                    sub = "系统权限",
+                    content = cardText("系统还没允许 AirPort 安装应用。打开这个开关后，回来再点一次「立即安装」即可。"),
+                    primaryText = "去开启",
+                    onPrimary = {
                         try {
                             startActivity(
                                 Intent(
@@ -2674,9 +2841,9 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                         } catch (ignored: Throwable) {
                             toast("请到系统设置里允许 AirPort 安装应用")
                         }
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
+                    },
+                    cancelText = "取消"
+                )
                 return
             }
             val uri = Uri.parse("content://" + ApkProvider.AUTHORITY + "/" + f.name)
