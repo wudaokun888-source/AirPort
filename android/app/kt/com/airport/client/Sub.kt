@@ -56,25 +56,85 @@ object Sub {
         null
     }
 
-    /** 上传到文件床，返回直链；失败返回空串。litterbox 只保留 72 小时，失败时退到长期保存的 paste.rs */
-    fun upload(file: File?): String {
-        val a = uploadLitter(file)
-        if (a.isNotEmpty()) return a
-        return uploadPaste(file)
+    /** 一次上传结果：url 为空表示全部失败，detail 说明各端点情况 */
+    class Up(val url: String, val detail: String)
+
+    /**
+     * 多端点竞速上传，谁先成功用谁。
+     * 之前只打 litterbox + paste.rs：catbox 在国内基本连不上、paste.rs 时通时不通，
+     * 所以经常整条链路失败。现在同时打 5 个点（envs.sh / ntfy / paste.rs / litterbox / 0x0.st），
+     * 任意一个成功就返回，全失败才报错，并把失败的点列出来。
+     */
+    fun uploadEx(file: File?): Up {
+        if (file == null || !file.exists()) return Up("", "本地订阅文件写入失败")
+        val bytes = try {
+            file.readBytes()
+        } catch (e: Exception) {
+            return Up("", "读取订阅文件失败")
+        }
+
+        val ops: List<Pair<String, (ByteArray) -> String>> = listOf(
+            "envs.sh" to { b -> upMultipart("https://envs.sh", "file", "airport.yaml", b) },
+            "ntfy" to { b -> upNtfy(b) },
+            "paste.rs" to { b -> upRaw("https://paste.rs", b) },
+            "litterbox" to { b -> upLitter(b) },
+            "0x0" to { b -> upMultipart("https://0x0.st", "file", "airport.yaml", b) }
+        )
+
+        val winner = java.util.concurrent.atomic.AtomicReference("")
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val errs = java.util.Collections.synchronizedList(ArrayList<String>())
+
+        for ((name, fn) in ops) {
+            Thread {
+                val r = try {
+                    fn(bytes)
+                } catch (t: Throwable) {
+                    ""
+                }
+                if (r.startsWith("http")) {
+                    if (done.compareAndSet(false, true)) {
+                        winner.set(r)
+                        latch.countDown()
+                    }
+                } else {
+                    errs.add(name)
+                    if (errs.size >= ops.size) latch.countDown()
+                }
+            }.start()
+        }
+
+        try {
+            latch.await(18, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (ignored: Exception) {
+        }
+        val u = winner.get()
+        return if (u.isNotEmpty()) Up(u, "") else Up("", errs.joinToString("/"))
     }
 
-    private fun uploadPaste(file: File?): String {
-        if (file == null || !file.exists()) return ""
+    fun upload(file: File?): String = uploadEx(file).url
+
+    /** 通用 multipart 上传（0x0 系：envs.sh、0x0.st 都是 POST 一个 file 字段） */
+    private fun upMultipart(url: String, field: String, name: String, bytes: ByteArray): String {
+        val boundary = "----AirPortBoundary" + System.nanoTime()
         var c: HttpURLConnection? = null
         return try {
-            val u = URL("https://paste.rs/")
-            c = u.openConnection() as HttpURLConnection
+            c = URL(url).openConnection() as HttpURLConnection
             c.doOutput = true
-            c.connectTimeout = 15000
-            c.readTimeout = 30000
+            c.connectTimeout = 8000
+            c.readTimeout = 20000
             c.requestMethod = "POST"
-            c.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
-            c.outputStream.use { it.write(file.readBytes()) }
+            c.setRequestProperty("User-Agent", "AirPort/1.0 (Android)")
+            c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            DataOutputStream(c.outputStream).use { out ->
+                out.writeBytes("--$boundary\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\"$field\"; filename=\"$name\"\r\n")
+                out.writeBytes("Content-Type: text/yaml\r\n\r\n")
+                out.write(bytes)
+                out.writeBytes("\r\n--$boundary--\r\n")
+                out.flush()
+            }
             if (c.responseCode / 100 != 2) return ""
             val r = c.inputStream.bufferedReader().use { it.readText() }.trim()
             if (r.startsWith("http")) r else ""
@@ -85,17 +145,40 @@ object Sub {
         }
     }
 
-    private fun uploadLitter(file: File?): String {
-        if (file == null || !file.exists()) return ""
-        val boundary = "----AirPortBoundary7d13"
+    /** 纯文本 POST（paste.rs） */
+    private fun upRaw(url: String, bytes: ByteArray): String {
+        var c: HttpURLConnection? = null
+        return try {
+            c = URL(url).openConnection() as HttpURLConnection
+            c.doOutput = true
+            c.connectTimeout = 8000
+            c.readTimeout = 20000
+            c.requestMethod = "POST"
+            c.setRequestProperty("User-Agent", "AirPort/1.0 (Android)")
+            c.setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+            c.outputStream.use { it.write(bytes) }
+            if (c.responseCode / 100 != 2) return ""
+            val r = c.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (r.startsWith("http")) r else ""
+        } catch (e: Exception) {
+            ""
+        } finally {
+            c?.disconnect()
+        }
+    }
+
+    /** litterbox：72 小时临时文件床（requesttype / time / fileToUpload 三个字段） */
+    private fun upLitter(bytes: ByteArray): String {
+        val boundary = "----AirPortBoundary" + System.nanoTime()
         var c: HttpURLConnection? = null
         return try {
             val u = URL("https://litterbox.catbox.moe/resources/internals/api.php")
             c = u.openConnection() as HttpURLConnection
             c.doOutput = true
-            c.connectTimeout = 15000
-            c.readTimeout = 40000
+            c.connectTimeout = 8000
+            c.readTimeout = 20000
             c.requestMethod = "POST"
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AirPort/1.0")
             c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             DataOutputStream(c.outputStream).use { out ->
                 out.writeBytes("--$boundary\r\n")
@@ -105,12 +188,41 @@ object Sub {
                 out.writeBytes("--$boundary\r\n")
                 out.writeBytes("Content-Disposition: form-data; name=\"fileToUpload\"; filename=\"airport.yaml\"\r\n")
                 out.writeBytes("Content-Type: text/yaml\r\n\r\n")
-                out.write(file.readBytes())
+                out.write(bytes)
                 out.writeBytes("\r\n--$boundary--\r\n")
                 out.flush()
             }
             if (c.responseCode / 100 != 2) return ""
-            c.inputStream.bufferedReader().use { it.readText() }.trim()
+            val r = c.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (r.startsWith("http")) r else ""
+        } catch (e: Exception) {
+            ""
+        } finally {
+            c?.disconnect()
+        }
+    }
+
+    /**
+     * ntfy 附件上传：跟 App 里收付款消息走同一个域名（ntfy.envs.net），
+     * 国内可达性最好，附件保留 3 小时，够对方马上导入。
+     */
+    private fun upNtfy(bytes: ByteArray): String {
+        var c: HttpURLConnection? = null
+        return try {
+            val topic = "airportsub" + Integer.toHexString((System.currentTimeMillis() xor (bytes.size * 2654435761L)).toInt())
+            c = URL("https://ntfy.envs.net/$topic").openConnection() as HttpURLConnection
+            c.doOutput = true
+            c.connectTimeout = 8000
+            c.readTimeout = 20000
+            c.requestMethod = "PUT"
+            c.setRequestProperty("User-Agent", "AirPort/1.0 (Android)")
+            c.setRequestProperty("Filename", "airport.yaml")
+            c.setRequestProperty("Cache", "yes")
+            c.outputStream.use { it.write(bytes) }
+            if (c.responseCode / 100 != 2) return ""
+            val r = c.inputStream.bufferedReader().use { it.readText() }
+            val m = Regex("\"url\"\\s*:\\s*\"(https?://[^\"]+)\"").find(r)
+            m?.groupValues?.get(1) ?: ""
         } catch (e: Exception) {
             ""
         } finally {

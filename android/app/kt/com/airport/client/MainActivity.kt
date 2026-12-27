@@ -1798,6 +1798,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         ui.removeCallbacks(fetchTick)
         ui.post(fetchTick)
 
+        col.addView(gap(buildSubCard(), 12f))
+
         // 内容区：获取中显示进度日志，空闲时显示使用说明。
         // 两块都占满内容区、互斥显示，所以用 FrameLayout 叠放——用 LinearLayout 会各自占满高度、下面那块被挤出屏幕
         val content = FrameLayout(this)
@@ -1915,7 +1917,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         item("2", "连接节点", "「节点」页点任意一行即可切换；顶部可切换按速度 / 延迟排序，也可以按国家分组、单独测速。")
         item("3", "开启代理", "回到「概览」打开大开关才真正接管流量，第一次会弹系统 VPN 授权，点允许即可。")
         item("4", "分流规则", "设置里开启「国内直连」后，国内 App 和网站不走代理，只有国外流量才绕出去；也可以手动排除指定 App。")
-        item("5", "多设备用", "设置里可复制订阅地址，导入 Clash / Shadowrocket，电脑和别的设备也能用同一批节点。")
+        item("5", "多设备用", "本页上方的「手机订阅」可把最近一次筛选出的全部可用节点打包成一个地址，导入 Clash / Shadowrocket，电脑和别的设备也能用同一批节点。")
         item("6", "会员", "免费版每天可获取 2 次节点、单次代理最长 30 分钟；9.9 元买断后不限次数不限时长，保留全部历史节点。")
         c.addView(gap(card, 6f))
 
@@ -2407,65 +2409,6 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
         c1.addView(asw)
         col.addView(gap(card(c1, 14f)))
-        val pro = Prefs.isPro(this)
-        val c3 = LinearLayout(this)
-        c3.orientation = LinearLayout.VERTICAL
-        val subHead = LinearLayout(this)
-        subHead.orientation = LinearLayout.HORIZONTAL
-        subHead.gravity = Gravity.CENTER_VERTICAL
-        val subTitle = LinearLayout(this)
-        subTitle.orientation = LinearLayout.VERTICAL
-        subTitle.addView(tv("手机订阅", 15, TXT, true))
-        subTitle.addView(
-            tv(
-                if (!pro) "会员功能 · 升级后可生成并复制导入地址"
-                else "生成可被其他客户端导入的订阅地址",
-                11, if (!pro) ACCENT else SUB
-            )
-        )
-        subHead.addView(subTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        c3.addView(subHead)
-
-        val copy = button(if (pro) "生成订阅地址" else "升级会员后可用", CARD2, if (pro) TXT else SUB)
-        copy.textSize = 13f
-        copy.setOnClickListener {
-            if (!Prefs.isPro(this)) {
-                toast("手机订阅是会员功能，升级后可用")
-                openMember()
-            } else buildSub(copy)
-        }
-        c3.addView(gap(copy))
-
-        val link = edit("生成后这里显示订阅地址")
-        link.setText(if (pro) Prefs.subUrl(this) else maskUrl(Prefs.subUrl(this)))
-        if (!pro) {
-            link.isEnabled = false
-            link.isLongClickable = false
-            link.setTextIsSelectable(false)
-            link.setOnClickListener {
-                toast("手机订阅是会员功能，升级后可用")
-                openMember()
-            }
-        }
-        subLink = link
-        c3.addView(gap(link, 8f))
-
-        val cpBtn = button(if (pro) "复制地址" else "复制地址（会员）", CARD2, if (pro) TXT else SUB)
-        cpBtn.textSize = 13f
-        cpBtn.setOnClickListener {
-            if (!Prefs.isPro(this)) {
-                toast("手机订阅是会员功能，升级后可用")
-                openMember()
-                return@setOnClickListener
-            }
-            val s2 = subLink?.text?.toString() ?: ""
-            if (s2.isEmpty()) toast("先点上面按钮生成") else {
-                copy(s2)
-                toast("已复制")
-            }
-        }
-        c3.addView(gap(cpBtn, 8f))
-        col.addView(gap(card(c3, 14f)))
             }
             3 -> col.addView(AdvSet.build(this, 0))
             4 -> col.addView(AdvSet.build(this, 1))
@@ -4105,6 +4048,80 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
     }
 
+    /** 获取页的「手机订阅」卡：打包最近一次筛选出的全部可用节点成一个地址 */
+    private fun buildSubCard(): View {
+        val pro = Prefs.isPro(this)
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val txt = LinearLayout(this)
+        txt.orientation = LinearLayout.VERTICAL
+        txt.addView(tv("手机订阅", 14, TXT, true))
+        txt.addView(
+            tv(
+                if (!pro) "会员功能 · 升级后可生成"
+                else "把最近一次筛选出的全部可用节点打包成订阅地址",
+                11, if (!pro) ACCENT else SUB
+            )
+        )
+        head.addView(txt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        c.addView(head)
+
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.setPadding(0, dp(10f), 0, 0)
+        val gen = button(if (pro) "生成订阅地址" else "升级会员后可用", CARD2, if (pro) TXT else SUB)
+        gen.textSize = 13f
+        gen.setOnClickListener {
+            if (!Prefs.isPro(this)) {
+                toast("手机订阅是会员功能，升级后可用")
+                openMember()
+                return@setOnClickListener
+            }
+            buildSub(gen)
+        }
+        row.addView(gen, LinearLayout.LayoutParams(0, dp(42f), 1f))
+
+        val cp = button("复制", CARD2, if (pro) TXT else SUB)
+        cp.textSize = 13f
+        cp.setOnClickListener {
+            if (!Prefs.isPro(this)) {
+                toast("手机订阅是会员功能，升级后可用")
+                openMember()
+                return@setOnClickListener
+            }
+            val u = subLink?.text?.toString() ?: ""
+            if (u.isEmpty()) toast("先点左边按钮生成") else {
+                copy(u)
+                toast("已复制")
+            }
+        }
+        val clp = LinearLayout.LayoutParams(dp(76f), dp(42f))
+        clp.leftMargin = dp(8f)
+        row.addView(cp, clp)
+        c.addView(row)
+
+        val link = edit("生成后这里显示订阅地址")
+        link.textSize = 11f
+        link.setText(if (pro) Prefs.subUrl(this) else maskUrl(Prefs.subUrl(this)))
+        if (!pro) {
+            link.isEnabled = false
+            link.isLongClickable = false
+            link.setTextIsSelectable(false)
+            link.setOnClickListener {
+                toast("手机订阅是会员功能，升级后可用")
+                openMember()
+            }
+        }
+        link.visibility = if (link.text.isEmpty()) View.GONE else View.VISIBLE
+        subLink = link
+        c.addView(gap(link, 8f))
+        return card(c, 12f)
+    }
+
     private fun buildSub(btn: TextView) {
         if (nodes.isEmpty()) {
             toast("还没有节点")
@@ -4113,18 +4130,20 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         btn.text = "正在生成…"
         Thread {
             val yaml = Sub.build(nodes)
+            val n = nodes.size
             val f = Sub.save(filesDir, yaml)
-            val url = Sub.upload(f)
+            val up = Sub.uploadEx(f)
             ui.post {
                 btn.text = "生成订阅地址"
-                if (url.startsWith("http")) {
-                    Prefs.setSubUrl(this, url)
-                    subLink?.setText(url)
-                    copy(url)
-                    toast("已生成并复制，72 小时有效")
+                if (up.url.startsWith("http")) {
+                    Prefs.setSubUrl(this, up.url)
+                    subLink?.visibility = View.VISIBLE
+                    subLink?.setText(up.url)
+                    copy(up.url)
+                    toast("已打包 " + n + " 个节点并复制地址")
                 } else {
                     copy(yaml)
-                    toast("上传失败，已把订阅内容复制到剪贴板")
+                    toast("上传失败（" + up.detail + "），已复制订阅内容")
                 }
             }
         }.start()
