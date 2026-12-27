@@ -1775,7 +1775,8 @@ namespace AirPort
                 // 一、延迟（6 线程并发）
                 int idx = -1, done = 0;
                 object g = new object();
-                List<Node> okList = new List<Node>();
+                List<Node> okList = new List<Node>();      // 延迟探到的（先测）
+                List<Node> delayMiss = new List<Node>();   // 延迟没探到，但还要实测速度才知道真假
                 List<Thread> ths = new List<Thread>();
                 for (int w = 0; w < 6; w++)
                 {
@@ -1799,7 +1800,7 @@ namespace AirPort
                             {
                                 done++;
                                 if (d > 0) { okList.Add(n); }
-                                else { fail++; }
+                                else { fail++; if (!delayMiss.Contains(n)) delayMiss.Add(n); }
                                 dn = done; okc = okList.Count;
                             }
                             if (d <= 0)
@@ -1824,7 +1825,7 @@ namespace AirPort
                 }
                 foreach (Thread th in ths) th.Join();
                 CheckCancel();
-                Core.Log("重测延迟：可达 " + okList.Count + "/" + copy.Count);
+                Core.Log("重测延迟：可达 " + okList.Count + "/" + copy.Count + "，延迟没探到的 " + delayMiss.Count + " 个继续实测速度");
 
                 // 二、速度（多路并发，每路一个独立内核，互不抢带宽）
                 List<int> rPorts = new List<int>(); rPorts.Add(testPort);
@@ -1857,6 +1858,9 @@ namespace AirPort
                 rPorts.AddRange(rpp); rCtrls.AddRange(rcc);
                 Core.Log("重测并发：" + rPorts.Count + " 路同时下载");
 
+                List<Node> speedList = new List<Node>(okList);
+                foreach (Node n in delayMiss) if (!speedList.Contains(n)) speedList.Add(n);
+                if (speedList.Count == 0) { Core.Log("没有可测速度的节点"); }
                 int ri = -1, si = 0;
                 List<Thread> rts = new List<Thread>();
                 for (int w3 = 0; w3 < rPorts.Count; w3++)
@@ -1868,8 +1872,8 @@ namespace AirPort
                         {
                             if (fetchCancel) return;
                             int i3;
-                            lock (g) { if (ri + 1 >= okList.Count) return; ri++; i3 = ri; }
-                            Node n = okList[i3];
+                            lock (g) { if (ri + 1 >= speedList.Count) return; ri++; i3 = ri; }
+                            Node n = speedList[i3];
                             Safe(delegate { retestLive.Add(n.Name); retestFail.Remove(n.Name); RefreshListLive(); });
                             int myNo;
                             lock (g) { si++; myNo = si; }
@@ -1901,9 +1905,9 @@ namespace AirPort
                                 else retestFail.Remove(nodeNow.Name);
                                 RefreshListLive();
                             });
-                            float pp = 0.4f + 0.6f * myNo / Math.Max(1, okList.Count);
+                            float pp = 0.4f + 0.6f * myNo / Math.Max(1, speedList.Count);
                             SetRetestProgress(pp, "测速中 " + (int)(pp * 100) + "%");
-                            Report("重测速度 " + myNo + "/" + okList.Count, 40 + myNo * 60 / Math.Max(1, okList.Count));
+                            Report("重测速度 " + myNo + "/" + speedList.Count, 40 + myNo * 60 / Math.Max(1, speedList.Count));
                         }
                     });
                     rt.IsBackground = true; rts.Add(rt); rt.Start();
@@ -2307,6 +2311,7 @@ namespace AirPort
                         if (sp > 0) nd.SpeedKB = sp;
                         nd.WebOK = wok > 0 ? wok : 0;
                         if (wok > 0) nd.Alive = true;
+                        if (sp > 0 || wok > 0) retestFail.Remove(nd.Name);
                         FillList();
                         string txt = Math.Round(sp) + " KB/s · " + (wok > 0 ? "网页正常" : "网页打不开");
                         ShowToast(Ui.Clean(nd.Name) + " · " + txt, wok > 0 ? Ui.Accent : Ui.Red);
@@ -3167,6 +3172,8 @@ namespace AirPort
                 }
             }
             currentNode = name;
+            // 手动切过去能成，就说明这个节点是活的：把「失效」标记撤掉
+            if (retestFail.Remove(name)) Core.Log("手动切换成功，撤销 " + Ui.Clean(name) + " 的失效标记");
             foreach (Node nn in nodes) if (nn.Name == name) { SetDelay(nn.Delay); break; }
             SetHeroNode(name, true, "127.0.0.1:" + port + " · 已手动切换");
             Status("已手动切换到 " + name, OK);

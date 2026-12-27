@@ -1545,10 +1545,26 @@ namespace AirPort
         // 直接测某个节点（不切换组），可多线程并发
         public static int DelayOf(int ctrlPort, string nodeName, int timeoutMs)
         {
+            // 只问 gstatic 会误判：有些节点（尤其 ss/中转）访问 gstatic 被墙或被调度到死路上，
+            // 但 YouTube/Cloudflare 都正常。所以依次换两个探测地址，只要有一个通就算可达。
+            string[] probes = new string[] {
+                "https://www.gstatic.com/generate_204",
+                "https://cp.cloudflare.com/generate_204"
+            };
+            foreach (string probe in probes)
+            {
+                int d = DelayOfOne(ctrlPort, nodeName, timeoutMs, probe);
+                if (d >= 0) return d;
+            }
+            return -1;
+        }
+
+        static int DelayOfOne(int ctrlPort, string nodeName, int timeoutMs, string probeUrl)
+        {
             try
             {
                 string url = "http://127.0.0.1:" + ctrlPort + "/proxies/" + Uri.EscapeDataString(nodeName) +
-                             "/delay?timeout=" + timeoutMs + "&url=" + Uri.EscapeDataString("https://www.gstatic.com/generate_204");
+                             "/delay?timeout=" + timeoutMs + "&url=" + Uri.EscapeDataString(probeUrl);
                 string r = Rest(url, "GET", null, "np", timeoutMs + 2500);
                 Match m = Regex.Match(r, "\"delay\"\\s*:\\s*(\\d+)");
                 if (m.Success) return int.Parse(m.Groups[1].Value);
