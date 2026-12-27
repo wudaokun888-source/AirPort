@@ -85,7 +85,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private var fetchStageView: View? = null
     private var fetchPct: TextView? = null
     private var fetchStage: TextView? = null
-    private var logView: TextView? = null
+    private var logBox: LinearLayout? = null
     private var logScroll: ScrollView? = null
     private var curPct = 0
     private var curStage = "等待开始"
@@ -532,9 +532,10 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         fetchBtn = null
         fetchPct = null
         fetchStage = null
-        logView = null
+        logBox = null
         logScroll = null
         logJump = null
+        logLines.clear()
         subLink = null
         regionSig = ""
     }
@@ -956,7 +957,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         FetchHub.reset()
         curPct = 0
         curStage = why
-        logView?.text = ""
+        clearLog()
         bar?.progress = 0
         bar?.busy = true
         fetchStage?.text = why
@@ -1756,7 +1757,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             FetchHub.reset()
             curPct = 0
             curStage = "等待开始"
-            logView?.text = ""
+            clearLog()
             bar?.progress = 0
             bar?.busy = true
             fetchStage?.text = "等待开始"
@@ -1793,23 +1794,35 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         ui.removeCallbacks(fetchTick)
         ui.post(fetchTick)
 
-        // 内容区：获取中显示进度日志，空闲时显示使用说明
-        val content = LinearLayout(this)
-        content.orientation = LinearLayout.VERTICAL
+        // 内容区：获取中显示进度日志，空闲时显示使用说明。
+        // 两块都占满内容区、互斥显示，所以用 FrameLayout 叠放——用 LinearLayout 会各自占满高度、下面那块被挤出屏幕
+        val content = FrameLayout(this)
 
+        // 一行一个 TextView，按行追加：整段 TextView 一旦重设 text 就会先跳回开头再滚到底（看起来就是乱跳），
+        // 按行追加天然不会回顶，也不用为了控制长度整段重排
         val sc = ScrollView(this)
         sc.setBackgroundColor(BG)
-        val lv = tv("", 11, SUB)
-        lv.setPadding(dp(10f), dp(10f), dp(10f), dp(10f))
-        lv.background = bg(LOGBG, 10f)
-        lv.setTextIsSelectable(true)
-        val initLog = FetchHub.logs().joinToString("\n")
-        lv.text = if (initLog.isEmpty()) "进度日志会显示在这里：几点几分、做到哪一步、耗时多久" else initLog
-        sc.addView(lv)
-        logView = lv
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+        box.background = bg(LOGBG, 10f)
+        sc.addView(box, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        logBox = box
         logScroll = sc
-        // 只有「贴在最底部」时才自动跟着新日志走；用户往上翻去看前面的行时不会被拽回来
+        logLines.clear()
+        logPlaceholder = null
         logFollow = true
+        val initLog = FetchHub.logs()
+        if (initLog.isEmpty()) showLogPlaceholder()
+        else for (l in initLog.takeLast(300)) addLogLine(l)
+        // 内容高度一变（新日志进来、老行被裁掉）就贴到最底：放在 layout 回调里做，
+        // 滚动和重绘在同一帧完成，不会出现「先到顶再到底」的闪跳
+        box.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, oldBottom ->
+            if (bottom == oldBottom) return@addOnLayoutChangeListener
+            if (!logFollow) return@addOnLayoutChangeListener
+            val max = maxOf(0, bottom - sc.height)
+            if (sc.scrollY != max) sc.scrollTo(0, max)
+        }
         // 翻上去之后右下角浮一个「回到最新」，点一下回到实时日志并恢复跟随
         val logWrap = FrameLayout(this)
         logWrap.addView(sc, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -1828,13 +1841,16 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
         logWrap.addView(jump, jlp)
         logJump = jump
-        sc.setOnScrollChangeListener { _, _, _, _, _ ->
-            val max = maxOf(0, lv.height - sc.height)
-            logFollow = sc.scrollY >= max - dp(24f)
-            logJump?.visibility = if (logFollow) View.GONE else View.VISIBLE
+        // 用户自己往上翻 = 想回头看前面的日志，这时停止跟随、右下角给「回到最新」，别把人拽回去
+        sc.setOnScrollChangeListener { _, _, y, _, _ ->
+            val max = maxOf(0, box.height - sc.height)
+            val atBottom = y >= max - dp(24f)
+            if (atBottom == logFollow) return@setOnScrollChangeListener
+            logFollow = atBottom
+            logJump?.visibility = if (atBottom) View.GONE else View.VISIBLE
         }
         sc.post { scrollLogToBottom() }
-        content.addView(logWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        content.addView(logWrap, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         val guideSc = ScrollView(this)
         guideSc.setBackgroundColor(BG)
@@ -1844,7 +1860,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         guideHolder = guideCol
         buildGuide(guideCol)
         guideSc.addView(guideCol)
-        content.addView(guideSc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        content.addView(guideSc, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         fetchGuide = guideSc
         fetchLogWrap = sc
 
@@ -1962,63 +1978,77 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
     }
 
-    // 日志按批刷新：原来每来一行就 append 一次、再 fullScroll 一次，
-    // 测速阶段几百行日志会让 TextView 反复重排、每次都滚到底，界面明显发顿，
-    // 文本本身也无限增长（一段时间后内存和重绘都越来越贵）。
+    // 日志按批刷新：内核/服务在后台线程一行一行地写，这里先攒起来，每 150 毫秒统一追加一次，
+    // 避免几百行日志把主线程压满
     private val logBuf = StringBuilder()
     private var logScheduled = false
     private val logHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val logFlushTask = Runnable { flushLog() }
 
+    private val logLines = ArrayList<TextView>()
+    private var logPlaceholder: TextView? = null
+    private var logFollow = true
+    private var logJump: View? = null
+
     private fun appendLog(s: String) {
-        if (logView == null) return
+        if (logBox == null) return
         // 后台线程（内核/服务）也会往这里写，StringBuilder 不是线程安全的，串一下防止日志串行错乱
         synchronized(logBuf) { logBuf.append(s).append('\n') }
         if (logBuf.length > 8000) { flushLog(); return }
         if (!logScheduled) {
             logScheduled = true
-            logHandler.postDelayed(logFlushTask, 200)
+            logHandler.postDelayed(logFlushTask, 150)
         }
-    }
-
-    private var logFollow = true
-    private var logJump: View? = null
-
-    /** 贴底跟随：只在用户本来就在底部时往下跟，避免日志刷一条就把正在看的内容拽走 */
-    private fun scrollLogToBottom() {
-        val sc = logScroll ?: return
-        val v = logView ?: return
-        if (!logFollow) return
-        val max = maxOf(0, v.height - sc.height)
-        if (sc.scrollY != max) sc.scrollTo(0, max)
     }
 
     private fun flushLog() {
         logScheduled = false
-        val v = logView ?: run { logBuf.setLength(0); return }
-        if (logBuf.isEmpty()) return
+        if (logBox == null) { synchronized(logBuf) { logBuf.setLength(0) }; return }
         val add = synchronized(logBuf) {
             val t = logBuf.toString()
             logBuf.setLength(0)
             t
         }
-        // 用 append 而不是把整段 text 重新 set 一遍：重设 text 会让 ScrollView 先跳回顶部再滚到底，
-        // 看起来就是「日志乱跳」，而且每 0.2 秒重排全部文本，越长越顿
-        v.append(add)
-        // 只留最后 20000 个字符（约 300 行），旧日志留在 FetchHub 的日志文件和 logs() 里，不丢信息
-        if (v.text.length > 24000) {
-            val sc = logScroll
-            val oldH = v.height
-            val ratio = if (oldH > 0 && sc != null) sc.scrollY.toFloat() / oldH else 1f
-            val keep = v.text.toString()
-            v.text = keep.substring(keep.length - 20000)
-            // 截断会让内容整体上移，按原来看到的相对位置还原，不然正在看的行会突然跳走
-            if (sc != null) v.post {
-                if (logFollow) scrollLogToBottom()
-                else sc.scrollTo(0, (ratio * v.height).toInt())
-            }
-        }
-        if (logFollow) v.post { scrollLogToBottom() }
+        if (add.isEmpty()) return
+        for (line in add.split('\n')) if (line.isNotEmpty()) addLogLine(line)
+    }
+
+    private fun showLogPlaceholder() {
+        val box = logBox ?: return
+        if (logPlaceholder != null) return
+        val t = tv("进度日志会显示在这里：几点几分、做到哪一步、耗时多久", 11, SUB)
+        box.addView(t)
+        logPlaceholder = t
+    }
+
+    private fun clearLog() {
+        val box = logBox ?: return
+        box.removeAllViews()
+        logLines.clear()
+        logPlaceholder = null
+        logFollow = true
+        logJump?.visibility = View.GONE
+        showLogPlaceholder()
+    }
+
+    private fun addLogLine(line: String) {
+        val box = logBox ?: return
+        logPlaceholder?.let { box.removeView(it); logPlaceholder = null }
+        val t = tv(line, 11, SUB)
+        t.setPadding(0, dp(2f), 0, dp(2f))
+        box.addView(t)
+        logLines.add(t)
+        // 只留最近 400 行：旧日志还在 FetchHub 的日志文件里，界面不会被无限撑大也不会整段重排
+        while (logLines.size > 400) box.removeView(logLines.removeAt(0))
+    }
+
+    /** 贴底跟随：只在用户本来就停在底部时往下跟，避免把正在往回看的人拽走 */
+    private fun scrollLogToBottom() {
+        val sc = logScroll ?: return
+        val box = logBox ?: return
+        if (!logFollow) return
+        val max = maxOf(0, box.height - sc.height)
+        if (sc.scrollY != max) sc.scrollTo(0, max)
     }
 
     // ---------------- 设置 ----------------
