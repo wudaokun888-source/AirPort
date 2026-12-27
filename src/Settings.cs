@@ -164,6 +164,15 @@ namespace AirPort
                 tabPills[i] = b;
             }
 
+            // 一级菜单右侧常驻「检查更新」：不管停在哪个分区，一眼就能点到，不用再钻进高级与诊断
+            btnTopUpd = new PillButton();
+            btnTopUpd.Text = "检查更新";
+            btnTopUpd.Style = PillButton.Kind.Tinted;
+            btnTopUpd.Small = true;
+            btnTopUpd.Radius = 10f;
+            btnTopUpd.Click += delegate { CheckUpdateClicked(); };
+            cardSet.Controls.Add(btnTopUpd);
+
             secPanel = new Card();
             secPanel.Radius = 14f;
             secPanel.UseShadow = false;
@@ -535,7 +544,7 @@ namespace AirPort
 
             lbVerUpd = Mk("当前 " + Updater.Version + "（电脑端）", 8.5f, false, Ui.Sub);
 
-            AddCustom(4, "版本与更新", 44, delegate(int x, int y, int w)
+            AddCustom(3, "版本与更新", 44, delegate(int x, int y, int w)
             {
                 btnCheckUpd.SetBounds(x, y, 108, 32);
                 lbVerUpd.SetBounds(x + 116, y + 8, Math.Max(120, w - 116), 20);
@@ -545,6 +554,7 @@ namespace AirPort
         // ---------------- 检查更新 ----------------
         Label lbVerUpd;
         PillButton btnCheckUpd;
+        PillButton btnTopUpd;
         bool checkingUpdate = false;
 
         bool updatingNow = false;
@@ -727,9 +737,12 @@ namespace AirPort
             // 五个分区胶囊：一页一块，找东西不用上下滚
             int tabsY = top + 64;
             int tgap = 8;
-            int tw = (SW - padX * 2 - tgap * 4) / 5;
+            int updW = 96;
+            int tw = (SW - padX * 2 - tgap * 4 - updW - 8) / 5;
             for (int i = 0; i < tabPills.Length; i++)
                 tabPills[i].SetBounds(padX + i * (tw + tgap), tabsY, tw, 32);
+            if (btnTopUpd != null)
+                btnTopUpd.SetBounds(padX + 5 * tw + tgap * 4 + 8, tabsY, updW, 32);
 
             int by = SH - 48;
             int py = tabsY + 42;

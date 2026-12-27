@@ -27,6 +27,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -533,6 +534,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         fetchStage = null
         logView = null
         logScroll = null
+        logJump = null
         subLink = null
         regionSig = ""
     }
@@ -633,6 +635,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         btnToggle = toggle
         col.addView(gap(toggle, 12f))
 
+        col.addView(gap(preferRow(), 14f))
+
         val headRow = LinearLayout(this)
         headRow.orientation = LinearLayout.HORIZONTAL
         headRow.gravity = Gravity.CENTER_VERTICAL
@@ -671,12 +675,175 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         return v
     }
 
+    /** 首页「优先连接地区」：和电脑端一致，一栏胶囊选择器，默认「不限 · 全球最快」 */
+    private fun preferRow(): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.background = bg(CARD, 14f)
+        row.setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.addView(tv("优先连接地区", 13, TXT, true))
+        val sm = tv(preferSummary(), 11, SUB)
+        sm.setPadding(0, dp(3f), 0, 0)
+        preferSm = sm
+        box.addView(sm)
+        row.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val pill = LinearLayout(this)
+        pill.orientation = LinearLayout.HORIZONTAL
+        pill.gravity = Gravity.CENTER_VERTICAL
+        pill.background = bgStroke(CARD2, 10f, LINE, 1f)
+        pill.setPadding(dp(12f), dp(8f), dp(10f), dp(8f))
+        val lab = tv(regionLabel(), 12, if (Prefs.preferRegion.isEmpty()) TXT else ACCENT, true)
+        preferPill = lab
+        pill.addView(lab)
+        pill.addView(tv(" \u2304", 12, SUB))
+        pill.setOnClickListener { openRegionSheet() }
+        row.addView(pill)
+        return row
+    }
+
+    private var preferPill: android.widget.TextView? = null
+    private var preferSm: android.widget.TextView? = null
+
+    private fun syncPreferRow() {
+        preferPill?.let {
+            it.text = regionLabel()
+            it.setTextColor(if (Prefs.preferRegion.isEmpty()) TXT else ACCENT)
+        }
+        preferSm?.let { it.text = preferSummary() }
+    }
+
+    private fun regionLabel(): String =
+        if (Prefs.preferRegion.isEmpty()) "不限 · 全球最快" else Parse.cnName(Prefs.preferRegion)
+
+    private fun preferSummary(): String {
+        if (Prefs.preferRegion.isEmpty()) return "自动挑选全球实测最快的节点"
+        val cnt = nodes.count { it.country == Prefs.preferRegion }
+        return "只在" + regionLabel() + "内挑最快（现有 " + cnt + " 个）· 该地区无可用时自动退回全球"
+    }
+
+    /** 地区选择弹层：不限 + 现有节点覆盖的国家，附带节点数与最快速度，方便直接判断选哪个 */
+    private fun openRegionSheet() {
+        val dlg = android.app.Dialog(this)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.background = bg(CARD, 18f)
+        box.setPadding(dp(6f), dp(12f), dp(6f), dp(8f))
+        box.addView(tv("优先连接地区", 15, TXT, true).also { it.setPadding(dp(14f), 0, dp(14f), dp(2f)) })
+        box.addView(tv("选一个地区后，只在这个地区里挑最快节点", 11, SUB).also {
+            it.setPadding(dp(14f), 0, dp(14f), dp(8f))
+        })
+
+        val scroll = ScrollView(this)
+        scroll.isVerticalScrollBarEnabled = false
+        val inner = LinearLayout(this)
+        inner.orientation = LinearLayout.VERTICAL
+        scroll.addView(inner)
+
+        fun rowItem(code: String, title: String, desc: String, selected: Boolean) {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            r.gravity = Gravity.CENTER_VERTICAL
+            r.setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+            r.background = if (selected) bgStroke(CARD2, 10f, ACCENT, 1.5f)
+            else bgStroke(CARD, 10f, Color.TRANSPARENT, 1f)
+            val col = LinearLayout(this)
+            col.orientation = LinearLayout.VERTICAL
+            col.addView(tv(title, 14, if (selected) ACCENT else TXT, true))
+            if (desc.isNotEmpty()) {
+                val d = tv(desc, 11, SUB)
+                d.setPadding(0, dp(2f), 0, 0)
+                col.addView(d)
+            }
+            r.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (selected) r.addView(tv("✓", 15, ACCENT, true))
+            r.setOnClickListener {
+                try {
+                    dlg.dismiss()
+                } catch (ignored: Exception) {
+                }
+                pickRegion(code)
+            }
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(dp(8f), dp(3f), dp(8f), dp(3f))
+            inner.addView(r, lp)
+        }
+
+        rowItem("", "不限 · 全球最快", "在所有节点里挑实测最快的那个", Prefs.preferRegion.isEmpty())
+        val byCountry = nodes.groupBy { it.country }.entries
+            .filter { it.key.isNotEmpty() }
+            .sortedByDescending { e -> e.value.maxOfOrNull { it.speed } ?: 0.0 }
+        for (e in byCountry) {
+            val best = e.value.maxByOrNull { it.speed }
+            val sp = best?.speed ?: 0.0
+            rowItem(
+                e.key, Parse.cnName(e.key),
+                e.value.size.toString() + " 个节点 · 最快 " + (if (sp >= 1) sp.toInt().toString() + " KB/s" else "未测速"),
+                Prefs.preferRegion == e.key
+            )
+        }
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
+        wrap.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val cancel = tv("取消", 15, SUB, true)
+        cancel.gravity = Gravity.CENTER
+        cancel.setPadding(0, dp(14f), 0, dp(10f))
+        cancel.setOnClickListener { dlg.dismiss() }
+        wrap.addView(cancel)
+        box.addView(wrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(420f)))
+
+        dlg.setContentView(box)
+        val win = dlg.window
+        if (win != null) {
+            win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            win.setGravity(Gravity.BOTTOM)
+            win.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            win.setDimAmount(0.45f)
+        }
+        dlg.show()
+        val w2 = dlg.window
+        if (w2 != null) {
+            val lp = w2.attributes
+            lp.width = resources.displayMetrics.widthPixels - dp(28f)
+            w2.attributes = lp
+        }
+    }
+
+    /** 选地区：立即切到该地区最快的节点；已连接就热切换，没连接就记下选择 */
+    private fun pickRegion(code: String) {
+        Prefs.preferRegion = code
+        Prefs.setAutoPick(this, true)
+        val pool = Prefs.preferPool(nodes, Prefs.ignored(this))
+        val best = pool.filter { it.speed > 0 }.maxByOrNull { it.speed }
+            ?: pool.filter { it.delay > 0 }.minByOrNull { it.delay }
+        if (best == null) {
+            toast("还没有可用节点，先去「获取」页拉取")
+        } else {
+            Prefs.setSelectedNode(this, best.name)
+            if (AirportService.active) {
+                val i = Intent(this, AirportService::class.java)
+                i.action = AirportService.ACTION_SWITCH
+                i.putExtra("name", best.name)
+                try {
+                    startService(i)
+                } catch (ignored: Exception) {
+                }
+            }
+            toast(if (code.isEmpty()) "已切到全球最快 " + dispName(best) else "已切到 " + regionLabel() + " 最快 " + dispName(best))
+        }
+        regionSig = ""
+        renderNodes()
+        refreshOverview()
+    }
+
     /** 首页地区列表：竖向排列，可切换速度/延迟排序 */
     private fun fillRegions() {
         val host = regionHost ?: return
         val curName = if (AirportService.active && AirportService.currentName.isNotEmpty()) AirportService.currentName else Prefs.selectedNode(this)
         val sig = nodes.joinToString("|") { it.name + ":" + it.speed.toInt() + ":" + it.delay } +
-                "#" + curName + "#" + sortSpeed + "#" + AirportService.active
+                "#" + curName + "#" + sortSpeed + "#" + AirportService.active + "#" + Prefs.preferRegion
         if (sig == regionSig && host.childCount > 0) return
         regionSig = sig
         host.removeAllViews()
@@ -700,6 +867,14 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val list = ArrayList(best.entries)
         if (sortSpeed) list.sortByDescending { it.value.speed }
         else list.sortBy { if (it.value.delay > 0) it.value.delay else 99999 }
+        // 设了「优先连接地区」就把该地区排到最前面，跟节点页顺序一致
+        if (Prefs.preferRegion.isNotEmpty()) {
+            val picked = list.filter { it.key == Prefs.preferRegion }
+            if (picked.isNotEmpty()) {
+                list.removeAll(picked)
+                list.addAll(0, picked)
+            }
+        }
 
         host.addView(autoNodeRow())
         host.addView(gap(LinearLayout(this), 6f))
@@ -855,6 +1030,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private fun refreshOverview() {
         val st = ovState ?: return
+        syncPreferRow()
         val err = AirportService.consumeError()
         if (err.isNotEmpty() && !AirportService.active) toast(err)
         val on = AirportService.active
@@ -1195,15 +1371,20 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         list.addView(autoRow)
         val autoGap = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8f))
         list.addView(LinearLayout(this), autoGap)
+        // 优先连接地区：该地区的节点整体提到最前面，并按速度从快到慢
+        val ordered = if (Prefs.preferRegion.isEmpty()) nodes else {
+            val pref = nodes.filter { it.country == Prefs.preferRegion }.sortedByDescending { it.speed }
+            pref + nodes.filter { it.country != Prefs.preferRegion }
+        }
         if (groupBy) {
-            val groups = nodes.groupBy { countryOf(it) }.toList()
+            val groups = ordered.groupBy { countryOf(it) }.toList()
                 .sortedByDescending { e -> e.second.maxOfOrNull { it.speed } ?: 0.0 }
             for ((c, arr) in groups) {
                 list.addView(groupTitle(c, arr.size, arr.maxOfOrNull { it.speed } ?: 0.0))
                 for (n in arr) addRow(n)
             }
         } else {
-            for (n in nodes) addRow(n)
+            for (n in ordered) addRow(n)
         }
 
         if (nodes.isEmpty()) {
@@ -1239,8 +1420,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private fun pickAuto() {
         Prefs.setAutoPick(this, true)
         Prefs.setSelectedNode(this, "")
-        val ign = Prefs.ignored(this)
-        val usable = nodes.filter { !ign.contains(it.key) && it.site != -1 }
+        val usable = Prefs.preferPool(nodes, Prefs.ignored(this))
         val best = usable.filter { it.speed > 0 }.maxByOrNull { it.speed }
             ?: usable.filter { it.delay > 0 }.minByOrNull { it.delay }
         if (AirportService.active && best != null) {
@@ -1628,8 +1808,33 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         sc.addView(lv)
         logView = lv
         logScroll = sc
-        sc.post { sc.fullScroll(View.FOCUS_DOWN) }
-        content.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // 只有「贴在最底部」时才自动跟着新日志走；用户往上翻去看前面的行时不会被拽回来
+        logFollow = true
+        // 翻上去之后右下角浮一个「回到最新」，点一下回到实时日志并恢复跟随
+        val logWrap = FrameLayout(this)
+        logWrap.addView(sc, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val jump = tv("回到最新 ↓", 11, Color.WHITE, true)
+        jump.setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+        jump.background = bg(ACCENT, 14f)
+        val jlp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        jlp.gravity = Gravity.BOTTOM or Gravity.END
+        jlp.rightMargin = dp(12f)
+        jlp.bottomMargin = dp(12f)
+        jump.visibility = View.GONE
+        jump.setOnClickListener {
+            logFollow = true
+            jump.visibility = View.GONE
+            scrollLogToBottom()
+        }
+        logWrap.addView(jump, jlp)
+        logJump = jump
+        sc.setOnScrollChangeListener { _, _, _, _, _ ->
+            val max = maxOf(0, lv.height - sc.height)
+            logFollow = sc.scrollY >= max - dp(24f)
+            logJump?.visibility = if (logFollow) View.GONE else View.VISIBLE
+        }
+        sc.post { scrollLogToBottom() }
+        content.addView(logWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         val guideSc = ScrollView(this)
         guideSc.setBackgroundColor(BG)
@@ -1767,7 +1972,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private fun appendLog(s: String) {
         if (logView == null) return
-        logBuf.append(s).append('\n')
+        // 后台线程（内核/服务）也会往这里写，StringBuilder 不是线程安全的，串一下防止日志串行错乱
+        synchronized(logBuf) { logBuf.append(s).append('\n') }
         if (logBuf.length > 8000) { flushLog(); return }
         if (!logScheduled) {
             logScheduled = true
@@ -1775,15 +1981,44 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
     }
 
+    private var logFollow = true
+    private var logJump: View? = null
+
+    /** 贴底跟随：只在用户本来就在底部时往下跟，避免日志刷一条就把正在看的内容拽走 */
+    private fun scrollLogToBottom() {
+        val sc = logScroll ?: return
+        val v = logView ?: return
+        if (!logFollow) return
+        val max = maxOf(0, v.height - sc.height)
+        if (sc.scrollY != max) sc.scrollTo(0, max)
+    }
+
     private fun flushLog() {
         logScheduled = false
         val v = logView ?: run { logBuf.setLength(0); return }
-        val add = if (logBuf.isEmpty()) return else logBuf.toString()
-        logBuf.setLength(0)
-        val merged = v.text.toString() + add
+        if (logBuf.isEmpty()) return
+        val add = synchronized(logBuf) {
+            val t = logBuf.toString()
+            logBuf.setLength(0)
+            t
+        }
+        // 用 append 而不是把整段 text 重新 set 一遍：重设 text 会让 ScrollView 先跳回顶部再滚到底，
+        // 看起来就是「日志乱跳」，而且每 0.2 秒重排全部文本，越长越顿
+        v.append(add)
         // 只留最后 20000 个字符（约 300 行），旧日志留在 FetchHub 的日志文件和 logs() 里，不丢信息
-        v.text = if (merged.length > 20000) merged.substring(merged.length - 20000) else merged
-        logScroll?.fullScroll(View.FOCUS_DOWN)
+        if (v.text.length > 24000) {
+            val sc = logScroll
+            val oldH = v.height
+            val ratio = if (oldH > 0 && sc != null) sc.scrollY.toFloat() / oldH else 1f
+            val keep = v.text.toString()
+            v.text = keep.substring(keep.length - 20000)
+            // 截断会让内容整体上移，按原来看到的相对位置还原，不然正在看的行会突然跳走
+            if (sc != null) v.post {
+                if (logFollow) scrollLogToBottom()
+                else sc.scrollTo(0, (ratio * v.height).toInt())
+            }
+        }
+        if (logFollow) v.post { scrollLogToBottom() }
     }
 
     // ---------------- 设置 ----------------
@@ -1921,6 +2156,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         mgo.setOnClickListener { openMember() }
         m.addView(mgo)
         col.addView(card(m, 16f))
+            col.addView(updateCard(vn ?: ""))
             col.addView(entryCard())
             col.addView(gap(card(powerCard(), 14f)))
         val about = tv("AirPort " + vn + " · 免费节点自动获取、分流与智能切换\n节点来自公开订阅源，仅用于学习与网络调试", 11, SUB)
@@ -2107,19 +2343,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         col.addView(gap(card(c3, 14f)))
             }
             3 -> col.addView(AdvSet.build(this, 0))
-            4 -> {
-                col.addView(AdvSet.build(this, 1))
-        val cu = LinearLayout(this)
-        cu.orientation = LinearLayout.VERTICAL
-        cu.addView(tv("版本与更新", 15, TXT, true))
-        val verLine = tv("当前版本 AirPort " + vn, 11, SUB)
-        cu.addView(verLine)
-        val upBtn = button("检查更新", CARD2, TXT)
-        upBtn.textSize = 13f
-        upBtn.setOnClickListener { checkUpdate(upBtn, verLine, vn) }
-        cu.addView(gap(upBtn, 10f))
-        col.addView(gap(card(cu, 14f)))
-            }
+            4 -> col.addView(AdvSet.build(this, 1))
             5 -> {
                 col.addView(AdvSet.build(this, 2))
                 col.addView(AdvSet.build(this, 3))
@@ -2169,6 +2393,25 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         t.setPadding(0, dp(10f), 0, dp(10f))
         row.addView(t)
         return row
+    }
+
+    /** 一级菜单里的「检查更新」：不用再钻进「启动与更新」里找 */
+    private fun updateCard(vn: String): View {
+        val cu = LinearLayout(this)
+        cu.orientation = LinearLayout.VERTICAL
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.addView(tv("检查更新", 15, TXT, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val upBtn = smallBtn("检查更新", CARD2, TXT)
+        upBtn.textSize = 12f
+        head.addView(upBtn)
+        cu.addView(head)
+        val verLine = tv("当前版本 AirPort " + vn + " · 启动时会自动检查一次", 11, SUB)
+        verLine.setPadding(0, dp(4f), 0, 0)
+        cu.addView(verLine)
+        upBtn.setOnClickListener { checkUpdate(upBtn, verLine, vn) }
+        return gap(card(cu, 14f))
     }
 
     /** 一级目录：六组入口，右侧小字是当前状态摘要，不用进去也知道现在什么设置 */

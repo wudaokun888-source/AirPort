@@ -125,10 +125,11 @@ class AirportService : VpnService() {
             val want = Prefs.selectedNode(this)
             var pick = nodes[0]
             if (Prefs.autoPick(this@AirportService) || want.isEmpty()) {
-                val fastest = nodes.filter { it.speed > 0 }.maxByOrNull { it.speed }
-                val lowest = nodes.filter { it.delay > 0 }.minByOrNull { it.delay }
-                pick = fastest ?: lowest ?: nodes[0]
-                slog("auto pick=" + pick.name)
+                val pool = Prefs.preferPool(nodes, Prefs.ignored(this@AirportService))
+                val fastest = pool.filter { it.speed > 0 }.maxByOrNull { it.speed }
+                val lowest = pool.filter { it.delay > 0 }.minByOrNull { it.delay }
+                pick = fastest ?: lowest ?: pool.firstOrNull() ?: nodes[0]
+                slog("auto pick=" + pick.name + " region=" + Prefs.preferRegion)
             } else {
                 for (n in nodes) if (n.name == want) {
                     pick = n
@@ -345,7 +346,7 @@ class AirportService : VpnService() {
                                 val now = System.currentTimeMillis()
                                 val nodes = Nodes.load(this@AirportService)
                                 val ign = Prefs.ignored(this@AirportService)
-                                val usable = nodes.filter { !ign.contains(it.key) && it.site != -1 }
+                                val usable = Prefs.preferPool(nodes, ign)
                                 // 阈值不再写死：按现有节点实测延迟的中位数 ×2.2 算，钳在 160~1200ms，
                                 // 再和用户手填的值取大者（手填只是保底，不会把阈值压到一抖动就换）
                                 val ds = usable.map { it.delay }.filter { it > 0 }.sorted()

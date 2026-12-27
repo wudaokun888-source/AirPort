@@ -313,7 +313,7 @@ class Kernel(val ctrlPort: Int, val secret: String) {
         }
 
         /** 通过本地代理真实下载，返回 KB/s */
-        fun speed(proxyPort: Int, bytes: Int, timeoutMs: Int, earlyMinKBps: Double = 0.0): Double {
+        fun speed(proxyPort: Int, bytes: Int, timeoutMs: Int, earlyMinKBps: Double = 0.0, abortBelowKBps: Double = 0.0): Double {
             var c: HttpURLConnection? = null
             return try {
                 val p = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort))
@@ -347,6 +347,9 @@ class Kernel(val ctrlPort: Int, val secret: String) {
                         if (System.currentTimeMillis() > deadline) break
                         // 明显达不到达标线的节点不必耗满整个预算
                         if (earlyMinKBps > 0 && el > 2000 && total / 1024.0 / (el / 1000.0) < earlyMinKBps / 3.0) break
+                        // 保留名单已满、且这个节点连「最慢那个已保留节点」的一半都跑不到，再等下去也改变不了结论，
+                        // 直接收工返回（返回的仍是真实测得的平均速度，只是不再耗满整个预算）
+                        if (abortBelowKBps > 0 && el > 1800 && total / 1024.0 / (el / 1000.0) < abortBelowKBps * 0.5) break
                         n = ins.read(buf)
                     }
                 }
@@ -365,13 +368,14 @@ class Kernel(val ctrlPort: Int, val secret: String) {
          * 把每条连接的速度加起来。单连接容易卡在服务端限速或单流窗口上，测不出真实带宽；
          * 精测阶段独占带宽跑这个，成绩才接近实际使用体验。
          */
-        fun speedMulti(proxyPort: Int, conns: Int, bytesPerConn: Int, timeoutMs: Int, earlyMinKBps: Double = 0.0): Double {
-            if (conns <= 1) return speed(proxyPort, bytesPerConn, timeoutMs, earlyMinKBps)
+        fun speedMulti(proxyPort: Int, conns: Int, bytesPerConn: Int, timeoutMs: Int, earlyMinKBps: Double = 0.0, abortBelowKBps: Double = 0.0): Double {
+            if (conns <= 1) return speed(proxyPort, bytesPerConn, timeoutMs, earlyMinKBps, abortBelowKBps)
             val res = DoubleArray(conns)
             val ths = ArrayList<Thread>()
             val per = if (earlyMinKBps > 0) earlyMinKBps / conns else 0.0
+            val abortPer = if (abortBelowKBps > 0) abortBelowKBps / conns else 0.0
             for (i in 0 until conns) {
-                val t = Thread { res[i] = speed(proxyPort, bytesPerConn, timeoutMs, per) }
+                val t = Thread { res[i] = speed(proxyPort, bytesPerConn, timeoutMs, per, abortPer) }
                 t.isDaemon = true
                 t.start()
                 ths.add(t)

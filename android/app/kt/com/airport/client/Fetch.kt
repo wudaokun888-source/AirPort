@@ -382,6 +382,11 @@ object Fetch {
         if (logLevel <= 0 && m.startsWith("  ") && !m.contains("失败") && !m.contains("达标") && !m.contains("偏慢")) return
         // SimpleDateFormat 不是线程安全的，这里在多个工作线程里并发调用，必须每次新建
         val line = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date()) + "  " + m
+        // 同时写一份到 logcat，出问题时不依赖界面也能复盘每一步的耗时
+        try {
+            android.util.Log.i("AirPortFetch", m)
+        } catch (ignored: Throwable) {
+        }
         ui.post { cb.log(line) }
     }
 
@@ -687,7 +692,9 @@ object Fetch {
                     Thread.sleep(80)
                 } catch (ignored: InterruptedException) {
                 }
-                val sp = Kernel.speedMulti(7900, 2, 3072 * 1024, 4200, minSpeed)
+                // 保留名单满了之后，明显够不着最慢保留节点的候选只测到能判断为止，不必耗满 4.2 秒
+                val abort = if (kept.size >= maxOut && kept[kept.size - 1].speed > 0) kept[kept.size - 1].speed * 0.95 else 0.0
+                val sp = Kernel.speedMulti(7900, 2, 3072 * 1024, 4200, minSpeed, abort)
                 n.speed = sp
                 refined++
                 prog(cb, 73 + minOf(18, (i + 1) * 18 / maxOf(1, refine.size)), "第二轮精测 ${i + 1}/${refine.size} · " + n.name)

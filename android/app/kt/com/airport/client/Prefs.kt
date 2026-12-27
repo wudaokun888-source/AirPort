@@ -14,6 +14,24 @@ object Prefs {
     fun selectedNode(c: Context) = sp(c).getString("node", "") ?: ""
     fun setSelectedNode(c: Context, name: String) = sp(c).edit().putString("node", name).apply()
 
+    // ---- 优先连接地区 ----
+    // 和电脑端一致：只存在内存里，每次打开 App 都回到「不限 · 全球最快」，
+    // 避免上次选了某个国家之后下次启动被锁在那个国家里。
+    @Volatile var preferRegion: String = ""
+
+    /**
+     * 自动选择 / 自动切换 / 启动时可用的候选池：
+     * 先剔掉手动忽略的和国外站点打不开的；再按「优先连接地区」收窄。
+     * 设了地区但该地区一个能用的都没有时退回全球，不会让用户连不上。
+     */
+    fun preferPool(nodes: List<Node>, ignored: Set<String>): List<Node> {
+        val base = nodes.filter { !ignored.contains(it.key) && it.site != -1 }
+        val r = preferRegion
+        if (r.isEmpty()) return base
+        val sub = base.filter { it.country == r }
+        return if (sub.isNotEmpty()) sub else base
+    }
+
     // ---- 保留节点数量（与电脑端一致）----
     fun minNodes(c: Context) = sp(c).getInt("min_nodes", 30).coerceIn(20, 200)
     fun setMinNodes(c: Context, v: Int) = sp(c).edit().putInt("min_nodes", v.coerceIn(20, 200)).apply()
