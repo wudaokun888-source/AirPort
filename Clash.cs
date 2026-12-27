@@ -340,7 +340,7 @@ namespace AirPort
             ShowInTaskbar = false;
             Location = new Point(-4000, -200);
             Opacity = 1.0;
-            Size[] sizes = new Size[] { new Size(Z(1280), Z(800)), new Size(Z(1200), Z(820)), new Size(Z(1120), Z(780)) };
+            Size[] sizes = new Size[] { new Size(Z(1280), Z(800)), new Size(Z(1200), Z(820)), new Size(Z(1120), Z(780)), new Size(Z(980), Z(640)) };
             foreach (Size sz in sizes)
             {
                 ClientSize = sz;
@@ -389,6 +389,26 @@ namespace AirPort
                                 bmp3.Save(Path.Combine(dir, "set_search.png"), System.Drawing.Imaging.ImageFormat.Png);
                             }
                             txtSearch.Text = "";
+                        }
+                        // 最矮尺寸下滚动到底再出一张：确认“检查更新 / 诊断按钮”在小窗里也能滚到
+                        if (sz.Height == Z(640))
+                        {
+                            for (int t2 = 3; t2 <= 4; t2++)
+                            {
+                                SetTab(t2);
+                                for (int w = 0; w < 6; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                                if (secPanel != null)
+                                {
+                                    secPanel.AutoScrollPosition = new Point(0, Math.Max(0, secPanel.DisplayRectangle.Height));
+                                    for (int w = 0; w < 6; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                                }
+                                using (Bitmap bmp5 = new Bitmap(Width, Height))
+                                {
+                                    DrawToBitmap(bmp5, new Rectangle(0, 0, Width, Height));
+                                    bmp5.Save(Path.Combine(dir, "set" + t2 + "_bottom_" + sz.Width + "x" + sz.Height + ".png"),
+                                              System.Drawing.Imaging.ImageFormat.Png);
+                                }
+                            }
                         }
                         SetTab(0);
                     }

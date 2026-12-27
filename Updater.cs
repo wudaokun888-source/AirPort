@@ -21,7 +21,39 @@ namespace AirPort
     static class Updater
     {
         public const string Repo = "wudaokun888-source/AirPort";
-        public const string Version = "1.37";
+        /// <summary>当前版本取自程序集（build.ps1 注入）。以前这里是写死的字符串，装上新版还会说自己是旧版，
+        /// 于是每次启动都提示有更新、反复下载同一个包。</summary>
+        public static readonly string Version = ReadVersion();
+
+        static string ReadVersion()
+        {
+            try
+            {
+                System.Version v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+                if (v != null && v.Major > 0) return v.Major + "." + v.Minor;
+            }
+            catch { }
+            return "1.0";
+        }
+
+        /// <summary>本机内核端口：代理开着时由主程序写入。GitHub 直连很慢，走自己的代理通常快得多。</summary>
+        public static volatile int LocalProxyPort = 0;
+
+        static IWebProxy ProxyFor(bool useLocal)
+        {
+            if (!useLocal) return null;
+            int port = LocalProxyPort;
+            if (port <= 0) return null;
+            try { return new WebProxy("http://127.0.0.1:" + port, false); } catch { return null; }
+        }
+
+        /// <summary>一条下载线路：某个镜像 + 是否走本机代理</summary>
+        public class Route
+        {
+            public string Host = "";
+            public bool Proxy = false;
+            public int Kbps = 0;
+        }
         public const string PageUrl = "https://github.com/" + Repo + "/releases";
 
         /// <summary>GitHub 加速镜像，空串代表直连。顺序不重要：下载前会先并发试一遍，按实测速度排。</summary>
@@ -152,31 +184,42 @@ namespace AirPort
             string dir = Path.Combine(Core.DataDir, "update");
             Directory.CreateDirectory(dir);
             string outFile = Path.Combine(dir, name);
-            try { ServicePointManager.DefaultConnectionLimit = 32; } catch { }
+            try { ServicePointManager.DefaultConnectionLimit = 64; } catch { }
 
             if (progress != null) progress(0, "正在挑选最快的下载线路…");
-            List<string> hosts = RankMirrors(path);
+            List<Route> routes = RankMirrors(path);
             string lastErr = "连接不上下载地址";
 
-            foreach (string host in hosts)
+            foreach (Route r in routes)
             {
                 if (cancelled()) { reason = "已取消"; return null; }
-                string u = Via(host, path);
-                string via = HostName(host);
+                string u = Via(r.Host, path);
+                string via = HostName(r.Host) + (r.Proxy ? "·走代理" : "·直连");
                 long size = 0;
-                if (RangeSize(u, out size) && size > 2097152)
+                if (RangeSize(u, ProxyFor(r.Proxy), out size) && size > 2097152)
                 {
-                    Core.Log("更新下载：" + via + "，8 段并发，共 " + Math.Round(size / 1048576.0, 1) + " MB");
-                    string multi = FetchParallel(u, outFile, size, progress, cancelled, via, out lastErr);
-                    if (multi != null) return multi;
+                    Core.Log("更新下载：" + via + "，16 段并发，共 " + Math.Round(size / 1048576.0, 1) + " MB");
+                    string multi = FetchParallel(u, outFile, size, progress, cancelled, via, ProxyFor(r.Proxy), out lastErr);
+                    if (multi != null) { CleanOld(dir, outFile); return multi; }
                     Core.Log("分段下载失败（" + via + "）: " + lastErr);
                 }
-                string one = FetchSingle(u, outFile, progress, cancelled, via, out lastErr);
-                if (one != null) return one;
+                string one = FetchSingle(u, outFile, progress, cancelled, via, ProxyFor(r.Proxy), out lastErr);
+                if (one != null) { CleanOld(dir, outFile); return one; }
                 Core.Log("单连接下载失败（" + via + "）: " + lastErr);
             }
             reason = lastErr;
             return null;
+        }
+
+        /// <summary>更新目录里只留这一次下载的包，别把几十 MB 的旧包一直堆着</summary>
+        static void CleanOld(string dir, string keep)
+        {
+            try
+            {
+                foreach (string f in Directory.GetFiles(dir, "AirPort-*.exe"))
+                    if (!string.Equals(f, keep, StringComparison.OrdinalIgnoreCase)) TryDelete(f);
+            }
+            catch { }
         }
 
         static void TryDelete(string f)
@@ -184,8 +227,40 @@ namespace AirPort
             try { if (File.Exists(f)) File.Delete(f); } catch { }
         }
 
+        /// <summary>试拉 256KB 估算速度，失败返回 0</summary>
+        static int ProbeKbps(string url, IWebProxy proxy)
+        {
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Timeout = 5000;
+                req.ReadWriteTimeout = 5000;
+                req.Proxy = proxy;
+                req.UserAgent = "AirPort/" + Version;
+                req.AllowAutoRedirect = true;
+                req.AddRange(0, 262143);
+                DateTime t0 = DateTime.Now;
+                long got = 0;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream s = resp.GetResponseStream())
+                {
+                    byte[] buf = new byte[32768];
+                    while (got < 262144)
+                    {
+                        int n = s.Read(buf, 0, buf.Length);
+                        if (n <= 0) break;
+                        got += n;
+                        if ((DateTime.Now - t0).TotalSeconds > 4.5) break;
+                    }
+                }
+                double sec = Math.Max((DateTime.Now - t0).TotalSeconds, 0.05);
+                return (int)(got / 1024 / sec);
+            }
+            catch { return 0; }
+        }
+
         /// <summary>问一下文件总大小（Range 0-0 的 Content-Range），不支持分段就返回 false</summary>
-        static bool RangeSize(string url, out long size)
+        static bool RangeSize(string url, IWebProxy proxy, out long size)
         {
             size = 0;
             try
@@ -193,7 +268,7 @@ namespace AirPort
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Timeout = 8000;
                 req.ReadWriteTimeout = 8000;
-                req.Proxy = null;
+                req.Proxy = proxy;
                 req.UserAgent = "AirPort/" + Version;
                 req.AllowAutoRedirect = true;
                 req.AddRange(0, 0);
@@ -211,18 +286,30 @@ namespace AirPort
             return false;
         }
 
-        /// <summary>并发试各条线路，返回按速度从快到慢排好的镜像列表</summary>
-        static List<string> RankMirrors(string path)
+        /// <summary>每个镜像都试「直连」和「走本机代理」两条，按实测速度从快到慢排好</summary>
+        static List<Route> RankMirrors(string path)
         {
-            int n = Mirrors.Length;
-            int[] kbps = new int[n];
-            Thread[] ts = new Thread[n];
-            for (int i = 0; i < n; i++)
+            List<Route> list = new List<Route>();
+            foreach (string host in Mirrors)
             {
-                int idx = i;
-                ts[i] = new Thread(delegate() { kbps[idx] = ProbeKbps(Via(Mirrors[idx], path)); });
-                ts[i].IsBackground = true;
-                ts[i].Start();
+                Route a = new Route();
+                a.Host = host; a.Proxy = false;
+                list.Add(a);
+                if (LocalProxyPort > 0)
+                {
+                    Route b = new Route();
+                    b.Host = host; b.Proxy = true;
+                    list.Add(b);
+                }
+            }
+            Thread[] ts = new Thread[list.Count];
+            for (int i = 0; i < list.Count; i++)
+            {
+                Route r = list[i];
+                Thread t = new Thread(delegate() { r.Kbps = ProbeKbps(Via(r.Host, path), ProxyFor(r.Proxy)); });
+                t.IsBackground = true;
+                ts[i] = t;
+                t.Start();
             }
             DateTime t0 = DateTime.Now;
             foreach (Thread t in ts)
@@ -231,55 +318,17 @@ namespace AirPort
                 if (left < 300) left = 300;
                 t.Join(left);
             }
-            List<int> idxs = new List<int>();
-            for (int i = 0; i < n; i++) idxs.Add(i);
-            idxs.Sort(delegate(int a, int b) { return kbps[b].CompareTo(kbps[a]); });
-            List<string> hosts = new List<string>();
-            foreach (int i in idxs)
-            {
-                hosts.Add(Mirrors[i]);
-                Core.Log("线路测速：" + HostName(Mirrors[i]) + " = " + kbps[i] + " KB/s");
-            }
-            return hosts;
-        }
-
-        /// <summary>试拉 256KB 估算速度，失败返回 0</summary>
-        static int ProbeKbps(string url)
-        {
-            try
-            {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Timeout = 5000;
-                req.ReadWriteTimeout = 5000;
-                req.Proxy = null;
-                req.UserAgent = "AirPort/" + Version;
-                req.AllowAutoRedirect = true;
-                req.AddRange(0, 262143);
-                DateTime t0 = DateTime.Now;
-                long got = 0;
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                using (Stream s = resp.GetResponseStream())
-                {
-                    byte[] buf = new byte[32768];
-                    while (got < 262144)
-                    {
-                        int n = s.Read(buf, 0, buf.Length);
-                        if (n <= 0) break;
-                        got += n;
-                        if ((DateTime.Now - t0).TotalSeconds > 3.5) break;
-                    }
-                }
-                double sec = Math.Max((DateTime.Now - t0).TotalSeconds, 0.05);
-                return (int)(got / 1024 / sec);
-            }
-            catch { return 0; }
+            list.Sort(delegate(Route a, Route b) { return b.Kbps.CompareTo(a.Kbps); });
+            foreach (Route r in list)
+                Core.Log("线路测速：" + HostName(r.Host) + (r.Proxy ? "(代理)" : "(直连)") + " = " + r.Kbps + " KB/s");
+            return list;
         }
 
         /// <summary>8 段并发下载（单连接被限速时最有效），下完合并成一个文件</summary>
-        static string FetchParallel(string url, string outFile, long size, Action<int, string> progress, Func<bool> cancelled, string via, out string reason)
+        static string FetchParallel(string url, string outFile, long size, Action<int, string> progress, Func<bool> cancelled, string via, IWebProxy proxy, out string reason)
         {
             reason = "";
-            int parts = 8;
+            int parts = 16;
             long chunk = size / parts;
             if (chunk <= 0) { reason = "文件太小"; return null; }
             string tmp = outFile + ".part";
@@ -311,7 +360,7 @@ namespace AirPort
                             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                             req.Timeout = 15000;
                             req.ReadWriteTimeout = 20000;
-                            req.Proxy = null;
+                            req.Proxy = proxy;
                             req.UserAgent = "AirPort/" + Version;
                             req.AllowAutoRedirect = true;
                             req.AddRange(start, b);
@@ -357,7 +406,7 @@ namespace AirPort
                 if (progress != null && pct != lastP)
                 {
                     lastP = pct;
-                    progress(pct, string.Format("已下载 {0:0.0} / {1:0.0} MB · {2} KB/s · {3} · 8 线程",
+                    progress(pct, string.Format("已下载 {0:0.0} / {1:0.0} MB · {2} KB/s · {3} · 16 线程",
                         got / 1048576.0, size / 1048576.0, (long)(got / 1024 / sec), via));
                 }
                 if (!alive) break;
@@ -386,7 +435,7 @@ namespace AirPort
         }
 
         /// <summary>老式单连接下载：分段不可用时兜底</summary>
-        static string FetchSingle(string url, string outFile, Action<int, string> progress, Func<bool> cancelled, string via, out string reason)
+        static string FetchSingle(string url, string outFile, Action<int, string> progress, Func<bool> cancelled, string via, IWebProxy proxy, out string reason)
         {
             reason = "";
             FileStream fs = null;
@@ -397,7 +446,7 @@ namespace AirPort
                 req.UserAgent = "AirPort/" + Version;
                 req.Timeout = 15000;
                 req.ReadWriteTimeout = 25000;
-                req.Proxy = null;
+                req.Proxy = proxy;
                 req.AllowAutoRedirect = true;
                 req.KeepAlive = false;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
@@ -454,28 +503,33 @@ namespace AirPort
             {
                 string self = Application.ExecutablePath;
                 string dir = Path.Combine(Core.DataDir, "update");
+                Directory.CreateDirectory(dir);
                 string cmd = Path.Combine(dir, "apply-update.cmd");
                 string log = Path.Combine(dir, "apply-update.log");
+                int pid = Process.GetCurrentProcess().Id;
                 StringBuilder sb = new StringBuilder();
                 sb.AppendLine("@echo off");
                 sb.AppendLine("setlocal");
                 sb.AppendLine("chcp 65001 >nul");
                 sb.AppendLine("echo [%date% %time%] 等待 AirPort 退出 >> \"" + log + "\"");
                 sb.AppendLine(":wait");
-                sb.AppendLine("tasklist /FI \"PID eq " + Process.GetCurrentProcess().Id + "\" | find \"" + Process.GetCurrentProcess().Id + "\" >nul");
+                sb.AppendLine("tasklist /FI \"PID eq " + pid + "\" | find \"" + pid + "\" >nul");
                 sb.AppendLine("if not errorlevel 1 (");
-                sb.AppendLine("  timeout /t 1 /nobreak >nul");
+                // timeout 在没有控制台时会直接报「输入重定向不支持」，改用 ping 计时
+                sb.AppendLine("  ping -n 2 127.0.0.1 >nul");
                 sb.AppendLine("  goto wait");
                 sb.AppendLine(")");
+                sb.AppendLine("ping -n 3 127.0.0.1 >nul");
                 sb.AppendLine("echo [%date% %time%] 替换程序 >> \"" + log + "\"");
                 sb.AppendLine("copy /y \"" + newExe + "\" \"" + self + "\" >> \"" + log + "\" 2>&1");
                 sb.AppendLine("if errorlevel 1 (");
-                sb.AppendLine("  echo [%date% %time%] 替换失败，可能没有写权限 >> \"" + log + "\"");
+                sb.AppendLine("  echo [%date% %time%] 替换失败，直接用新包启动 >> \"" + log + "\"");
                 sb.AppendLine("  start \"\" \"" + newExe + "\"");
-                sb.AppendLine(") else (");
-                sb.AppendLine("  echo [%date% %time%] 替换完成，重新启动 >> \"" + log + "\"");
-                sb.AppendLine("  start \"\" \"" + self + "\"");
+                sb.AppendLine("  del \"%~f0\"");
+                sb.AppendLine("  exit /b 1");
                 sb.AppendLine(")");
+                sb.AppendLine("echo [%date% %time%] 替换完成，重新启动 >> \"" + log + "\"");
+                sb.AppendLine("start \"\" \"" + self + "\"");
                 sb.AppendLine("del \"%~f0\"");
                 File.WriteAllText(cmd, sb.ToString(), new UTF8Encoding(false));
 

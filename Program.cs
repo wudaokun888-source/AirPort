@@ -2688,6 +2688,7 @@ namespace AirPort
                     UpdatePower();
                     FillList();
                 });
+                Updater.LocalProxyPort = port;   // 更新下载优先走自己的代理，别再裸连 GitHub
                 SetHeroNode(best, true, "127.0.0.1:" + port + (swSys.Checked && set.TakeSystemProxy ? " · 系统代理已开启" : " · 仅本机代理"));
                 SetDelay(bestNode != null ? bestNode.Delay : 0);
                 if (swSys.Checked && set.TakeSystemProxy)
@@ -2744,6 +2745,7 @@ namespace AirPort
             // 界面立刻回到未连接状态，内核在后台收尾，点击零等待
             bool wasSys = swSys.Checked;
             kernelUp = false;
+            Updater.LocalProxyPort = 0;      // 代理停了，更新下载就别再往死端口上撞
             connectAt = DateTime.MinValue;
             currentNode = "";
             SetHeroNode("未启动代理", false, "点上面的「启用代理」即可一键连上最快节点");

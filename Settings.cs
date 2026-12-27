@@ -90,7 +90,7 @@ namespace AirPort
             public Control[] Owns { get { return Extra; } }
         }
 
-        static readonly string[] TabNames = new string[] { "节点筛选", "分流规则", "网络与代理", "更新与切换", "高级与诊断" };
+        static readonly string[] TabNames = new string[] { "节点筛选", "分流规则", "网络与代理", "更新与切换", "悬浮窗与诊断" };
 
         Card cardSet, secPanel;
         Label lbSetTitle, lbSetSub, lbSetEmpty;
@@ -182,6 +182,7 @@ namespace AirPort
             secPanel = new Card();
             secPanel.Radius = 14f;
             secPanel.UseShadow = false;
+            secPanel.AutoScroll = true;     // 窗口变矮时内容可滚动，别把下面的行直接裁掉
             cardSet.Controls.Add(secPanel);
 
             lbSetEmpty = Mk("没有匹配的设置项", 9f, false, Ui.Sub2);
@@ -191,14 +192,14 @@ namespace AirPort
             BuildRows();
 
             btnSetSave = new PillButton();
-            btnSetSave.Text = "保存设置";
+            btnSetSave.Text = "应用并关闭";
             btnSetSave.Style = PillButton.Kind.Primary;
             btnSetSave.Radius = 11f;
             btnSetSave.Click += delegate { ApplySetFromUI(); };
             cardSet.Controls.Add(btnSetSave);
 
             btnSetReset = new PillButton();
-            btnSetReset.Text = "恢复默认";
+            btnSetReset.Text = "恢复默认值";
             btnSetReset.Style = PillButton.Kind.Gray;
             btnSetReset.Radius = 11f;
             btnSetReset.Click += delegate
@@ -211,7 +212,7 @@ namespace AirPort
             cardSet.Controls.Add(btnSetReset);
 
             btnSetCheck = new PillButton();
-            btnSetCheck.Text = "体检并清理";
+            btnSetCheck.Text = "清理失效节点";
             btnSetCheck.Style = PillButton.Kind.Tinted;
             btnSetCheck.Radius = 11f;
             btnSetCheck.Click += delegate
@@ -684,14 +685,16 @@ namespace AirPort
 
             lbVerUpd = Mk("当前 " + Updater.Version + "（电脑端）", 8.5f, false, Ui.Sub);
             lbUpdHint = Mk("手动点左边按钮查；勾上自动检查后每次启动都会静默查一次", 8.5f, false, Ui.Sub2);
-            AddSw(4, "启动后自动检查更新", true, delegate { return set.AutoCheckUpdate; }, delegate(bool v) { set.AutoCheckUpdate = v; }, "更新 自动 检查 新版本 升级");
+            AddSw(3, "启动后自动检查更新", true, delegate { return set.AutoCheckUpdate; }, delegate(bool v) { set.AutoCheckUpdate = v; }, "更新 自动 检查 新版本 升级");
 
-            AddCustom(4, "版本与更新", 66, delegate(int x, int y, int w)
+            AddCustom(3, "版本与更新", 66, delegate(int x, int y, int w)
             {
                 btnCheckUpd.SetBounds(x, y, Z(108), Z(32));
                 lbVerUpd.SetBounds(x + Z(116), y + Z(2), Math.Max(Z(120), w - Z(116)), Z(20));
                 lbUpdHint.SetBounds(x + Z(116), y + Z(24), Math.Max(Z(120), w - Z(116)), Z(18));
             }, "更新 版本 检查 升级 新版本 下载 重新启动", btnCheckUpd, lbVerUpd, lbUpdHint);
+
+            HookSecWheel();
         }
 
         // ---------------- 检查更新 ----------------
@@ -874,6 +877,55 @@ namespace AirPort
         }
 
         // ---------------- 摆位 ----------------
+        // ---------------- 分区内容滚动（窗口变矮时不丢按钮） ----------------
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool ShowScrollBar(IntPtr hWnd, int wBar, bool bShow);
+
+        bool secWheelHooked = false;
+
+        void HookSecWheel()
+        {
+            if (secWheelHooked || secPanel == null) return;
+            secWheelHooked = true;
+            secPanel.MouseWheel += SecWheel;
+            HookSecKids(secPanel);
+        }
+
+        void HookSecKids(Control p)
+        {
+            foreach (Control c in p.Controls)
+            {
+                c.MouseWheel += SecWheel;
+                if (c.Controls.Count > 0) HookSecKids(c);
+            }
+        }
+
+        void SecWheel(object s, MouseEventArgs e)
+        {
+            if (secPanel == null) return;
+            int max = MaxSecScroll();
+            if (max <= 0) return;
+            int y = -secPanel.AutoScrollPosition.Y - e.Delta / 2;   // 滚一格约 60 像素
+            if (y < 0) y = 0;
+            if (y > max) y = max;
+            secPanel.AutoScrollPosition = new Point(0, y);
+        }
+
+        int MaxSecScroll()
+        {
+            if (secPanel == null) return 0;
+            int max = secPanel.DisplayRectangle.Height - secPanel.ClientSize.Height;
+            return max < 0 ? 0 : max;
+        }
+
+        // 隐藏系统滚动条（自绘卡片里塞一条灰色滚动条太丑），滚轮照样能滚
+        void HideSecBars()
+        {
+            if (secPanel == null || !secPanel.IsHandleCreated) return;
+            ShowScrollBar(secPanel.Handle, 1, false);   // SB_VERT
+            ShowScrollBar(secPanel.Handle, 0, false);   // SB_HORZ
+        }
+
         void LayoutSettings()
         {
             if (cardSet == null) return;
@@ -989,11 +1041,15 @@ namespace AirPort
             int needH = y + Z(8);
             if (needH < Z(80)) needH = Z(80);
             if (needH < secPanel.Height) secPanel.Height = needH;
+            // 内容比可视区高就让它滚动：先把滚动区内缩回顶部，再把系统滚动条藏起来
+            if (secPanel.AutoScroll && needH > secPanel.ClientSize.Height)
+                secPanel.AutoScrollPosition = new Point(0, 0);
+            HideSecBars();
 
-            btnSetSave.SetBounds(padX, by, Z(118), Z(38));
-            btnSetReset.SetBounds(padX + Z(126), by, Z(96), Z(38));
-            btnSetCheck.SetBounds(padX + Z(230), by, Z(112), Z(38));
-            if (lbAbout != null) lbAbout.SetBounds(padX + Z(356), by + Z(1), Math.Max(Z(120), SW - padX * 2 - Z(356)), Z(36));
+            btnSetSave.SetBounds(padX, by, Z(128), Z(38));
+            btnSetReset.SetBounds(padX + Z(136), by, Z(116), Z(38));
+            btnSetCheck.SetBounds(padX + Z(260), by, Z(132), Z(38));
+            if (lbAbout != null) lbAbout.SetBounds(padX + Z(408), by + Z(1), Math.Max(Z(120), SW - padX * 2 - Z(408)), Z(36));
 
             UpdateModeButtons();
             UpdateLanAddr();
@@ -1416,7 +1472,7 @@ namespace AirPort
             if (!quiet)
             {
                 ApplySetToUI();
-                HideSettings();
+                SetPage(0);          // 别只把卡片藏起来、页面还停在“设置”，那样看着就是一片空白
                 Status("设置已保存 · 门槛 " + set.MinSpeed + " KB/s，保底 " + set.TargetCount + " 个", OK);
             }
             else if (lbSetSub != null)
