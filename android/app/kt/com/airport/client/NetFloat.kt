@@ -35,21 +35,25 @@ object NetFloat {
 
     fun showing(): Boolean = root != null
 
-    /** 悬浮条文字可选的几种颜色 */
+    /** 悬浮条文字可选的几种颜色（白底上用深色版，保证在白背景上看得清） */
     val COLORS = intArrayOf(
-        0xFFFFFFFF.toInt(), 0xFF7DFFB0.toInt(), 0xFF8FD6FF.toInt(), 0xFFFFE08A.toInt(), 0xFFFF7B72.toInt()
+        0xFF1B1F24.toInt(), 0xFF12793C.toInt(), 0xFF0B62C4.toInt(), 0xFF9A6400.toInt(), 0xFFC62828.toInt()
     )
 
     private fun applyStyle(c: Context) {
         val pill = root ?: return
         val t = label ?: return
-        val a = (Prefs.floatAlpha(c).coerceIn(15, 100) * 2.55f).toInt()
-        val sc = Prefs.floatScale(c).coerceIn(70, 200) / 100f
+        val a = (Prefs.floatAlpha(c).coerceIn(20, 100) * 2.55f).toInt()
+        val sc = Prefs.floatScale(c).coerceIn(40, 260) / 100f
         val bg = GradientDrawable()
         bg.shape = GradientDrawable.RECTANGLE
         bg.cornerRadius = dp(c, 100f).toFloat()
-        bg.setColor((a shl 24) or 0x0B0F14)
+        // 白色底 + 极淡灰描边，贴在任何壁纸/桌面上都清楚
+        bg.setColor((a shl 24) or 0xFFFFFF)
+        bg.setStroke(Math.max(1, dp(c, 1f)), 0x1A000000)
         pill.background = bg
+        // 白底上阴影方向不明确，用轻微灰度分层代替，避免看起来发糊
+        pill.elevation = dp(c, 2f).toFloat()
         pill.setPadding(dp(c, 9f * sc), dp(c, 4f * sc), dp(c, 9f * sc), dp(c, 4f * sc))
         val col = COLORS[Prefs.floatColor(c).coerceIn(0, COLORS.size - 1)]
         t.setTextColor(col)
@@ -96,14 +100,15 @@ object NetFloat {
         val shape = GradientDrawable()
         shape.shape = GradientDrawable.RECTANGLE
         shape.cornerRadius = dp(ctx, 100f).toFloat()
-        shape.setColor(0x8C0B0F14.toInt())
+        shape.setColor(0x8CFFFFFF.toInt())
+        shape.setStroke(Math.max(1, dp(ctx, 1f)), 0x1A000000)
         pill.background = shape
         pill.setPadding(dp(ctx, 9f), dp(ctx, 4f), dp(ctx, 9f), dp(ctx, 4f))
 
         val dot = View(ctx)
         val ds = GradientDrawable()
         ds.shape = GradientDrawable.OVAL
-        ds.setColor(0xFF34D058.toInt())
+        ds.setColor(0xFF1B1F24.toInt())
         dot.background = ds
         val dlp = LinearLayout.LayoutParams(dp(ctx, 5f), dp(ctx, 5f))
         dlp.rightMargin = dp(ctx, 5f)
@@ -112,7 +117,7 @@ object NetFloat {
         val t = TextView(ctx)
         t.text = "↓ 0K  ↑ 0K"
         t.setTextSize(11f)
-        t.setTextColor(0xF2FFFFFF.toInt())
+        t.setTextColor(0xFF1B1F24.toInt())
         t.includeFontPadding = false
         pill.addView(t)
 
@@ -123,7 +128,7 @@ object NetFloat {
             else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                     or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                    or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         )
         p.gravity = Gravity.TOP or Gravity.START
@@ -142,6 +147,16 @@ object NetFloat {
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.rawX
                     downY = e.rawY
+                    // 贴在右边时窗口是按右边缘对齐的，先换算成左边距，拖动才是连续的
+                    if ((p.gravity and Gravity.END) != 0) {
+                        val dm0 = ctx.resources.displayMetrics
+                        p.x = (dm0.widthPixels - p.x - pill.width).coerceAtLeast(0)
+                        p.gravity = Gravity.TOP or Gravity.START
+                        try {
+                            m.updateViewLayout(pill, p)
+                        } catch (ignored: Throwable) {
+                        }
+                    }
                     startX = p.x
                     startY = p.y
                     moved = false
@@ -190,8 +205,15 @@ object NetFloat {
             lp = p
             app = ctx
             applyStyle(ctx)
-            // 首次显示等布局完成后再贴一次边，避免用估的宽度算偏
-            pill.post { snap(ctx, m, pill, p) }
+            // 首次显示：等真正量出宽高后再贴边（量不到就等下一帧，绝不用估算宽度顶替）
+            var snapped = false
+            pill.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (!snapped && pill.width > 0) {
+                    snapped = true
+                    snap(ctx, m, pill, p)
+                }
+            }
+            pill.post { if (pill.width > 0 && !snapped) { snapped = true; snap(ctx, m, pill, p) } }
             ui.post(tick)
             true
         } catch (e: Throwable) {
@@ -284,17 +306,29 @@ object NetFloat {
     /** 松手后自动吸附到左右边缘，纵向夹在屏幕内 */
     private fun snap(c: Context, m: WindowManager, v: View, p: WindowManager.LayoutParams) {
         val dm = c.resources.displayMetrics
-        val w = if (v.width > 0) v.width else dp(c, 96f)
-        val h = if (v.height > 0) v.height else dp(c, 24f)
-        val gap = dp(c, 6f)
+        // 没量到尺寸就放弃这次吸附，避免用估算值算出缝隙；下一次布局完成会再调
+        if (v.width <= 0 || v.height <= 0) return
+        val w = v.width
+        val h = v.height
+        // 贴边不留缝：左右吸到 0 / 屏宽-宽，上下夹在屏内
         val cx = p.x + w / 2
-        p.x = if (cx < dm.widthPixels / 2) gap else (dm.widthPixels - w - gap).coerceAtLeast(gap)
-        p.y = p.y.coerceIn(dp(c, 4f), (dm.heightPixels - h - dp(c, 4f)).coerceAtLeast(dp(c, 4f)))
+        if (cx < dm.widthPixels / 2) {
+            // 贴左：按左边缘对齐
+            p.gravity = Gravity.TOP or Gravity.START
+            p.x = 0
+        } else {
+            // 贴右：按右边缘对齐，宽度变化时也不会被屏幕切掉
+            p.gravity = Gravity.TOP or Gravity.END
+            p.x = 0
+        }
+        p.y = p.y.coerceIn(0, (dm.heightPixels - h).coerceAtLeast(0))
         try {
             m.updateViewLayout(v, p)
         } catch (ignored: Throwable) {
         }
-        Prefs.setFloatPos(c, p.x, p.y)
+        // 贴右边时 p.x 是距右边缘的距离（0），要按真实左边距存，下次启动才在原位置
+        val savedX = if ((p.gravity and Gravity.END) != 0) (dm.widthPixels - w).coerceAtLeast(0) else p.x
+        Prefs.setFloatPos(c, savedX, p.y)
     }
 
     /** 点一下悬浮条回到 App */

@@ -1,5 +1,6 @@
 package com.airport.client
 
+import android.net.Uri
 import org.json.JSONArray
 
 /**
@@ -140,5 +141,232 @@ object Updater {
             return null
         }
         return bestInfo ?: Info(bestVer, via(mirror, "https://github.com/$REPO/releases/download/android-v$bestVer/AirPort-$bestVer.apk"), PAGE)
+    }
+
+    // ---------------- 安装包下载：先选最快的出口，再分块多连接抢 ----------------
+
+    private fun openConn(u: String, rangeFrom: Long, rangeTo: Long): java.net.HttpURLConnection {
+        val c = (java.net.URL(u).openConnection() as java.net.HttpURLConnection)
+        c.connectTimeout = 9000
+        c.readTimeout = 20000
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", "AirPort/1.0")
+        c.setRequestProperty("Accept", "*/*")
+        // ghproxy 这类反代对 Range 支持有限，先问 128KB 试探出口速度
+        if (rangeFrom >= 0) c.setRequestProperty("Range", "bytes=" + rangeFrom + "-" + rangeTo)
+        return c
+    }
+
+    /** 探出口速度：只拉 128KB，2.5 秒封顶，返回 KB/s（0 表示不通） */
+    private fun probe(u: String): Double {
+        var c: java.net.HttpURLConnection? = null
+        return try {
+            c = openConn(u, 0, 131071)
+            val code = c.responseCode
+            if (code < 200 || code > 299) return 0.0
+            val t0 = System.currentTimeMillis()
+            var got = 0L
+            c.inputStream.use { ins ->
+                val buf = ByteArray(16384)
+                while (System.currentTimeMillis() - t0 < 2500) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    got += n
+                    if (got >= 131072) break
+                }
+            }
+            val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1)
+            got / 1024.0 / (ms / 1000.0)
+        } catch (t: Throwable) {
+            0.0
+        } finally {
+            try {
+                c?.disconnect()
+            } catch (ignored: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * 多连接分块下载：4 条连接同时拉不同字节段，写进同一个文件。
+     * 出口不支持 Range（返回 200）时自动退回单连接整段下载。
+     */
+    fun download(
+        urls: List<String>,
+        out: java.io.File,
+        progress: (Int, String) -> Unit,
+        cancelled: () -> Boolean
+    ): Boolean {
+        val list = urls.distinct().filter { it.isNotEmpty() }
+        if (list.isEmpty()) return false
+        var best = ""
+        var bestKbps = 0.0
+        // 并行探速，谁快用谁；全部不通就直接失败，省得白等
+        val scores = java.util.Collections.synchronizedMap(HashMap<String, Double>())
+        val ts = list.map { u ->
+            Thread {
+                val v = probe(u)
+                scores[u] = v
+            }.apply { isDaemon = true }
+        }
+        for (t in ts) t.start()
+        for (t in ts) t.join(9000)
+        for (u in list) {
+            val v = scores[u] ?: 0.0
+            if (v > bestKbps) {
+                bestKbps = v
+                best = u
+            }
+        }
+        if (best.isEmpty() || bestKbps <= 0) return false
+        val host = Uri.parse(best).host ?: best
+        progress(0, "出口 " + host + " · " + bestKbps.toInt() + " KB/s，开始下载")
+
+        // 先拿总长度
+        var total = 0L
+        var conn: java.net.HttpURLConnection? = null
+        try {
+            conn = openConn(best, -1, -1)
+            total = conn.contentLengthLong
+        } catch (t: Throwable) {
+            total = 0
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (ignored: Throwable) {
+            }
+        }
+        if (total <= 0) return single(best, out, progress, cancelled)
+
+        val parts = if (bestKbps > 300) 4 else 2
+        val raf = java.io.RandomAccessFile(out, "rw")
+        val got = java.util.concurrent.atomic.AtomicLong(0)
+        val errs = java.util.concurrent.atomic.AtomicInteger(0)
+        val lastPctRef = java.util.concurrent.atomic.AtomicInteger(-1)
+        try {
+            raf.setLength(total)
+            val chunk = total / parts
+            val threads = ArrayList<Thread>()
+            for (i in 0 until parts) {
+                val from = i * chunk
+                val to = if (i == parts - 1) total - 1 else (from + chunk - 1)
+                val th = Thread {
+                    var c: java.net.HttpURLConnection? = null
+                    try {
+                        c = openConn(best, from, to)
+                        val code = c.responseCode
+                        if (code != 206) {
+                            errs.incrementAndGet()
+                            return@Thread
+                        }
+                        c.inputStream.use { ins ->
+                            val buf = ByteArray(32768)
+                            var pos = from
+                            while (true) {
+                                if (cancelled()) return@Thread
+                                val n = ins.read(buf)
+                                if (n <= 0) break
+                                synchronized(raf) {
+                                    raf.seek(pos)
+                                    raf.write(buf, 0, n)
+                                }
+                                pos += n
+                                val g = got.addAndGet(n.toLong())
+                                val p = ((g * 100) / total).toInt().coerceIn(0, 99)
+                                val lastPct = lastPctRef.get()
+                                if (p != lastPct && lastPctRef.compareAndSet(lastPct, p)) {
+                                    progress(
+                                        p, "已下载 " + String.format(java.util.Locale.US, "%.1f", g / 1048576.0) +
+                                                " / " + String.format(java.util.Locale.US, "%.1f", total / 1048576.0) + " MB"
+                                    )
+                                }
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        errs.incrementAndGet()
+                    } finally {
+                        try {
+                            c?.disconnect()
+                        } catch (ignored: Throwable) {
+                        }
+                    }
+                }
+                th.isDaemon = true
+                threads.add(th)
+                th.start()
+            }
+            for (t in threads) t.join()
+        } catch (t: Throwable) {
+            try {
+                raf.close()
+            } catch (ignored: Throwable) {
+            }
+            out.delete()
+            return false
+        } finally {
+            try {
+                raf.close()
+            } catch (ignored: Throwable) {
+            }
+        }
+        if (cancelled()) {
+            out.delete()
+            return false
+        }
+        if (got.get() < total - 4096 || errs.get() > 0) {
+            // 分块有缺口：退回单连接整段重下，保证拿到完整包
+            out.delete()
+            return single(best, out, progress, cancelled)
+        }
+        progress(100, "下载完成，正在校验…")
+        return true
+    }
+
+    private fun single(
+        u: String,
+        out: java.io.File,
+        progress: (Int, String) -> Unit,
+        cancelled: () -> Boolean
+    ): Boolean {
+        var c: java.net.HttpURLConnection? = null
+        return try {
+            progress(0, "正在连接 " + (Uri.parse(u).host ?: "下载地址") + "…")
+            c = openConn(u, -1, -1)
+            if (c.responseCode !in 200..299) return false
+            val total = c.contentLengthLong
+            var got = 0L
+            var last = -1
+            c.inputStream.use { ins ->
+                java.io.FileOutputStream(out).use { fos ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        if (cancelled()) return false
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        fos.write(buf, 0, n)
+                        got += n
+                        val p = if (total > 0) ((got * 100) / total).toInt().coerceIn(0, 100) else 0
+                        if (p != last) {
+                            last = p
+                            progress(
+                                p,
+                                if (total > 0) "已下载 " + String.format(java.util.Locale.US, "%.1f", got / 1048576.0) +
+                                        " / " + String.format(java.util.Locale.US, "%.1f", total / 1048576.0) + " MB"
+                                else "已下载 " + String.format(java.util.Locale.US, "%.1f", got / 1048576.0) + " MB"
+                            )
+                        }
+                    }
+                }
+            }
+            got > 512 * 1024
+        } catch (t: Throwable) {
+            out.delete()
+            false
+        } finally {
+            try {
+                c?.disconnect()
+            } catch (ignored: Throwable) {
+            }
+        }
     }
 }

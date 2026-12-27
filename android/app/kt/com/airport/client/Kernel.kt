@@ -149,11 +149,25 @@ class Kernel(val ctrlPort: Int, val secret: String) {
         return r.substring(s + 1, e)
     }
 
+    // 探测地址：只问 gstatic 会误判——有些节点（尤其 ss/中转）访问 gstatic 被拦，
+    // 但 Cloudflare 完全正常，于是被错标「失效」。两个都问，任一个通就算可达。
+    private val probeUrls = arrayOf(
+        "https://www.gstatic.com/generate_204",
+        "https://cp.cloudflare.com/generate_204"
+    )
+
     fun delay(name: String, timeoutMs: Int): Int {
+        for (u in probeUrls) {
+            val d = delayOne(name, timeoutMs, u)
+            if (d >= 0) return d
+        }
+        return -1
+    }
+
+    private fun delayOne(name: String, timeoutMs: Int, probe: String): Int {
         return try {
             val url = "http://127.0.0.1:$ctrlPort/proxies/" + URLEncoder.encode(name, "UTF-8") +
-                    "/delay?timeout=" + timeoutMs + "&url=" +
-                    URLEncoder.encode("http://www.gstatic.com/generate_204", "UTF-8")
+                    "/delay?timeout=" + timeoutMs + "&url=" + URLEncoder.encode(probe, "UTF-8")
             val r = http(url, secret, timeoutMs + 2500) ?: return -1
             val i = r.indexOf("\"delay\":")
             if (i < 0) return -1
@@ -272,6 +286,29 @@ class Kernel(val ctrlPort: Int, val secret: String) {
                 null
             } finally {
                 c?.disconnect()
+            }
+        }
+
+        /** 通过本地代理真实访问一个网址，返回是否拿到 2xx/3xx 响应 */
+        fun reach(proxyPort: Int, url: String, timeoutMs: Int): Boolean {
+            var c: HttpURLConnection? = null
+            return try {
+                val p = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort))
+                val u = URL(url)
+                c = u.openConnection(p) as HttpURLConnection
+                c.connectTimeout = timeoutMs
+                c.readTimeout = timeoutMs
+                c.instanceFollowRedirects = false
+                c.setRequestProperty("User-Agent", "AirPort/1.0")
+                val code = c.responseCode
+                code in 200..399
+            } catch (t: Throwable) {
+                false
+            } finally {
+                try {
+                    c?.disconnect()
+                } catch (ignored: Throwable) {
+                }
             }
         }
 

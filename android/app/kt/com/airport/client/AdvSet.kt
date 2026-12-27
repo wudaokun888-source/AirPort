@@ -249,6 +249,10 @@ object AdvSet {
             act.rebuildSettings()
         }))
         s1.addView(divider(act))
+        s1.addView(row(act, "按实测自动调参", "开：阈值/连测次数按现有节点实测延迟自己算；关：用下面手填的值", sw(act, Prefs.autoTune(act)) { v ->
+            Prefs.setAutoTune(act, v)
+            act.rebuildSettings()
+        }))
         s1.addView(row(act, "连续偏低次数", "连续几次检测不达标才切换，防抖动", valueChip(act, Prefs.switchStrikes(act).toString() + " 次") {
             numDialog(act, "连续偏低次数", Prefs.switchStrikes(act), 1, 9, "次") { v ->
                 Prefs.setSwitchStrikes(act, v)

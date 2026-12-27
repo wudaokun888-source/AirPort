@@ -342,31 +342,44 @@ class AirportService : VpnService() {
                             val d = k.delay(currentName, 2500)
                             currentDelay = d
                             if (Prefs.autoSwitch(this@AirportService)) {
-                                val limit = Prefs.switchBelow(this@AirportService)
                                 val now = System.currentTimeMillis()
+                                val nodes = Nodes.load(this@AirportService)
+                                val ign = Prefs.ignored(this@AirportService)
+                                val usable = nodes.filter { !ign.contains(it.key) && it.site != -1 }
+                                // 阈值不再写死：按现有节点实测延迟的中位数 ×2.2 算，钳在 160~1200ms，
+                                // 再和用户手填的值取大者（手填只是保底，不会把阈值压到一抖动就换）
+                                val ds = usable.map { it.delay }.filter { it > 0 }.sorted()
+                                val median = if (ds.isEmpty()) 0 else ds[ds.size / 2]
+                                val autoLimit = if (median > 0) (median * 2.2).toInt().coerceIn(160, 1200) else 0
+                                val autoOn = Prefs.autoTune(this@AirportService)
+                                val fallback = if (ds.isNotEmpty()) autoLimit else 350
+                                val limit = if (autoOn) fallback else Prefs.switchBelow(this@AirportService)
+                                // 连续偏低次数：节点多、延迟接近时要求连测 3 次，减少误切
+                                val strikes = if (autoOn) (if (ds.size >= 8) 3 else 2)
+                                else Prefs.switchStrikes(this@AirportService)
                                 // 连续偏低次数：连测几次都不达标才切，单次抖动不换
-                                val bad = d < 0 || d > limit
+                                val bad = d < 0 || (limit > 0 && d > limit)
                                 if (bad) slowHits++ else slowHits = 0
-                                val strikes = Prefs.switchStrikes(this@AirportService)
                                 // 故障转移模式只认「彻底不通」，延迟差一点不切
                                 val fire = if (Prefs.switchMode(this@AirportService) == "failover") d < 0 else bad
-                                // 60 秒冷却，避免每 8 秒抖动式换节点
-                                if (fire && slowHits >= strikes && now - lastSwitchAt > 60000) {
-                                    val nodes = Nodes.load(this@AirportService)
+                                // 90 秒冷却，避免每 8 秒抖动式换节点
+                                if (fire && slowHits >= strikes && now - lastSwitchAt > 90000) {
                                     var best: Node? = null
-                                    for (n in nodes) {
+                                    for (n in usable) {
                                         if (n.name == currentName) continue
+                                        if (n.speed <= 0 || !n.alive) continue
                                         if (best == null || n.speed > best.speed) best = n
                                     }
-                                    // 只有明显更优（速度高 20% 以上）才切
+                                    // 只有明显更优（速度快 30% 以上，或当前节点彻底不通）才切
                                     val curSpeed = nodes.firstOrNull { it.name == currentName }?.speed ?: 0.0
-                                    if (best != null && best.speed > curSpeed * 1.2 && k.select("PROXY", best.name)) {
+                                    val better = best != null && (d < 0 || best.speed > curSpeed * 1.3)
+                                    if (better && k.select("PROXY", best!!.name)) {
                                         currentName = best.name
                                         currentDelay = best.delay
                                         Prefs.setSelectedNode(this@AirportService, best.name)
                                         lastSwitchAt = now
                                         slowHits = 0
-                                        slog("auto switch -> ${best.name} (delay=$d)")
+                                        slog("auto switch -> ${best.name} (delay=$d limit=$limit 中位=$median)")
                                     }
                                 }
                             }

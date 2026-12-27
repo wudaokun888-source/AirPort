@@ -24,7 +24,7 @@ object Sub {
         sb.append("proxies:\n")
         for (n in nodes) sb.append(Kernel.indentBlock(n.block)).append("\n")
         sb.append("proxy-groups:\n")
-        sb.append("  - name: 自动选择\n    type: url-test\n    url: http://www.gstatic.com/generate_204\n")
+        sb.append("  - name: 自动选择\n    type: url-test\n    url: https://www.gstatic.com/generate_204\n")
         sb.append("    interval: 300\n    tolerance: 60\n    proxies:\n")
         for (n in nodes) sb.append("      - ").append(yamlName(n.name)).append("\n")
         sb.append("  - name: \"PROXY\"\n    type: select\n    proxies:\n      - \"自动选择\"\n")

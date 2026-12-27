@@ -659,12 +659,29 @@ object Fetch {
         val kept = ArrayList<Node>()
         var topped = 0
         var refined = 0
+        var skipped = 0
+        var earlyStop = 0
         if (!mainOk) {
             log(cb, "[5/6] 精测内核未启动，直接用粗筛结果排序")
         } else {
             log(cb, "[5/6] 第二轮精测：${refine.size} 个候选独占带宽复测（每节点双连接 6MB），达标线 ${minSpeed.toInt()} KB/s，最多保留 $maxOut 个")
             prog(cb, 73, "第二轮精测")
             for ((i, n) in refine.withIndex()) {
+                // 保留名单已满时先做两道省时判断，避免为了几个慢节点白测几分钟
+                if (kept.size >= maxOut) {
+                    val slowestSpeed = kept[kept.size - 1].speed
+                    // 粗筛成绩明显低于现有最慢节点（差 40% 以上），精测也翻不了身，直接跳过
+                    if (n.speed > 0.01 && n.speed < slowestSpeed * 0.6) {
+                        skipped++
+                        continue
+                    }
+                    // 已精测的候选数够多（保留数的 1.4 倍）且后面的粗筛成绩都低于保留线，提前收尾
+                    if (refined >= maxOut * 14 / 10) {
+                        earlyStop = refine.size - i
+                        log(cb, "  已精测 $refined 个，剩余 $earlyStop 个粗筛成绩都低于保留线，提前收尾")
+                        break
+                    }
+                }
                 if (!main.selectVerified("TEST", n.name)) continue
                 try {
                     Thread.sleep(80)
@@ -697,6 +714,9 @@ object Fetch {
                     log(cb, "  ${n.name} 无数据，丢弃")
                 }
             }
+        }
+        if (skipped > 0 || earlyStop > 0) {
+            log(cb, "[5/6] 精测省时：跳过 $skipped 个明显偏慢的候选，提前收尾 $earlyStop 个")
         }
         try {
             main.stop()

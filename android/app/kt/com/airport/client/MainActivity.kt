@@ -713,8 +713,10 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 bgStroke(CARD2, 12f, if (AirportService.active) GREEN else ACCENT, 1.5f)
             else bg(CARD, 12f)
 
-            val tag = tv(Parse.cnName(k), 13, if (sel) (if (AirportService.active) GREEN else ACCENT) else TXT, true)
-            tag.width = dp(46f)
+            val tag = tv(Parse.cnName(k), 12, if (sel) (if (AirportService.active) GREEN else ACCENT) else TXT, true)
+            tag.width = dp(58f)
+            tag.maxLines = 1
+            tag.ellipsize = android.text.TextUtils.TruncateAt.END
             row.addView(tag)
 
             val mid = LinearLayout(this)
@@ -1047,13 +1049,56 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         return if (tag.startsWith(code)) cn + tag.substring(code.length) else "$cn-$tag"
     }
 
+    /** 一行「项目名 + 短滑块 + 数值」：滑块不再拉满整行，左侧永远写着在调什么 */
+    private fun sliderRow(
+        title: String, min: Int, max: Int, cur: Int, unit: String,
+        onChange: (Int) -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.addView(tv(title, 12, SUB), LinearLayout.LayoutParams(dp(58f), ViewGroup.LayoutParams.WRAP_CONTENT))
+        val sb = android.widget.SeekBar(this)
+        sb.max = (max - min).coerceAtLeast(1)
+        sb.progress = (cur - min).coerceIn(0, max - min)
+        sb.progressTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+        sb.thumbTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+        val valTv = tv(cur.toString() + unit, 12, ACCENT, true)
+        valTv.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        sb.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                val v = min + progress
+                valTv.text = v.toString() + unit
+                onChange(v)
+            }
+
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+        })
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp.rightMargin = dp(10f)
+        row.addView(sb, lp)
+        row.addView(valTv, LinearLayout.LayoutParams(dp(46f), ViewGroup.LayoutParams.WRAP_CONTENT))
+        return row
+    }
+
+    private fun autoSwitchBasis(): String {
+        val ds = nodes.map { it.delay }.filter { it > 0 }.sorted()
+        if (ds.isEmpty()) return "按实测延迟自动定阈值 · 连续偏低才换 · 90 秒冷却"
+        val median = ds[ds.size / 2]
+        val auto = (median * 2.2).toInt().coerceIn(160, 1200)
+        val limit = if (Prefs.autoTune(this)) auto else Prefs.switchBelow(this)
+        val strikes = if (Prefs.autoTune(this)) (if (ds.size >= 8) 3 else 2) else Prefs.switchStrikes(this)
+        return "按实测：延迟中位 " + median + " ms → 超过 " + limit + " ms 才换 · 连续 " + strikes + " 次 · 90 秒冷却"
+    }
+
     private fun speedLabel(n: Node): String {
         val tested = speedDone.contains(n.name)
         return when {
-            tested && n.delay <= 0 -> "超时"
-            tested -> "${n.speed.toInt()} KB/s"
-            SpeedTest.running -> "…"
             n.speed >= 1 -> "${n.speed.toInt()} KB/s"
+            tested && n.delay <= 0 -> "失效"
+            tested -> "0 KB/s"
+            SpeedTest.running -> "…"
             else -> "—"
         }
     }
@@ -1061,15 +1106,17 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private fun speedColorOf(n: Node): Int {
         val tested = speedDone.contains(n.name)
         return when {
+            n.speed >= 1 -> if (n.speed >= 100) GREEN else TXT
             tested && n.delay <= 0 -> RED
-            tested && n.speed < 1 -> RED
-            n.speed >= 100 -> GREEN
+            tested -> RED
             else -> SUB
         }
     }
 
     private fun delayLabel(n: Node): String {
         if (n.delay in 1..99999) return "${n.delay} ms"
+        // 延迟没探到但速度测出来了：节点是活的，只是不响应探测地址
+        if (n.speed >= 1) return "延迟未知"
         val known = delayDone.contains(n.name) || speedDone.contains(n.name)
         return if (known) "超时" else "…"
     }
@@ -1115,7 +1162,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                     if (isCur) (if (AirportService.active) GREEN else ACCENT) else TXT, true
                 )
             )
-            left.addView(tv("${n.type} · ${n.server}", 11, SUB))
+            val line2 = "${n.type} · ${n.server}" + if (n.site == -1) "  ·  国外站点打不开" else ""
+            left.addView(tv(line2, 11, if (n.site == -1) RED else SUB))
             row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
             val right = LinearLayout(this)
@@ -1136,6 +1184,10 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             val rp = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             rp.bottomMargin = dp(8f)
             row.setOnClickListener { pickNode(n) }
+            row.setOnLongClickListener {
+                nodeMenu(n)
+                true
+            }
             list.addView(row, rp)
         }
 
@@ -1187,8 +1239,10 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private fun pickAuto() {
         Prefs.setAutoPick(this, true)
         Prefs.setSelectedNode(this, "")
-        val best = nodes.filter { it.speed > 0 }.maxByOrNull { it.speed }
-            ?: nodes.filter { it.delay > 0 }.minByOrNull { it.delay }
+        val ign = Prefs.ignored(this)
+        val usable = nodes.filter { !ign.contains(it.key) && it.site != -1 }
+        val best = usable.filter { it.speed > 0 }.maxByOrNull { it.speed }
+            ?: usable.filter { it.delay > 0 }.minByOrNull { it.delay }
         if (AirportService.active && best != null) {
             val i = Intent(this, AirportService::class.java)
             i.action = AirportService.ACTION_SWITCH
@@ -1206,6 +1260,138 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     }
 
     /** 选节点：已连接则热切换，未连接只记录选择 */
+    /** 节点长按菜单：自绘白色圆角面板，跟主界面同一套视觉（不用系统 AlertDialog 的灰底大字） */
+    private fun nodeMenu(n: Node) {
+        val key = n.key
+        val ign = Prefs.ignored(this).contains(key)
+        val dlg = android.app.Dialog(this)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.background = bg(CARD, 18f)
+        box.setPadding(dp(6f), dp(10f), dp(6f), dp(10f))
+
+        val name = tv(dispName(n), 15, TXT, true)
+        name.setPadding(dp(14f), dp(4f), dp(14f), dp(2f))
+        box.addView(name)
+        val sub = tv(n.type + " · " + n.server + ":" + n.port, 11, SUB)
+        sub.setPadding(dp(14f), 0, dp(14f), dp(8f))
+        box.addView(sub)
+
+        fun item(text: String, color: Int, run: () -> Unit) {
+            val t = tv(text, 15, color)
+            t.setPadding(dp(14f), dp(13f), dp(14f), dp(13f))
+            t.background = bgStroke(if (Theme.dark) 0xFF1B2230.toInt() else 0xFFF6F8FB.toInt(), 10f, LINE, 1f)
+            t.setOnClickListener {
+                try {
+                    dlg.dismiss()
+                } catch (e: Exception) {
+                }
+                run()
+            }
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(dp(8f), dp(4f), dp(8f), 0)
+            box.addView(t, lp)
+        }
+
+        item(if (ign) "取消忽略，让它重新参与自动选择" else "忽略这个节点，自动选择跳过它", TXT) {
+            val set = Prefs.ignored(this)
+            val nowIgnored = if (!set.remove(key)) {
+                set.add(key)
+                true
+            } else false
+            Prefs.setIgnored(this, set)
+            toast(if (nowIgnored) "已忽略 " + dispName(n) else "已恢复 " + dispName(n))
+            renderNodes()
+            refreshOverview()
+        }
+        item("重新测速（只测这一个）", TXT) { testOneNode(n) }
+        item("复制节点名称", TXT) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("node", n.name))
+            toast("已复制节点名称")
+        }
+        item("删除这个节点", RED) {
+            nodes.remove(n)
+            Nodes.save(this, nodes)
+            renderNodes()
+            refreshOverview()
+            toast("已删除 " + dispName(n))
+        }
+
+        val cancel = tv("取消", 15, SUB, true)
+        cancel.gravity = Gravity.CENTER
+        cancel.setPadding(0, dp(14f), 0, dp(10f))
+        cancel.setOnClickListener { dlg.dismiss() }
+        box.addView(cancel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        dlg.setContentView(box)
+        val win = dlg.window
+        if (win != null) {
+            win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            win.setGravity(Gravity.BOTTOM)
+            win.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            win.setDimAmount(0.45f)
+        }
+        dlg.show()
+        val w2 = dlg.window
+        if (w2 != null) {
+            val lp = w2.attributes
+            lp.width = resources.displayMetrics.widthPixels - dp(28f)
+            w2.attributes = lp
+        }
+    }
+
+    /** 单个节点重测：单独起一个内核只放它，测延迟 + 真实下载，成了就撤销失效 */
+    private fun testOneNode(n: Node) {
+        if (SpeedTest.running) {
+            toast("整体测速进行中，稍后再试")
+            return
+        }
+        toast("正在重测 " + dispName(n))
+        Thread {
+            val home = java.io.File(filesDir, "speed").apply { mkdirs() }
+            val cfg = java.io.File(home, "one.yaml")
+            val k = Kernel(9097, "airport")
+            try {
+                cfg.writeText(
+                    Kernel.buildConfig(listOf(n), "ONE", 7921, 9097, "airport"),
+                    Charsets.UTF_8
+                )
+                if (!k.start(this, home, cfg.absolutePath)) {
+                    runOnUiThread { toast("内核启动失败，测不了这个节点") }
+                    return@Thread
+                }
+                val d = k.delay(n.name, 4000)
+                var sp = 0.0
+                if (k.selectVerified("ONE", n.name)) {
+                    Thread.sleep(80)
+                    sp = Kernel.speed(7921, 512 * 1024, 5000, 80.0)
+                }
+                val dd = d
+                val ss = sp
+                n.delay = if (dd > 0) dd else n.delay
+                if (ss > 0) n.speed = ss
+                n.alive = ss > 0 || dd > 0
+                Nodes.save(this, nodes)
+                runOnUiThread {
+                    renderNodes()
+                    refreshOverview()
+                    toast(
+                        dispName(n) + " · " + (if (ss > 0) ss.toInt().toString() + " KB/s" else "测不到速度") +
+                                " · " + (if (dd > 0) dd.toString() + " ms" else "延迟未知")
+                    )
+                }
+            } catch (t: Throwable) {
+                runOnUiThread { toast("重测失败：" + (t.message ?: "未知错误")) }
+            } finally {
+                try {
+                    k.stop()
+                } catch (ignored: Throwable) {
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
     private fun pickNode(n: Node) {
         Prefs.setAutoPick(this, false)
         Prefs.setSelectedNode(this, n.name)
@@ -1640,8 +1826,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private fun applyPreview() {
         val pill = floatPreview ?: return
-        val sc = Prefs.floatScale(this).coerceIn(70, 200) / 100f
-        val a = (Prefs.floatAlpha(this).coerceIn(15, 100) * 2.55f).toInt()
+        val sc = Prefs.floatScale(this).coerceIn(40, 260) / 100f
+        val a = (Prefs.floatAlpha(this).coerceIn(20, 100) * 2.55f).toInt()
         val shape = GradientDrawable()
         shape.shape = GradientDrawable.RECTANGLE
         shape.cornerRadius = dp(100f).toFloat()
@@ -1846,7 +2032,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val txt = LinearLayout(this)
         txt.orientation = LinearLayout.VERTICAL
         txt.addView(tv("自动切换最快节点", 15, TXT, true))
-        txt.addView(tv("延迟恶化时切换，60 秒冷却", 11, SUB))
+        txt.addView(tv(autoSwitchBasis(), 11, SUB))
         c1.addView(txt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val isOn = Prefs.autoSwitch(this)
         val asw = tv(if (isOn) "开" else "关", 14, if (isOn) GREEN else SUB, true)
@@ -2026,7 +2212,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private fun subSummary(i: Int): String = when (i) {
         1 -> Theme.label(Prefs.themeMode(this)) + " \u00b7 " + nodeCountSummary()
-        2 -> (if (Prefs.smartRoute(this)) "智能分流" else "全部走代理") + " \u00b7 排除 " +
+        2 -> (if (Prefs.smartRoute(this)) "智能分流" else "全部走代理") + " \u00b7 自定规则 " +
                 Rules.build(this).size + " 条 \u00b7 " + appSummary() +
                 (if (Prefs.autoSwitch(this)) " \u00b7 自动切换开" else "")
         3 -> Prefs.minSpeed(this).toString() + " KB/s 达标 \u00b7 延迟 " +
@@ -2149,7 +2335,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
         Thread {
             fun ui(p: Int, msg: String) = runOnUiThread { bar.progress = p; tip.text = msg }
-            // 先走检查更新走通的那条出口，再挨个换出口重试，最后才直连
+            // 先并行探一遍出口，挑最快的那个分块多连接下载（单连接在国内反代上只有几十 KB/s）
             val urls = ArrayList<String>()
             if (Updater.mirror.isNotEmpty()) urls.add(Updater.mirror + "/" + path)
             for (h in Updater.HOSTS) if (h.isNotEmpty()) urls.add(h + "/" + path)
@@ -2158,63 +2344,11 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             val out = java.io.File(dir, "AirPort-" + version + ".apk")
             var ok = false
             var err = "连接不上下载地址"
-            for (u in urls.distinct()) {
-                if (dlCancel) break
-                var conn: java.net.HttpURLConnection? = null
-                try {
-                    ui(0, "正在连接 " + Uri.parse(u).host + "…")
-                    conn = (java.net.URL(u).openConnection() as java.net.HttpURLConnection).apply {
-                        connectTimeout = 15000
-                        readTimeout = 25000
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "AirPort/1.0")
-                        setRequestProperty("Accept", "*/*")
-                    }
-                    val code = conn.responseCode
-                    if (code < 200 || code > 299) {
-                        err = "服务器返回 HTTP " + code
-                        continue
-                    }
-                    val total = conn.contentLengthLong
-                    var got = 0L
-                    var lastP = -1
-                    java.io.BufferedInputStream(conn.inputStream, 1 shl 16).use { ins ->
-                        java.io.FileOutputStream(out).use { fos ->
-                            val buf = ByteArray(1 shl 16)
-                            while (true) {
-                                if (dlCancel) throw java.io.IOException("cancel")
-                                val n = ins.read(buf)
-                                if (n <= 0) break
-                                fos.write(buf, 0, n)
-                                got += n
-                                val p = if (total > 0) ((got * 100) / total).toInt().coerceIn(0, 100) else 0
-                                if (p != lastP) {
-                                    lastP = p
-                                    val msg = if (total > 0)
-                                        "已下载 " + mb(got) + " / " + mb(total) + " MB"
-                                    else
-                                        "已下载 " + mb(got) + " MB"
-                                    ui(p, msg)
-                                }
-                            }
-                        }
-                    }
-                    if (got > 1024L * 512L) {
-                        ok = true
-                        ui(100, "下载完成，正在校验…")
-                        break
-                    }
-                    err = "下载的文件不完整"
-                    out.delete()
-                } catch (t: Throwable) {
-                    err = if (dlCancel) "已取消" else (t.message ?: "网络中断").take(40)
-                    out.delete()
-                } finally {
-                    try {
-                        conn?.disconnect()
-                    } catch (ignored: Throwable) {
-                    }
-                }
+            try {
+                ok = Updater.download(urls, out, { p, msg -> ui(p, msg) }, { dlCancel })
+                if (!ok && !dlCancel) err = "所有下载出口都没下完整"
+            } catch (t: Throwable) {
+                err = if (dlCancel) "已取消" else (t.message ?: "网络中断").take(40)
             }
             runningOnUi {
                 downloading = false
@@ -3066,8 +3200,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
         var mn = Prefs.minNodes(this)
         var mx = Prefs.maxNodes(this)
-        wMin.setRange(30, 50, mn)
-        wMax.setRange(30, 50, mx)
+        wMin.setRange(20, 200, mn)
+        wMax.setRange(20, 200, mx)
         wMin.onValue = { v ->
             mn = v
             if (mx < v) { mx = v; wMax.setValue(v) }
@@ -3092,8 +3226,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
         cancel.setOnClickListener { dlg.dismiss() }
         save.setOnClickListener {
-            val a = mn.coerceIn(30, 50)
-            val b = mx.coerceIn(a, 50)
+            val a = mn.coerceIn(20, 200)
+            val b = mx.coerceIn(a, 200)
             Prefs.setMinNodes(this, a)
             Prefs.setMaxNodes(this, b)
             sum.text = nodeCountSummary()
@@ -3111,9 +3245,9 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private fun floatSummary(): String {
         if (!Prefs.floatSpeed(this)) return "已关闭 · 启动代理后不显示"
-        val names = arrayOf("白", "绿", "蓝", "黄", "红")
+        val names = arrayOf("墨", "绿", "蓝", "金", "红")
         val cn = names[Prefs.floatColor(this).coerceIn(0, 4)]
-        return "已开启 · 透明度 " + Prefs.floatAlpha(this) + "% · 大小 " + Prefs.floatScale(this) + "% · " + cn + "色"
+        return "已开启 · 透明度 " + Prefs.floatAlpha(this) + "% · 大小 " + Prefs.floatScale(this) + "% · " + cn + "字"
     }
 
     private fun openFloatPage() {
@@ -3165,67 +3299,23 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val st = LinearLayout(this)
         st.orientation = LinearLayout.VERTICAL
         st.addView(tv("悬浮条样式", 15, TXT, true))
-        st.addView(tv("进入本页时屏幕上已显示真实悬浮条，可直接调透明度、大小和字色看效果；退出本页自动收起，代理运行中则一直显示", 11, SUB))
+        st.addView(tv("进入本页即显示真实悬浮条：可直接拖动、调透明度和大小看效果；退出本页自动收起，代理运行中则一直显示", 11, SUB))
 
-        val aHead = LinearLayout(this)
-        aHead.orientation = LinearLayout.HORIZONTAL
-        aHead.gravity = Gravity.CENTER_VERTICAL
-        aHead.addView(tv("透明度", 12, SUB), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val aVal = tv(Prefs.floatAlpha(this).toString() + "%", 12, ACCENT, true)
-        aHead.addView(aVal)
-        st.addView(gap(aHead, 6f))
-
-        val sb = android.widget.SeekBar(this)
-        sb.max = 70
-        sb.progress = (Prefs.floatAlpha(this) - 30).coerceIn(0, 70)
-        sb.progressTintList = android.content.res.ColorStateList.valueOf(ACCENT)
-        sb.thumbTintList = android.content.res.ColorStateList.valueOf(ACCENT)
-        sb.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                val v = 30 + progress
-                aVal.text = v.toString() + "%"
-                Prefs.setFloatAlpha(this@MainActivity, v)
-                NetFloat.restyle()
-                NetFloat.previewTouch(this@MainActivity)
-            }
-
-            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
-            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
-        })
-        st.addView(sb)
-
-        st.addView(gap(tv("大小", 12, SUB), 14f))
-        val sHead = LinearLayout(this)
-        sHead.orientation = LinearLayout.HORIZONTAL
-        sHead.gravity = Gravity.CENTER_VERTICAL
-        sHead.addView(tv("拖动调整悬浮条大小", 11, SUB), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val sVal = tv(Prefs.floatScale(this).toString() + "%", 12, ACCENT, true)
-        sHead.addView(sVal)
-        st.addView(sHead)
-
-        val sb2 = android.widget.SeekBar(this)
-        sb2.max = 13
-        sb2.progress = ((Prefs.floatScale(this) - 70) / 10).coerceIn(0, 13)
-        sb2.progressTintList = android.content.res.ColorStateList.valueOf(ACCENT)
-        sb2.thumbTintList = android.content.res.ColorStateList.valueOf(ACCENT)
-        sb2.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                val v = 70 + progress * 10
-                sVal.text = v.toString() + "%"
-                Prefs.setFloatScale(this@MainActivity, v)
-                NetFloat.restyle()
-                NetFloat.previewTouch(this@MainActivity)
-            }
-
-            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
-            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
-        })
-        st.addView(sb2)
+        st.addView(gap(sliderRow("透明度", 20, 100, Prefs.floatAlpha(this), "%") { v ->
+            Prefs.setFloatAlpha(this, v)
+            NetFloat.restyle()
+            NetFloat.previewTouch(this)
+        }, 10f))
+        st.addView(gap(sliderRow("大小", 40, 260, Prefs.floatScale(this), "%") { v ->
+            Prefs.setFloatScale(this, v)
+            NetFloat.restyle()
+            NetFloat.previewTouch(this)
+        }, 12f))
 
         st.addView(gap(tv("文字颜色", 12, SUB), 12f))
         val cRow = LinearLayout(this)
         cRow.orientation = LinearLayout.HORIZONTAL
-        val names = arrayOf("白", "绿", "蓝", "黄", "红")
+        val names = arrayOf("墨", "绿", "蓝", "金", "红")
         for (i in names.indices) {
             val on = Prefs.floatColor(this) == i
             val col = NetFloat.COLORS[i]
@@ -3247,7 +3337,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         col.addView(gap(st, 12f))
         openSub("悬浮窗网速", col)
         inFloatPage = true
-        if (Prefs.floatSpeed(this)) NetFloat.previewShow(this) else NetFloat.hide()
+        NetFloat.previewShow(this)
     }
 
     private fun openActivate() {

@@ -81,14 +81,13 @@ object SpeedTest {
             progress(4, "测延迟 0/${list.size}")
             val pool = Executors.newFixedThreadPool(12)
             val dt = AtomicInteger()
-            val idx = AtomicInteger()
             var lastReport = 0L
             for (n in list) {
                 pool.submit {
                     val d = k.delay(n.name, 2500)
                     n.delay = d
-                    n.alive = d > 0
-                    if (d <= 0) n.speed = 0.0
+                    // 这里先不判死：延迟探不到不代表节点不能用（有的节点只是屏蔽了探测域名），
+                    // 后面照样实测速度，跑得出速度就是活的
                     for (s in sinks) s.onTestResult(n, false)
                     val t = dt.incrementAndGet()
                     val now = System.currentTimeMillis()
@@ -103,24 +102,21 @@ object SpeedTest {
             pool.shutdown()
             pool.awaitTermination(180, java.util.concurrent.TimeUnit.SECONDS)
 
-            // 2) 串行真实下载测速
+            // 2) 真实下载测速：延迟探到的排前面，没探到的也测（跑得出速度就恢复可用）
             val ordered = ArrayList<Node>()
             synchronized(list) { ordered.addAll(list) }
-            ordered.sortBy { if (it.delay > 0) it.delay else 99999 }
+            ordered.sortBy { if (it.delay > 0) it.delay else 999999 }
             val n = ordered.size
             for ((i, node) in ordered.withIndex()) {
                 current = node.name
                 for (s in sinks) s.onTesting(node.name, i + 1, n)
                 progress(20 + i * 78 / n, "测速 ${i + 1}/$n · ${node.name}")
-                if (node.delay <= 0) {
-                    node.speed = 0.0
-                    node.alive = false
-                    for (s in sinks) s.onTestResult(node, true)
-                    continue
-                }
                 // 切换必须成功且真的生效，否则测到的是上一个节点的速度
                 if (!k.selectVerified("SPEED", node.name)) {
-                    node.speed = 0.0
+                    if (node.delay <= 0) {
+                        node.speed = 0.0
+                        node.alive = false
+                    }
                     for (s in sinks) s.onTestResult(node, true)
                     continue
                 }
@@ -129,8 +125,32 @@ object SpeedTest {
                 } catch (ignored: InterruptedException) {
                 }
                 val sp = Kernel.speed(7920, 512 * 1024, 4500, 100.0)
-                node.speed = sp
+                if (sp > 0) {
+                    node.speed = sp
+                    node.alive = true
+                } else if (node.delay <= 0) {
+                    node.speed = 0.0
+                    node.alive = false
+                }
                 for (s in sinks) s.onTestResult(node, true)
+            }
+
+            // 3) 最快的 5 个节点实测国外站点：测速高但打不开 YouTube/Google 的，标出来不参与自动选择
+            val top5 = ordered.filter { it.alive && it.speed > 0 }.sortedByDescending { it.speed }.take(5)
+            for ((i, node) in top5.withIndex()) {
+                progress(96, "校验国外站点 ${i + 1}/${top5.size} · ${node.name}")
+                if (!k.selectVerified("SPEED", node.name)) {
+                    node.site = -1
+                    continue
+                }
+                try {
+                    Thread.sleep(60)
+                } catch (ignored: InterruptedException) {
+                }
+                val yt = Kernel.reach(7920, "https://www.youtube.com/generate_204", 6000)
+                val gg = if (yt) true else Kernel.reach(7920, "https://www.google.com/generate_204", 6000)
+                node.site = if (yt || gg) 1 else -1
+                for (s in sinks) s.onTestResult(node, false)
             }
 
             progress(99, "保存结果")

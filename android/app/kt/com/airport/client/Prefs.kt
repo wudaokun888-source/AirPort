@@ -15,14 +15,21 @@ object Prefs {
     fun setSelectedNode(c: Context, name: String) = sp(c).edit().putString("node", name).apply()
 
     // ---- 保留节点数量（与电脑端一致）----
-    fun minNodes(c: Context) = sp(c).getInt("min_nodes", 30).coerceIn(30, 50)
-    fun setMinNodes(c: Context, v: Int) = sp(c).edit().putInt("min_nodes", v.coerceIn(30, 50)).apply()
+    fun minNodes(c: Context) = sp(c).getInt("min_nodes", 30).coerceIn(20, 200)
+    fun setMinNodes(c: Context, v: Int) = sp(c).edit().putInt("min_nodes", v.coerceIn(20, 200)).apply()
     fun maxNodes(c: Context): Int {
         val mn = minNodes(c)
-        return sp(c).getInt("max_nodes", 50).coerceIn(mn, 50)
+        return sp(c).getInt("max_nodes", 50).coerceIn(mn, 200)
     }
     fun setMaxNodes(c: Context, v: Int) =
-        sp(c).edit().putInt("max_nodes", v.coerceIn(minNodes(c), 50)).apply()
+        sp(c).edit().putInt("max_nodes", v.coerceIn(minNodes(c), 200)).apply()
+
+    // ---- 被忽略的节点（不参与自动选择，键是 type|server|port）----
+    fun ignored(c: Context): MutableSet<String> =
+        HashSet(sp(c).getStringSet("ignored_nodes", HashSet<String>()) ?: HashSet())
+
+    fun setIgnored(c: Context, v: Set<String>) =
+        sp(c).edit().putStringSet("ignored_nodes", HashSet(v)).apply()
 
     // ---- 外观 ----
     fun themeMode(c: Context) = sp(c).getInt("theme_mode", 0)
@@ -146,6 +153,10 @@ object Prefs {
 
     fun excludeWords(c: Context) = sp(c).getString("exclude_words", "") ?: ""
     fun setExcludeWords(c: Context, v: String) = sp(c).edit().putString("exclude_words", v.trim()).apply()
+
+    /** 切换参数是否按实测数据自动算（默认开；关掉才用手填的阈值/次数） */
+    fun autoTune(c: Context) = sp(c).getBoolean("auto_tune", true)
+    fun setAutoTune(c: Context, v: Boolean) = sp(c).edit().putBoolean("auto_tune", v).apply()
 
     fun switchStrikes(c: Context) = sp(c).getInt("switch_strikes", 2).coerceIn(1, 9)
     fun setSwitchStrikes(c: Context, v: Int) = sp(c).edit().putInt("switch_strikes", v.coerceIn(1, 9)).apply()

@@ -23,6 +23,7 @@ object Nodes {
                 o.put("delay", n.delay)
                 o.put("speed", n.speed)
                 o.put("block", n.block)
+                o.put("site", n.site)
                 arr.put(o)
             }
             file(ctx).writeText(arr.toString(), Charsets.UTF_8)
@@ -46,6 +47,7 @@ object Nodes {
                 n.delay = o.optInt("delay", -1)
                 n.speed = o.optDouble("speed", 0.0)
                 n.block = o.optString("block")
+                n.site = o.optInt("site", 0)
                 n.alive = true
                 out.add(n)
             }
