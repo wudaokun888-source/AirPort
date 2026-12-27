@@ -758,10 +758,7 @@ namespace AirPort
                             return;
                         }
                         lbVerUpd.Text = "发现新版本 " + v;
-                        if (MessageBox.Show(this,
-                                "发现电脑端新版本 " + v + "（当前 " + Updater.Version + "）。\n\n" +
-                                "下载完成后会替换当前程序并自动重启，设置与节点都保留。\n现在更新？",
-                                "AirPort 更新", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+                        // 不再先弹确认框：确认框 + 进度窗就是用户看到的「两个更新窗口」，现在只留进度窗一个
                         RunUpdateDownload(v);
                     });
                 }
@@ -773,6 +770,7 @@ namespace AirPort
 
         void RunUpdateDownload(string v)
         {
+            if (updatingNow || Updater.DialogOpen) { ShowToast("更新窗口已经打开了", Ui.Orange); return; }
             updatingNow = true;
             Updater.UpdateForm f = new Updater.UpdateForm(v);
             Thread t = new Thread(delegate()

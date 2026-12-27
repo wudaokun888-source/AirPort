@@ -834,13 +834,12 @@ namespace AirPort
                 if (v == null || v.Length == 0) { Core.Log("自动检查更新失败：" + why); return; }
                 if (!Updater.IsNewer(v, Updater.Version)) { Core.Log("自动检查更新：已是最新版 " + v); return; }
                 Core.Log("自动检查更新：发现新版本 " + v + "（当前 " + Updater.Version + "）");
+                // 启动时只提示，不弹窗、不自动装：更新一律由用户自己点「检查更新」触发
                 Safe(delegate
                 {
                     if (lbVerUpd != null) lbVerUpd.Text = "发现新版本 " + v;
-                    if (MessageBox.Show(this, "发现电脑端新版本 " + v + "（当前 " + Updater.Version + "）。\n\n" +
-                            "下载完成后会替换当前程序并自动重启，设置与节点都保留。\n现在更新？",
-                            "AirPort 更新", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.OK)
-                        RunUpdateDownload(v);
+                    Status("发现新版本 " + v + "（当前 " + Updater.Version + "），点设置里的「检查更新」可升级", Ui.Orange);
+                    ShowToast("发现新版本 " + v + "，可在更新与切换里升级", Ui.Orange);
                 });
             }));
             t.IsBackground = true;

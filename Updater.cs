@@ -39,6 +39,9 @@ namespace AirPort
         /// <summary>本机内核端口：代理开着时由主程序写入。GitHub 直连很慢，走自己的代理通常快得多。</summary>
         public static volatile int LocalProxyPort = 0;
 
+        /// <summary>进度窗是否已经打开：防止自动检查和手动检查各开一个，变成两个更新窗口</summary>
+        public static volatile bool DialogOpen = false;
+
         static IWebProxy ProxyFor(bool useLocal)
         {
             if (!useLocal) return null;
@@ -62,6 +65,11 @@ namespace AirPort
             "https://ghproxy.net",
             "https://gh-proxy.com",
             "https://ghfast.top",
+            "https://ghproxy.cc",
+            "https://gh.llkk.cc",
+            "https://hub.gitmirror.com",
+            "https://ghps.cc",
+            "https://gh-proxy.net",
             ""
         };
 
@@ -175,7 +183,7 @@ namespace AirPort
         }
 
         /// <summary>下载新版本 exe 到数据目录下的 update 文件夹，返回文件路径。
-        /// 国内直连 GitHub 太慢：先并发试一遍镜像挑最快线路，再分 8 段并发下载。</summary>
+        /// 国内直连 GitHub 太慢：先并发测一遍「镜像 × 直连/代理」，再拿最快的前三条线路一起分段下。</summary>
         public static string Download(string version, Action<int, string> progress, Func<bool> cancelled, out string reason)
         {
             reason = "";
@@ -187,24 +195,63 @@ namespace AirPort
             try { ServicePointManager.DefaultConnectionLimit = 64; } catch { }
 
             if (progress != null) progress(0, "正在挑选最快的下载线路…");
-            List<Route> routes = RankMirrors(path);
+            List<Route> ranked = RankMirrors(path);
+
+            // 只留实测能跑起来的，最多三条：单条镜像被限速时，多线路并发明显更快
+            List<Route> use = new List<Route>();
+            foreach (Route r in ranked)
+            {
+                if (r.Kbps <= 0) continue;
+                use.Add(r);
+                if (use.Count >= 3) break;
+            }
+            if (use.Count == 0 && ranked.Count > 0) use.Add(ranked[0]);
+            if (use.Count == 0) { reason = "没有可用线路"; return null; }
+
             string lastErr = "连接不上下载地址";
 
-            foreach (Route r in routes)
+            // 先问大小：只留真正支持 Range 的线路，否则那条线路的分段会全部失败
+            long size = 0;
+            List<Route> ranged = new List<Route>();
+            foreach (Route r in use)
+            {
+                if (cancelled()) { reason = "已取消"; return null; }
+                long sz = 0;
+                if (RangeSize(Via(r.Host, path), ProxyFor(r.Proxy), out sz) && sz > 2097152)
+                {
+                    if (size == 0) size = sz;
+                    ranged.Add(r);
+                }
+            }
+            if (size > 0 && ranged.Count > 0) use = ranged;
+            else size = 0;
+            if (size > 0)
+            {
+                string viaAll = "";
+                foreach (Route r in use) viaAll += (viaAll.Length == 0 ? "" : " + ") + HostName(r.Host) + (r.Proxy ? "(代理)" : "");
+                Core.Log("更新下载：" + viaAll + "，多线路分段并发，共 " + Math.Round(size / 1048576.0, 1) + " MB");
+                if (progress != null) progress(0, "正在从 " + use.Count + " 条线路并发下载…");
+                string multi = FetchParallel(path, outFile, size, progress, cancelled, use, out lastErr);
+                if (multi != null) { CleanOld(dir, outFile); return multi; }
+                Core.Log("多线路分段下载失败: " + lastErr);
+            }
+
+            // 兜底：逐条线路再试（分段或单连接）
+            foreach (Route r in ranked)
             {
                 if (cancelled()) { reason = "已取消"; return null; }
                 string u = Via(r.Host, path);
                 string via = HostName(r.Host) + (r.Proxy ? "·走代理" : "·直连");
-                long size = 0;
-                if (RangeSize(u, ProxyFor(r.Proxy), out size) && size > 2097152)
+                if (size > 0)
                 {
-                    Core.Log("更新下载：" + via + "，16 段并发，共 " + Math.Round(size / 1048576.0, 1) + " MB");
-                    string multi = FetchParallel(u, outFile, size, progress, cancelled, via, ProxyFor(r.Proxy), out lastErr);
+                    List<Route> one = new List<Route>();
+                    one.Add(r);
+                    string multi = FetchParallel(path, outFile, size, progress, cancelled, one, out lastErr);
                     if (multi != null) { CleanOld(dir, outFile); return multi; }
                     Core.Log("分段下载失败（" + via + "）: " + lastErr);
                 }
-                string one = FetchSingle(u, outFile, progress, cancelled, via, ProxyFor(r.Proxy), out lastErr);
-                if (one != null) { CleanOld(dir, outFile); return one; }
+                string single = FetchSingle(u, outFile, progress, cancelled, via, ProxyFor(r.Proxy), out lastErr);
+                if (single != null) { CleanOld(dir, outFile); return single; }
                 Core.Log("单连接下载失败（" + via + "）: " + lastErr);
             }
             reason = lastErr;
@@ -227,30 +274,30 @@ namespace AirPort
             try { if (File.Exists(f)) File.Delete(f); } catch { }
         }
 
-        /// <summary>试拉 256KB 估算速度，失败返回 0</summary>
+        /// <summary>试拉 128KB 估算速度，失败返回 0（探测要快，别在挑线路上先耗十几秒）</summary>
         static int ProbeKbps(string url, IWebProxy proxy)
         {
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Timeout = 5000;
-                req.ReadWriteTimeout = 5000;
+                req.Timeout = 4000;
+                req.ReadWriteTimeout = 4000;
                 req.Proxy = proxy;
                 req.UserAgent = "AirPort/" + Version;
                 req.AllowAutoRedirect = true;
-                req.AddRange(0, 262143);
+                req.AddRange(0, 131071);
                 DateTime t0 = DateTime.Now;
                 long got = 0;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 using (Stream s = resp.GetResponseStream())
                 {
                     byte[] buf = new byte[32768];
-                    while (got < 262144)
+                    while (got < 131072)
                     {
                         int n = s.Read(buf, 0, buf.Length);
                         if (n <= 0) break;
                         got += n;
-                        if ((DateTime.Now - t0).TotalSeconds > 4.5) break;
+                        if ((DateTime.Now - t0).TotalSeconds > 3.0) break;
                     }
                 }
                 double sec = Math.Max((DateTime.Now - t0).TotalSeconds, 0.05);
@@ -314,7 +361,7 @@ namespace AirPort
             DateTime t0 = DateTime.Now;
             foreach (Thread t in ts)
             {
-                int left = 9000 - (int)(DateTime.Now - t0).TotalMilliseconds;
+                int left = 4500 - (int)(DateTime.Now - t0).TotalMilliseconds;
                 if (left < 300) left = 300;
                 t.Join(left);
             }
@@ -324,13 +371,18 @@ namespace AirPort
             return list;
         }
 
-        /// <summary>8 段并发下载（单连接被限速时最有效），下完合并成一个文件</summary>
-        static string FetchParallel(string url, string outFile, long size, Action<int, string> progress, Func<bool> cancelled, string via, IWebProxy proxy, out string reason)
+        /// <summary>分块并发下载：512KB 小块的队列 + 换线路重试。
+        /// 实测 ghproxy.net 这类镜像：单连接约 50KB/s、6 连接能到 600KB/s 以上，连接开太多会被 429 限流，
+        /// 所以分三轮（6 → 3 → 2 个连接）逐轮补齐没下完的块，429 只退避不放弃。</summary>
+        static string FetchParallel(string path, string outFile, long size, Action<int, string> progress, Func<bool> cancelled, List<Route> routes, out string reason)
         {
             reason = "";
-            int parts = 16;
-            long chunk = size / parts;
-            if (chunk <= 0) { reason = "文件太小"; return null; }
+            if (routes == null || routes.Count == 0) { reason = "没有可用线路"; return null; }
+
+            long chunkSize = Math.Max(524288L, size / 64 + 1);
+            int parts = (int)((size + chunkSize - 1) / chunkSize);
+            if (parts < 1) parts = 1;
+
             string tmp = outFile + ".part";
             TryDelete(tmp);
             try
@@ -340,87 +392,146 @@ namespace AirPort
             catch (Exception ex) { reason = "无法写入更新文件: " + ex.Message; return null; }
 
             long[] done = new long[parts];
+            int[] tries = new int[parts];
+            bool[] busy = new bool[parts];
+            int next = 0;
             string lastErr = "";
-            bool bad = false;
-            Thread[] ts = new Thread[parts];
-            for (int i = 0; i < parts; i++)
+            object gate = new object();
+            DateTime t0 = DateTime.Now;
+            int lastP = -1;
+            DateTime lastTip = DateTime.MinValue;
+            lastKbBytes = 0;
+            lastKbTime = DateTime.MinValue;
+            lastKbpsValue = 0;
+
+            int[] waves = new int[] { 6, 3, 2 };
+            int usedWorkers = waves[0];
+            for (int wave = 0; wave < waves.Length; wave++)
             {
-                int idx = i;
-                long a = chunk * i;
-                long b = (i == parts - 1) ? size - 1 : a + chunk - 1;
-                ts[i] = new Thread(delegate()
+                int workers = Math.Min(waves[wave], parts);
+                usedWorkers = workers;
+                Thread[] ts = new Thread[workers];
+                for (int w = 0; w < workers; w++)
                 {
-                    for (int attempt = 0; attempt < 2; attempt++)
+                    int seed = w;
+                    ts[w] = new Thread(delegate()
                     {
-                        if (bad || cancelled()) return;
-                        long start = a + done[idx];
-                        if (start > b) return;
-                        try
+                        while (true)
                         {
-                            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                            req.Timeout = 15000;
-                            req.ReadWriteTimeout = 20000;
-                            req.Proxy = proxy;
-                            req.UserAgent = "AirPort/" + Version;
-                            req.AllowAutoRedirect = true;
-                            req.AddRange(start, b);
-                            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                            if (cancelled()) return;
+                            int idx = -1;
+                            lock (gate)
                             {
-                                if (resp.StatusCode != HttpStatusCode.PartialContent) { lastErr = "服务器不支持分段下载"; bad = true; return; }
-                                using (Stream s = resp.GetResponseStream())
-                                using (FileStream fs = new FileStream(tmp, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                                for (int k = 0; k < parts; k++)
                                 {
-                                    fs.Seek(start, SeekOrigin.Begin);
-                                    byte[] buf = new byte[65536];
-                                    while (true)
+                                    int c = (next + k) % parts;
+                                    if (!busy[c] && tries[c] < 4 && done[c] < ChunkLen(c, parts, size, chunkSize))
                                     {
-                                        if (cancelled()) return;
-                                        int n = s.Read(buf, 0, buf.Length);
-                                        if (n <= 0) break;
-                                        fs.Write(buf, 0, n);
-                                        done[idx] += n;
+                                        idx = c;
+                                        busy[c] = true;               // 认领这一块，别的线程不会重复下
+                                        next = (c + 1) % parts;
+                                        break;
+                                    }
+                                }
+                                if (idx < 0)
+                                {
+                                    bool anyBusy = false;
+                                    for (int i = 0; i < parts; i++) if (busy[i]) { anyBusy = true; break; }
+                                    if (!anyBusy) return;             // 没有可下载的块了
+                                }
+                            }
+                            if (idx < 0) { Thread.Sleep(50); continue; }
+
+                            long a = idx * chunkSize;
+                            long b = Math.Min(size - 1, a + chunkSize - 1);
+                            long need = ChunkLen(idx, parts, size, chunkSize);
+                            long have = done[idx];
+
+                            Route rt = routes[(idx + tries[idx] + seed + wave) % routes.Count];
+                            string url = Via(rt.Host, path);
+                            bool rateLimited = false;
+                            try
+                            {
+                                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                                req.Timeout = 15000;
+                                req.ReadWriteTimeout = 25000;
+                                req.Proxy = ProxyFor(rt.Proxy);
+                                req.UserAgent = "AirPort/" + Version;
+                                req.AllowAutoRedirect = true;
+                                req.AddRange(a + have, b);
+                                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                                {
+                                    if (resp.StatusCode == HttpStatusCode.NotFound) { lastErr = "更新包不存在（" + HostName(rt.Host) + "）"; lock (gate) { tries[idx] = 4; } }
+                                    else if (resp.StatusCode != HttpStatusCode.PartialContent && resp.StatusCode != HttpStatusCode.OK) { lastErr = "服务器返回 " + (int)resp.StatusCode; }
+                                    using (Stream s = resp.GetResponseStream())
+                                    using (FileStream fs = new FileStream(tmp, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                                    {
+                                        fs.Seek(a + have, SeekOrigin.Begin);
+                                        byte[] buf = new byte[131072];
+                                        while (have < need)
+                                        {
+                                            if (cancelled()) return;
+                                            int n = s.Read(buf, 0, (int)Math.Min(buf.Length, need - have));
+                                            if (n <= 0) break;
+                                            fs.Write(buf, 0, n);
+                                            have += n;
+                                            done[idx] = have;
+                                        }
                                     }
                                 }
                             }
-                            if (a + done[idx] > b) return;
+                            catch (WebException we)
+                            {
+                                HttpWebResponse hr = we.Response as HttpWebResponse;
+                                if (hr != null && (int)hr.StatusCode == 429) rateLimited = true;
+                                lastErr = rateLimited ? "镜像限流(429)" : we.Message;
+                            }
+                            catch (Exception ex) { lastErr = ex.Message; }
+
+                            lock (gate)
+                            {
+                                busy[idx] = false;
+                                if (have < need && !rateLimited) tries[idx]++;   // 429 只是被限流，不算这块的失败次数
+                            }
+                            if (rateLimited) Thread.Sleep(1200);
                         }
-                        catch (Exception ex) { lastErr = ex.Message; }
-                    }
-                });
-                ts[i].IsBackground = true;
-                ts[i].Start();
-            }
-
-            DateTime t0 = DateTime.Now;
-            int lastP = -1;
-            while (true)
-            {
-                if (cancelled()) { reason = "已取消"; break; }
-                bool alive = false;
-                for (int i = 0; i < parts; i++) if (ts[i].IsAlive) { alive = true; break; }
-                long got = 0;
-                for (int i = 0; i < parts; i++) got += done[i];
-                double sec = Math.Max((DateTime.Now - t0).TotalSeconds, 0.4);
-                int pct = (int)(got * 100 / size);
-                if (pct > 100) pct = 100;
-                if (progress != null && pct != lastP)
-                {
-                    lastP = pct;
-                    progress(pct, string.Format("已下载 {0:0.0} / {1:0.0} MB · {2} KB/s · {3} · 16 线程",
-                        got / 1048576.0, size / 1048576.0, (long)(got / 1024 / sec), via));
+                    });
+                    ts[w].IsBackground = true;
+                    ts[w].Start();
                 }
-                if (!alive) break;
-                Thread.Sleep(150);
-            }
-            foreach (Thread t in ts) t.Join(3000);
 
-            if (cancelled()) { reason = "已取消"; TryDelete(tmp); return null; }
-            if (bad) { reason = lastErr; TryDelete(tmp); return null; }
+                while (true)
+                {
+                    if (cancelled()) { reason = "已取消"; break; }
+                    bool alive = false;
+                    for (int i = 0; i < workers; i++) if (ts[i].IsAlive) { alive = true; break; }
+                    long got = 0;
+                    for (int i = 0; i < parts; i++) got += done[i];
+                    int pct = (int)(got * 100 / size);
+                    if (pct > 100) pct = 100;
+                    if (progress != null && (pct != lastP || (DateTime.Now - lastTip).TotalMilliseconds > 800))
+                    {
+                        lastP = pct;
+                        lastTip = DateTime.Now;
+                        progress(pct, string.Format("已下载 {0:0.0} / {1:0.0} MB · {2} KB/s · {3} 连接",
+                            got / 1048576.0, size / 1048576.0, RecentKbps(got), workers));
+                    }
+                    if (!alive) break;
+                    Thread.Sleep(150);
+                }
+                foreach (Thread t in ts) t.Join(3000);
+
+                if (cancelled()) { reason = "已取消"; TryDelete(tmp); return null; }
+                long gotAll = 0;
+                for (int i = 0; i < parts; i++) gotAll += done[i];
+                if (gotAll >= size) break;
+            }
+
             long total = 0;
             for (int i = 0; i < parts; i++) total += done[i];
             if (total < size)
             {
-                reason = lastErr.Length > 0 ? lastErr : "下载不完整";
+                reason = lastErr.Length > 0 ? lastErr : "下载不完整（" + (total * 100 / size) + "%）";
                 TryDelete(tmp);
                 return null;
             }
@@ -430,8 +541,39 @@ namespace AirPort
                 File.Move(tmp, outFile);
             }
             catch (Exception ex) { reason = "保存失败: " + ex.Message; TryDelete(tmp); return null; }
-            Core.Log("更新包下载完成：" + outFile + "（" + Math.Round(size / 1048576.0, 1) + " MB，线路 " + via + "）");
+            double totalSec = Math.Max((DateTime.Now - t0).TotalSeconds, 0.4);
+            Core.Log("更新包下载完成：" + outFile + "（" + Math.Round(size / 1048576.0, 1) + " MB，"
+                + Math.Round(totalSec, 1) + " 秒，" + (long)(size / 1024 / totalSec) + " KB/s，" + usedWorkers + " 连接）");
             return outFile;
+        }
+
+        static long lastKbBytes = 0;
+        static DateTime lastKbTime = DateTime.MinValue;
+        static long lastKbpsValue = 0;
+
+        /// <summary>最近一次采样的瞬时速度（约 3 秒窗口），比全程平均值更贴近真实速度</summary>
+        static long RecentKbps(long got)
+        {
+            DateTime now = DateTime.Now;
+            double sec = (now - lastKbTime).TotalSeconds;
+            if (lastKbTime == DateTime.MinValue || sec > 3.5 || got < lastKbBytes)
+            {
+                lastKbBytes = got;
+                lastKbTime = now;
+                return lastKbpsValue;
+            }
+            if (sec < 0.8) return lastKbpsValue;
+            long kbps = (long)((got - lastKbBytes) / 1024 / sec);
+            lastKbBytes = got;
+            lastKbTime = now;
+            lastKbpsValue = kbps;
+            return kbps;
+        }
+
+        static long ChunkLen(int idx, int parts, long size, long chunkSize)
+        {
+            long a = idx * chunkSize;
+            return Math.Min(size, a + chunkSize) - a;
         }
 
         /// <summary>老式单连接下载：分段不可用时兜底</summary>
@@ -556,6 +698,7 @@ namespace AirPort
 
             public UpdateForm(string version)
             {
+                Updater.DialogOpen = true;
                 Text = "更新 AirPort " + version;
                 FormBorderStyle = FormBorderStyle.FixedDialog;
                 StartPosition = FormStartPosition.CenterParent;
@@ -585,6 +728,7 @@ namespace AirPort
                 CancelBtn.SetBounds(290, 70, 70, 28);
                 CancelBtn.Click += delegate { Cancelled = true; Tip.Text = "正在取消…"; CancelBtn.Enabled = false; };
                 Controls.Add(CancelBtn);
+                FormClosed += delegate { Updater.DialogOpen = false; };
             }
         }
     }
