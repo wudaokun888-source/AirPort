@@ -240,7 +240,7 @@ namespace AirPort
             FillCountries();
             UpdatePower();
 
-            lbAbout = Mk("AirPort 1.22 · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
+            lbAbout = Mk("AirPort " + Updater.Version + " · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
             cardSet.Controls.Add(lbAbout);
         }
 
@@ -337,6 +337,12 @@ namespace AirPort
         public void ShotPages(string dir)
         {
             try { Directory.CreateDirectory(dir); } catch { }
+            // 出图时想核对「手动调节」展开后的样子：设 NP_SHOT_MANUAL=1
+            if (Environment.GetEnvironmentVariable("NP_SHOT_MANUAL") == "1")
+            {
+                set.AutoTune = false;
+                ApplySetToUI();
+            }
             ShowInTaskbar = false;
             Location = new Point(-4000, -200);
             Opacity = 1.0;

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -2822,6 +2822,68 @@ namespace AirPort
         //   3) 探测为 0 时再用三个 generate_204 复核：能出网只是没吞吐，算「慢」不算「死」；
         //   4) 连续 N 次「真的慢」才换，换完冷却 3 分钟，期间不再动；
         //   5) 10 分钟内连换 3 次仍没起色 → 判定本地网络拥塞，暂停自动切换 10 分钟。
+        // ---- 自动调节：参数按现有节点的实测数据来算，不写死 ----
+        double autoBestKB = 0, autoCurKB = 0;
+        DateTime autoTuneAt = DateTime.MinValue;
+
+        void AutoTuneFromData(bool force)
+        {
+            if (!set.AutoTune) return;
+            if (!force && (DateTime.Now - autoTuneAt).TotalSeconds < 25) return;
+            autoTuneAt = DateTime.Now;
+
+            double best = 0, cur = 0;
+            List<int> delays = new List<int>();
+            foreach (Node n in nodes)
+            {
+                if (n.SpeedKB > best) best = n.SpeedKB;
+                if (n.Name == currentNode) cur = n.SpeedKB;
+                if (n.Delay > 0) delays.Add(n.Delay);
+            }
+            if (cur <= 0) cur = Math.Max(lastProbeKB, lastLiveSpeed);
+            autoBestKB = best; autoCurKB = cur;
+
+            // 阈值：只能掉到最快节点的三成才算「偏慢」，但不低于入选门槛、也不低于 80 KB/s
+            double refBest = Math.Max(best, Math.Max(cur, set.MinSpeed));
+            int below = (int)Math.Round(refBest * 0.30);
+            if (below < set.MinSpeed) below = set.MinSpeed;
+            if (below < 80) below = 80;
+            if (below > 900) below = 900;
+
+            // 探测间隔：贴着阈值就盯紧点，离得远就放宽，小水管本身别太频繁
+            int sec = 15;
+            if (cur <= 0) sec = 12;
+            else if (cur < below * 1.4) sec = 8;
+            if (below <= 150 && sec < 12) sec = 12;
+            if (sec < 5) sec = 5;
+            if (sec > 30) sec = 30;
+
+            // 连续次数：和最快的差距一大，才值得为一次抖动就换
+            int strikes = 2;
+            if (cur > 0 && refBest / Math.Max(cur, 1) < 1.8) strikes = 3;
+
+            // 握手上限：按现有节点的延迟中位数放大 2.5 倍，节点太少就不设限，免得把好节点也筛没
+            int maxDelay = 0;
+            if (delays.Count >= 8)
+            {
+                delays.Sort();
+                int med = delays[delays.Count / 2];
+                maxDelay = (int)Math.Round(med * 2.5);
+                if (maxDelay < 300) maxDelay = 300;
+                if (maxDelay > 1500) maxDelay = 1500;
+            }
+
+            bool changed = below != set.SwitchBelow || sec != set.CheckSec
+                           || strikes != set.SwitchStrikes || maxDelay != set.MaxDelay;
+            set.SwitchBelow = below;
+            set.CheckSec = sec;
+            set.SwitchStrikes = strikes;
+            set.MaxDelay = maxDelay;
+            if (changed)
+                Core.Log("自动调参：当前 " + Math.Round(cur) + " / 最快 " + Math.Round(best) + " KB/s → 阈值 " + below
+                         + " KB/s 间隔 " + sec + "s 连续 " + strikes + " 次 握手 " + (maxDelay <= 0 ? "不限" : maxDelay + "ms"));
+        }
+
         void MonitorLoop()
         {
             int fails = 0;
@@ -2844,6 +2906,8 @@ namespace AirPort
                     }
                     fails = 0;
                 }
+
+                if (set.AutoTune) AutoTuneFromData(false);     // 参数跟着节点实测数据走
 
                 double live = lastLiveSpeed;                  // 内核实时流量（不含探测），代表用户真实体验
                 double sp = 0;

@@ -59,6 +59,7 @@ namespace AirPort
             public int FloatY = -10000;
             public int FloatW = 0;              // Alt+拖动改过宽高后记下来，0 = 按大小百分比算
             public int FloatH = 0;
+            public bool AutoTune = true;       // 切换参数自动调节：开=用推荐值（阈值/间隔/连续次数/握手上限由程序定）
             // ---- 诊断 ----
             public int LogLevel = 2;          // 1 精简 / 2 标准 / 3 详细（带毫秒）
             public int LogDays = 7;           // 日志文件保留天数
@@ -81,6 +82,8 @@ namespace AirPort
             public ToggleSwitch Sw;
             public PillButton Rst;
             public Control[] Extra;
+            public bool InAuto;           // 属于「自动调节」管辖，自动开启时收起
+            public bool OnlyAuto;         // 只在自动开启时显示（自动参数说明行）
             public int H = Ui.Z(32);
             public int Di; public string Ds = ""; public bool Db;
             public Func<int> GetI; public Action<int> SetI; public int Min, Max;
@@ -278,7 +281,7 @@ namespace AirPort
         }
 
         void AddSliderNum(int tab, string name, string unit, int def, int min, int max,
-                          Func<int> get, Action<int> set, string keys)
+                          Func<int> get, Action<int> set, string keys, bool inAuto = false)
         {
             Label cap = RowLabel(name);
             Label val = Mk("", 9f, true, Ui.Txt);
@@ -319,6 +322,7 @@ namespace AirPort
                 val.SetBounds(sx + spW + Z(8), y + Z(6), Z(96), Z(24));
                 rst.SetBounds(x + w - resetW, y + Z(2), resetW, Z(26));
             }, keys, cap, sl, val, rst);
+            if (inAuto && rows.Count > 0) rows[rows.Count - 1].InAuto = true;
             NumSlider ns = new NumSlider();
             ns.Sl = sl; ns.Val = val; ns.Unit = unit == null ? "" : unit; ns.Get = get;
             numSliders.Add(ns);
@@ -410,10 +414,22 @@ namespace AirPort
             AddSliderNum(0, "最低速度门槛", "KB/s", 120, 10, 2000, delegate { return set.MinSpeed; }, delegate(int v) { set.MinSpeed = v; }, "速度 达标 测速");
             AddSliderNum(0, "保底可用节点", "个", 30, 30, 200, delegate { return set.TargetCount; }, delegate(int v) { set.TargetCount = v; }, "数量 目标 保底");
             AddSliderNum(0, "最多保留节点", "个", 50, 10, 200, delegate { return set.MaxKeep; }, delegate(int v) { set.MaxKeep = v; }, "上限 保留");
-            AddSliderNum(0, "自动切换阈值", "KB/s", 130, 20, 2000, delegate { return set.SwitchBelow; }, delegate(int v) { set.SwitchBelow = v; }, "掉速 切换 阈值");
-            AddSliderNum(0, "检测间隔", "秒", 12, 5, 120, delegate { return set.CheckSec; }, delegate(int v) { set.CheckSec = v; }, "监测 间隔 频率");
-            AddSliderNum(0, "连续偏低次数", "次", 2, 1, 10, delegate { return set.SwitchStrikes; }, delegate(int v) { set.SwitchStrikes = v; }, "抖 连续 误判 切换");
-            AddSliderNum(0, "最大握手延迟", "ms", 0, 0, 3000, delegate { return set.MaxDelay; }, delegate(int v) { set.MaxDelay = v; }, "延迟 上限 0 不限");
+            // 切换相关的四个细项平时不用碰：合成一个「自动调节」开关，关掉才展开逐项手调
+            AddSw(0, "自动调节切换参数（推荐）", true,
+                  delegate { return set.AutoTune; }, delegate(bool v) { SetAutoTune(v); },
+                  "自动 推荐 阈值 间隔 抖动 误判 握手 调参");
+
+            lbAutoTune = Mk("", 8.5f, false, Ui.Sub);
+            AddCustom(0, "自动参数说明", 28, delegate(int x, int y, int w)
+            {
+                lbAutoTune.SetBounds(x, y, w, Z(22));
+            }, "自动 参数 阈值 间隔 连续 握手 说明", lbAutoTune);
+            if (rows.Count > 0) rows[rows.Count - 1].OnlyAuto = true;
+
+            AddSliderNum(0, "自动切换阈值", "KB/s", 399, 20, 2000, delegate { return set.SwitchBelow; }, delegate(int v) { set.SwitchBelow = v; }, "掉速 切换 阈值", true);
+            AddSliderNum(0, "检测间隔", "秒", 12, 5, 120, delegate { return set.CheckSec; }, delegate(int v) { set.CheckSec = v; }, "监测 间隔 频率", true);
+            AddSliderNum(0, "连续偏低次数", "次", 2, 1, 10, delegate { return set.SwitchStrikes; }, delegate(int v) { set.SwitchStrikes = v; }, "抖 连续 误判 切换", true);
+            AddSliderNum(0, "最大握手延迟", "ms", 0, 0, 3000, delegate { return set.MaxDelay; }, delegate(int v) { set.MaxDelay = v; }, "延迟 上限 0 不限", true);
             AddText(0, "允许的协议（空=全部，例 ss,vmess,trojan）", "", delegate { return set.ProtocolAllow; }, delegate(string v) { set.ProtocolAllow = v; }, "协议 ss vmess trojan hysteria2 vless 白名单");
             AddMulti(0, "排除关键词 / 国家", "一行一个，节点名称里命中就直接丢弃（例：香港、剩余流量、官网）", 74, "",
                      delegate { return set.ExcludeWords; }, delegate(string v) { set.ExcludeWords = v; }, "排除 屏蔽 过滤 国家 关键词 黑名单");
@@ -1034,6 +1050,7 @@ namespace AirPort
                 if (r.Kind != 3) y += Z(2);
             }
 
+            if (lbAutoTune != null) lbAutoTune.Text = AutoTuneText();
             lbSetEmpty.Visible = shown == 0;
             if (shown == 0) lbSetEmpty.SetBounds(Z(16), Z(16), cw, Z(30));
 
@@ -1065,8 +1082,51 @@ namespace AirPort
 
         string curQuery = "";
 
+        Label lbAutoTune;
+
+        // 自动调节：有实测数据就按数据算，没数据先给一组保守的起步值
+        void ApplyAutoTuneValues()
+        {
+            if (nodes != null && nodes.Count > 0) { AutoTuneFromData(true); return; }
+            set.SwitchBelow = 399;
+            set.CheckSec = 12;
+            set.SwitchStrikes = 2;
+            set.MaxDelay = 0;
+        }
+
+        void SetAutoTune(bool v)
+        {
+            set.AutoTune = v;
+            if (v) ApplyAutoTuneValues();
+            if (applying) return;            // 批量回填界面时不在这里重排，避免重入
+            // 这里既不能 AutoApply（会递归回自己），也不能马上 ApplySetToUI：
+            // 那样会把用户刚改的其他开关又按旧值写回去。等这一轮读值结束再刷新界面。
+            if (!IsHandleCreated) return;
+            BeginInvoke(new Action(delegate
+            {
+                ApplySetToUI();              // 滑块和说明文字跟上新值
+                LayoutSettings();            // 手调项该展开就展开、该收起就收起
+            }));
+        }
+
+        string AutoTuneText()
+        {
+            string curTxt = autoCurKB > 0 ? Math.Round(autoCurKB).ToString() : "未连接";
+            string basis = autoBestKB > 0
+                ? "按实测：当前 " + curTxt + " / 最快 " + Math.Round(autoBestKB) + " KB/s"
+                : "还没有测速数据，先用保守值";
+            return basis + " → 低于 " + set.SwitchBelow + " KB/s 才换 · 每 " + set.CheckSec + " 秒探测 · 连续 "
+                 + set.SwitchStrikes + " 次偏低才动作 · 握手" + (set.MaxDelay <= 0 ? "不限" : set.MaxDelay + " ms");
+        }
+
         bool RowVisible(SetRow r)
         {
+            bool searching = curQuery != null && curQuery.Length > 0;
+            if (!searching)
+            {
+                if (r.InAuto && set.AutoTune) return false;        // 自动开着就收起四个细项
+                if (r.OnlyAuto && !set.AutoTune) return false;      // 手调模式下不显示自动说明
+            }
             return MatchRow(r, curQuery);
         }
 
@@ -1135,6 +1195,7 @@ namespace AirPort
         void ShowSettings()
         {
             setOpen = true;
+            if (set.AutoTune) AutoTuneFromData(true);
             ApplySetToUI();
             cardSet.Visible = true;
             cardSet.BringToFront();
@@ -1546,6 +1607,7 @@ namespace AirPort
                 if (set.TargetCount < 30) set.TargetCount = 30;
                 if (set.TargetCount > 200) set.TargetCount = 200;
                 if (set.MaxKeep < set.TargetCount) set.MaxKeep = set.TargetCount;
+                if (set.AutoTune) ApplyAutoTuneValues();
                 if (set.MaxKeep > 200) set.MaxKeep = 200;
                 if (set.SwitchStrikes < 1) set.SwitchStrikes = 1;
                 if (set.SwitchStrikes > 10) set.SwitchStrikes = 10;
