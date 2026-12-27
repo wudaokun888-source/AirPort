@@ -194,6 +194,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         super.onResume()
         checkRevoke()
         runAutoTasks()
+        syncKeepAwake()
         if (AirportService.active) {
             if (Prefs.floatSpeed(this) && NetFloat.canFloat(this) && !NetFloat.showing()) NetFloat.show(this)
         } else if (NetFloat.showing() && !inFloatPage) {
@@ -1716,6 +1717,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     override fun onTestDone(list: List<Node>) {
         ui.post {
+            syncKeepAwake()
             hl = ""
             if (list.isNotEmpty()) nodes = ArrayList(list)
             for (n in nodes) if (!speedDone.contains(n.name)) speedDone.add(n.name)
@@ -1951,6 +1953,17 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         return false
     }
 
+    /**
+     * 获取节点 / 测速期间不让屏幕休眠：这两个任务都要人盯着进度，
+     * 中途黑屏再亮起来还得解锁，体验很差。用窗口标志 KEEP_SCREEN_ON 实现，
+     * 不需要任何运行时权限，也不会像 WakeLock 那样在后台偷电。
+     */
+    private fun syncKeepAwake() {
+        val busy = FetchHub.running || Fetch.running || SpeedTest.running
+        if (busy) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
     private fun syncFetchBtn() {
         val on = FetchHub.running || Fetch.running
         val b = fetchBtn ?: return
@@ -1968,6 +1981,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         } else {
             hs.visibility = View.GONE
         }
+        syncKeepAwake()
     }
 
     private fun startFetchService() {
@@ -4089,6 +4103,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     override fun onProgress(pct: Int, stage: String) {
         ui.post {
+            syncKeepAwake()
             curPct = pct
             curStage = stage
             bar?.busy = true
@@ -4108,6 +4123,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     override fun onDone(ok: List<Node>) {
         ui.post {
+            syncKeepAwake()
             // 合并后的完整列表已在服务里保存，这里重新读，保证历史节点不丢
             val merged = Nodes.load(this)
             if (merged.isNotEmpty()) nodes = merged
