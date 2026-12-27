@@ -10,6 +10,32 @@ import java.util.concurrent.CopyOnWriteArrayList
 /** 获取任务的状态中枢：界面随时可以来去，任务本身在服务里跑 */
 object FetchHub {
 
+    /** 一轮获取结束后的结果快照：只放在内存里，App 重启即清空（回到使用说明） */
+    data class Report(
+        val at: Long,
+        val seconds: Int,
+        val srcOk: Int,
+        val srcTotal: Int,
+        val raw: Int,
+        val uniq: Int,
+        val portOk: Int,
+        val delayOk: Int,
+        val rough: Int,
+        val refined: Int,
+        val passedMin: Int,
+        val finalCount: Int,
+        val topName: String,
+        val topSpeed: Double,
+        val topDelay: Int,
+        val avgSpeed: Double,
+        val minSpeed: Double,
+        val maxDelay: Int
+    )
+
+    @Volatile
+    var report: Report? = null
+
+
     interface Sink {
         fun onLog(line: String)
         fun onProgress(pct: Int, stage: String)

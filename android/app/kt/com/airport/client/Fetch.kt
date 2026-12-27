@@ -759,6 +759,28 @@ object Fetch {
         log(cb, "源 ${texts.size}/${srcs.size} · 原始 $raw 条 · 去重 ${uniq.size} · 端口可达 ${okList.size} · 延迟通过 ${passed.size} · 粗筛有速度 ${roughSorted.size} · 精测 $refined 个 · 达标 $passedMin 个 · 可用 ${finalList.size}")
         log(cb, "总用时 ${sec(t0)} 秒")
         FetchHub.lastSeconds = ((System.currentTimeMillis() - t0) / 1000).toInt()
+        // 结果快照：给「获取结果报告」用，只在内存里留一份，App 重启就没了
+        val topNode = finalList.maxByOrNull { it.speed }
+        FetchHub.report = FetchHub.Report(
+            at = System.currentTimeMillis(),
+            seconds = FetchHub.lastSeconds,
+            srcOk = texts.size,
+            srcTotal = srcs.size,
+            raw = raw,
+            uniq = uniq.size,
+            portOk = okList.size,
+            delayOk = passed.size,
+            rough = roughSorted.size,
+            refined = refined,
+            passedMin = passedMin,
+            finalCount = finalList.size,
+            topName = topNode?.name ?: "",
+            topSpeed = topNode?.speed ?: 0.0,
+            topDelay = topNode?.delay ?: 0,
+            avgSpeed = if (finalList.isEmpty()) 0.0 else finalList.map { it.speed }.average(),
+            minSpeed = minSpeed,
+            maxDelay = maxDelay
+        )
 
         ui.post { cb.finish(finalList, sub) }
     }

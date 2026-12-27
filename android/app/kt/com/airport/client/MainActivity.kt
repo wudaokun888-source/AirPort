@@ -1758,6 +1758,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             if (!canFetch(true)) return@setOnClickListener
             // 扣次数放到真正开始抓取时（Fetch.run），避免服务没起来也白白用掉一次
             FetchHub.reset()
+            FetchHub.report = null
             curPct = 0
             curStage = "等待开始"
             clearLog()
@@ -1874,6 +1875,9 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     /** 获取页空闲时显示的说明卡（获取中隐藏，完成后重新出现） */
     private fun buildGuide(c: LinearLayout) {
+        // 刚跑完一轮获取：内容区先给这份结果报告，保留到下次获取或重开 App
+        val rep = FetchHub.report
+        if (rep != null) { buildReport(c, rep); return }
         val n = nodes.size
         val card = LinearLayout(this)
         card.orientation = LinearLayout.VERTICAL
@@ -1933,6 +1937,82 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val about = tv("AirPort · 免费节点自动筛选工具　作者 凯迪小拉克", 11, SUB)
         about.gravity = Gravity.CENTER
         c.addView(gap(about, 10f))
+    }
+
+    /** 获取结果报告：一轮抓取的漏斗与最快节点，重开 App 后自动回到使用说明 */
+    private fun buildReport(c: LinearLayout, r: FetchHub.Report) {
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.background = bg(CARD, 16f)
+        card.setPadding(dp(16f), dp(14f), dp(16f), dp(16f))
+
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.addView(tv("获取结果报告", 15, TXT, true),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val tm = tv(SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(r.at)), 11, SUB)
+        tm.background = bg(CARD2, 8f)
+        tm.setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+        head.addView(tm)
+        card.addView(head)
+
+        val big = tv("可用 ${r.finalCount} 个", 22, TXT, true)
+        big.setPadding(0, dp(10f), 0, 0)
+        card.addView(big)
+        val sub = tv("本轮用时 ${r.seconds} 秒 · 来源 ${r.srcOk}/${r.srcTotal} 个订阅源", 12, SUB)
+        sub.setPadding(0, dp(3f), 0, dp(6f))
+        card.addView(sub)
+
+        // 漏斗：每一步往下筛掉多少
+        fun step(label: String, value: String, strong: Boolean = false) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(0, dp(7f), 0, dp(7f))
+            row.addView(tv(label, 12, SUB), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(tv(value, if (strong) 14 else 13, if (strong) ACCENT else TXT, strong))
+            card.addView(row)
+            val div = View(this)
+            div.setBackgroundColor(LINE)
+            card.addView(div, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(0.6f)))
+        }
+        step("原始解析", "${r.raw} 条")
+        step("去重后", "${r.uniq} 个")
+        step("端口可达", "${r.portOk} 个")
+        step("握手通过", "${r.delayOk} 个")
+        step("粗筛有速度", "${r.rough} 个")
+        step("进入精测", "${r.refined} 个")
+        step("达标", "${r.passedMin} 个")
+        step("最终保留", "${r.finalCount} 个", true)
+
+        if (r.finalCount > 0) {
+            val best = LinearLayout(this)
+            best.orientation = LinearLayout.VERTICAL
+            best.background = bg(CARD2, 12f)
+            best.setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            best.addView(tv("本轮最快", 11, SUB))
+            val nm = tv(r.topName, 14, TXT, true)
+            nm.setPadding(0, dp(3f), 0, 0)
+            nm.maxLines = 1
+            best.addView(nm)
+            val sp = tv("${r.topSpeed.toInt()} KB/s · ${r.topDelay} ms · 平均 ${r.avgSpeed.toInt()} KB/s", 12, GREEN)
+            sp.setPadding(0, dp(2f), 0, 0)
+            best.addView(sp)
+            c.addView(gap(card, 6f))
+            c.addView(gap(best, 6f))
+        } else {
+            val none = tv("这一轮没有筛出可用节点，建议再点一次获取；连续为空可以在设置里放宽协议或延迟上限。", 12, SUB)
+            none.setPadding(0, dp(10f), 0, 0)
+            card.addView(none)
+            c.addView(gap(card, 6f))
+        }
+
+        val rule = tv("达标线 ${r.minSpeed.toInt()} KB/s · 延迟上限 " +
+                (if (r.maxDelay > 0) "${r.maxDelay} ms" else "不限") +
+                "\n报告只保留到下次获取；重启 App 后这里恢复使用说明", 11, SUB)
+        rule.setPadding(dp(4f), dp(4f), dp(4f), 0)
+        c.addView(rule)
     }
 
     private fun usageLine(): String {
@@ -3857,6 +3937,10 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 toast("激活码无效，请核对设备码是否一致")
                 return
             }
+            if (until < Pay.LIFETIME && until <= System.currentTimeMillis()) {
+                toast("这个激活码已过期（到期 " + Pay.fmtDate(until) + "）")
+                return
+            }
             // 被作者收回的设备：激活码永久失效，必须由作者先恢复
             if (Prefs.revokedAt(this) > 0L) {
                 toast("该设备的授权已被作者收回，激活码已失效")
@@ -3890,7 +3974,10 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                     }
                     Prefs.setRevokedAt(this, 0L)
                     Prefs.setProUntil(this, until)
-                    toast("激活成功，已开通终身会员")
+                    toast(
+                        if (until >= Pay.LIFETIME) "激活成功，已开通终身会员"
+                        else "激活成功，会员有效期至 " + Pay.fmtDate(until)
+                    )
                     openMember()
                     // 回执给作者：商家端收到 use 消息即自动记账 9.9；同一枚码只报一次
                     val devCode = Prefs.deviceCode(this)
