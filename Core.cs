@@ -2220,6 +2220,21 @@ namespace AirPort
                 catch { alive = false; }
                 if (alive) continue;
 
+                // 关键：旧实例被杀/崩溃后立刻又起了新实例时，旧守护不能把新实例刚设好的系统代理还原掉，
+                // 否则会出现「刚开代理又变直连 / 关掉某个选项才联网」这种怪现象。
+                bool otherAlive = false;
+                try
+                {
+                    foreach (System.Diagnostics.Process q in System.Diagnostics.Process.GetProcessesByName("AirPort"))
+                        if (q.Id != System.Diagnostics.Process.GetCurrentProcess().Id) { otherAlive = true; break; }
+                }
+                catch { }
+                if (otherAlive)
+                {
+                    Log("[guard] 检测到还有 AirPort 实例在运行，跳过系统代理还原");
+                    return 0;
+                }
+                Thread.Sleep(1500);   // 给刚起来的实例一点时间把内核端口拉起来
                 string srv;
                 bool points = SystemProxyPointsToLocal(out srv);
                 Log("[guard] 主进程已退出，系统代理指向本机=" + points + " server=" + (srv == null ? "" : srv));

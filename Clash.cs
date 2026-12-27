@@ -892,11 +892,14 @@ namespace AirPort
                 int pfw = Math.Min(Z(190), Math.Max(Z(132), cw - Z(292) - pfx - Z(12)));
                 lbPreferCap.SetBounds(pfx, by + Z(2), pfw, Z(18));
                 selPrefer.SetBounds(pfx, by + Z(23), pfw, Z(31));
-                lbSpeedNum.SetBounds(cw - Z(292), Z(12), Z(268), Z(50));
-                lbSpeedCap.SetBounds(cw - Z(292), Z(64), Z(268), Z(16));
-                lbSparkCap.SetBounds(cw - Z(292), Z(84), Z(268), Z(14));
+                // 窗口拉窄时，速度块整体右移，避免被「优先连接地区」下拉压住
+                int sx = Math.Max(cw - Z(292), pfx + pfw + Z(14));
+                int sw2 = Math.Max(Z(150), cw - sx - Z(8));
+                lbSpeedNum.SetBounds(sx, Z(12), sw2, Z(50));
+                lbSpeedCap.SetBounds(sx, Z(64), sw2, Z(16));
+                lbSparkCap.SetBounds(sx, Z(84), sw2, Z(14));
                 lbSparkCap.Visible = false;
-                spark.SetBounds(cw - Z(292), Z(84), Z(268), Z(116));
+                spark.SetBounds(sx, Z(84), sw2, Z(116));
 
                 int gap = Z(12);
                 int gy = Z(44) + Z(216) + Z(12);
@@ -943,8 +946,9 @@ namespace AirPort
                 lbProgress.BackColor = Color.White;
                 pb.BackColor = Color.White;
 
-                cardLog.SetBounds(x0, Z(532), cw, Math.Max(Z(110), h - pad - Z(532)));
-                txtLog.SetBounds(Z(18), Z(12), Math.Max(Z(10), cw - Z(36)), Math.Max(Z(30), h - pad - Z(532) - Z(24)));
+                int logY = Math.Max(Z(500), Math.Min(Z(532), h - pad - Z(150)));   // 窗口矮的时候日志卡跟着上移，不越界
+                cardLog.SetBounds(x0, logY, cw, Math.Max(Z(110), h - pad - logY));
+                txtLog.SetBounds(Z(18), Z(12), Math.Max(Z(10), cw - Z(36)), Math.Max(Z(30), h - pad - logY - Z(24)));
 
                 cardSub.SetBounds(x0, Z(256), cw, Z(120));
                 lbSubTitle.SetBounds(Z(18), Z(12), Z(320), Z(24));
@@ -988,14 +992,25 @@ namespace AirPort
 
         void LayoutListInner(int cw)
         {
-            lbListCount.SetBounds(Z(22), Z(10), Z(392), Z(22));
-            if (labelAutoList != null) labelAutoList.SetBounds(Z(420), Z(10), Z(62), Z(22));
-            if (swAutoList != null) swAutoList.SetBounds(Z(488), Z(6), Z(51), Z(31));
+            // 工具栏按可用宽度从右往左排，窗口拉窄时先去掉「自动切换」文字、再压缩标题，不会互相压住
+            int right = cw - Z(22);
+            if (btnRetest != null) { right -= Z(96); btnRetest.SetBounds(right, Z(8), Z(96), Z(28)); right -= Z(8); }
+            btnSortSpeed.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74) + Z(8);
+            btnSortDelay.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74);
+            int swW = Z(51), lbW = Z(62);
+            int switchX = Math.Max(Z(210), Math.Min(Z(488), right - Z(14) - swW));
+            if (swAutoList != null) swAutoList.SetBounds(switchX, Z(6), swW, Z(31));
+            bool showLabel = switchX - Z(22) - Z(150) >= lbW;
+            if (labelAutoList != null)
+            {
+                labelAutoList.Visible = showLabel;
+                if (showLabel) labelAutoList.SetBounds(switchX - Z(8) - lbW, Z(10), lbW, Z(22));
+            }
+            int cntW = Math.Max(Z(150), Math.Min(Z(392), switchX - Z(22) - (showLabel ? lbW + Z(8) : Z(0)) - (showLabel ? Z(0) : Z(8))));
+            lbListCount.AutoEllipsis = true;
+            lbListCount.SetBounds(Z(22), Z(10), cntW, Z(22));
             if (lbListHint != null) lbListHint.Visible = false;
-            btnSortDelay.SetBounds(cw - Z(22) - Z(74), Z(8), Z(74), Z(28));
-            btnSortSpeed.SetBounds(cw - Z(22) - Z(74) - Z(8) - Z(74), Z(8), Z(74), Z(28));
-            if (btnRetest != null) btnRetest.SetBounds(cw - Z(22) - Z(74) - Z(8) - Z(74) - Z(8) - Z(96), Z(8), Z(96), Z(28));
-            lbListHint.SetBounds(cw - Z(22) - Z(74) - Z(8) - Z(74) - Z(8) - Z(96) - Z(8) - Z(120), Z(12), Z(116), Z(22));
+            if (lbListHint != null) lbListHint.SetBounds(right - Z(120), Z(12), Z(116), Z(22));
             int lh = cardList.Height;
             nodeList.SetBounds(Z(8), Z(42), cw - Z(16), Math.Max(Z(60), lh - Z(52)));
         }

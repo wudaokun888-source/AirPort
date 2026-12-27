@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -71,6 +71,8 @@ namespace AirPort
         Thread monitor;
         volatile bool monitorRun = false;
         DateTime cooldownUntil = DateTime.MinValue;
+        int noBetterBackoff = 120;                 // 没有更好节点时先 2 分钟、再 5 分钟、最多 10 分钟再看一次
+        DateTime lastQuietHint = DateTime.MinValue; // 同类提示 10 分钟内只弹一次，不刷屏
         int port = 7897;
         int ctrlPort = 9099;
         int testPort = 17890;
@@ -122,7 +124,7 @@ namespace AirPort
         {
             Text = "AirPort";
             ClientSize = new Size(Ui.Z(1200), Ui.Z(820));
-            MinimumSize = new Size(Ui.Z(1120), Ui.Z(780));
+            MinimumSize = new Size(Ui.Z(900), Ui.Z(620));   // 允许拖到更小：900x620
             BackColor = BG;
             ForeColor = Ui.Txt;
             Font = Ui.F(9f, false);
@@ -989,6 +991,7 @@ namespace AirPort
         volatile bool speedRun = false;
         volatile bool probingSpeed = false;
         double lastLiveSpeed = 0;
+        double lastProbeKB = 0;   // 当前节点最近一次探测吞吐，切换时用来比较「有没有明显更快的」
         FloatSpeedForm floatForm;
 
         static Color SpeedColor(double kb)
@@ -1483,7 +1486,7 @@ namespace AirPort
                                 }
                             }
                             string err2;
-                            double sp = Core.MeasureSpeed(spPorts[lane], 700 * 1024, 5000, out err2);
+                            double sp = Core.MeasureSpeed(spPorts[lane], 1024 * 1024, 6000, out err2, 100);
                             int doneNow, roughNow;
                             lock (slk)
                             {
@@ -2690,6 +2693,22 @@ namespace AirPort
                 if (swSys.Checked && set.TakeSystemProxy)
                 {
                     Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                    // 自愈：上一条实例的守护进程可能刚好在还原系统代理，3 秒内再核一次，被改回直连就重新接管
+                    Thread tHeal = new Thread(delegate()
+                    {
+                        for (int i = 0; i < 2; i++)
+                        {
+                            Thread.Sleep(1500);
+                            string srvHeal;
+                            if (!Core.SystemProxyPointsToLocal(out srvHeal) && kernelUp)
+                            {
+                                Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                                Core.Log("系统代理被外部还原，已自动重新接管");
+                            }
+                        }
+                    });
+                    tHeal.IsBackground = true;
+                    tHeal.Start();
                     // 系统代理一开就上守护进程：主程序被强杀/崩溃时由它把代理还原，避免整机断网
                     Core.SpawnProxyGuard(System.Diagnostics.Process.GetCurrentProcess().Id, port);
                 }
@@ -2763,6 +2782,22 @@ namespace AirPort
                 if (swSys.Checked && set.TakeSystemProxy)
                 {
                     Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                    // 自愈：上一条实例的守护进程可能刚好在还原系统代理，3 秒内再核一次，被改回直连就重新接管
+                    Thread tHeal = new Thread(delegate()
+                    {
+                        for (int i = 0; i < 2; i++)
+                        {
+                            Thread.Sleep(1500);
+                            string srvHeal;
+                            if (!Core.SystemProxyPointsToLocal(out srvHeal) && kernelUp)
+                            {
+                                Core.SetSystemProxy(true, "127.0.0.1:" + port);
+                                Core.Log("系统代理被外部还原，已自动重新接管");
+                            }
+                        }
+                    });
+                    tHeal.IsBackground = true;
+                    tHeal.Start();
                     // 系统代理一开就上守护进程：主程序被强杀/崩溃时由它把代理还原，避免整机断网
                     Core.SpawnProxyGuard(System.Diagnostics.Process.GetCurrentProcess().Id, port);
                 }
@@ -2779,10 +2814,17 @@ namespace AirPort
             return false;
         }
 
+        // 自动切换判定：不再只看一个测速接口的一次结果，避免把「正在流畅看视频」误判成卡顿
+        //   1) 用户真实流量已经够快（≥ 切换阈值）→ 判定节点没问题，跳过探测、判定清零，绝不抢带宽；
+        //   2) 需要探测时只用 260KB 小样本，别把正在看的视频挤卡；
+        //   3) 探测为 0 时再用三个 generate_204 复核：能出网只是没吞吐，算「慢」不算「死」；
+        //   4) 连续 N 次「真的慢」才换，换完冷却 3 分钟，期间不再动；
+        //   5) 10 分钟内连换 3 次仍没起色 → 判定本地网络拥塞，暂停自动切换 10 分钟。
         void MonitorLoop()
         {
             int fails = 0;
             int slowHits = 0;
+            List<DateTime> switchLog = new List<DateTime>();
             while (monitorRun && kernelUp)
             {
                 if (!Core.KernelAlive())
@@ -2792,7 +2834,7 @@ namespace AirPort
                         Safe(delegate
                         {
                             Status("内核反复异常退出，代理已停止", WARN);
-                            ShowToast("内核反复异常退出，已停止代理", Ui.Red);
+                            ShowToast("内核异常退出，已停止代理", Ui.Red);
                         });
                         monitorRun = false;
                         Safe(delegate { StopProxy(false); });
@@ -2800,11 +2842,46 @@ namespace AirPort
                     }
                     fails = 0;
                 }
-                string err;
-                probingSpeed = true;   // 测的时候别把测速流量当成用户实时速度显示出来
-                double sp = Core.MeasureSpeed(port, 700 * 1024, 9000, out err, 0);
-                probingSpeed = false;
-                if (sp <= 0) fails++; else fails = 0;
+
+                double live = lastLiveSpeed;                  // 内核实时流量（不含探测），代表用户真实体验
+                double sp = 0;
+                int webOk = -1;
+                bool userFine = live >= set.SwitchBelow;      // 用户这条线已经跑得比阈值快，没什么可救的
+
+                if (userFine)
+                {
+                    sp = live;
+                    fails = 0;
+                    slowHits = 0;
+                }
+                else
+                {
+                    string err;
+                    probingSpeed = true;
+                    try
+                    {
+                        sp = Core.MeasureSpeed(port, 260 * 1024, 7000, out err, 0);
+                        if (sp <= 0) webOk = Core.MeasureWeb(port, 2400);   // 复核：站点能不能打开
+                    }
+                    finally { probingSpeed = false; }
+                    lastProbeKB = sp;
+                    if (sp > 0)
+                    {
+                        fails = 0;
+                        if (sp < set.SwitchBelow) slowHits++; else slowHits = 0;
+                    }
+                    else if (webOk > 0)
+                    {
+                        fails = 0;          // 能出网，只是没吞吐，不当死节点
+                        slowHits++;
+                    }
+                    else
+                    {
+                        fails++;
+                        slowHits++;
+                    }
+                }
+
                 // 曲线现在由实时采样线程逐点喂，这里不再重复写，避免测速那一秒顶出一根尖刺
                 lastFails = fails;
                 tickCount++;
@@ -2818,50 +2895,94 @@ namespace AirPort
                     }
                 }
 
-                if (sp > 0 && sp < set.SwitchBelow) slowHits++; else slowHits = 0;
                 bool dead = fails >= 2;
-                // 最快优先：连续 N 次低于阈值才换，避免网络抖一下就跳节点；
-                // 故障转移：只有当前节点彻底不通才换，慢也不换。
-                bool slowNow = slowHits >= Math.Max(1, set.SwitchStrikes);
+                // 最快优先：连续 N 次真的偏低才换；故障转移：只有彻底不通才换。
+                bool slowNow = slowHits >= Math.Max(1, set.SwitchStrikes) && live < set.SwitchBelow;
                 bool slow = set.SwitchMode == "failover" ? dead : (slowNow || dead);
                 if (Environment.GetEnvironmentVariable("NP_FORCE_SLOW") == "1") slow = true;
-                if (autoSwitch && slow && DateTime.Now > cooldownUntil)
+
+                DateTime nowT = DateTime.Now;
+                if (!dead && switchLog.Count > 0 && nowT.Subtract(switchLog[switchLog.Count - 1]).TotalSeconds < 180)
+                    slow = false;                                        // 刚换过：先给新节点 3 分钟（真死不等）
+                switchLog.RemoveAll(delegate(DateTime t) { return nowT.Subtract(t).TotalSeconds > 600; });
+                if (autoSwitch && slow && switchLog.Count >= 3 && !dead)
                 {
-                    Core.Log("检测到当前节点偏慢(" + Math.Round(sp) + "KB/s，连续 " + slowHits + " 次)，尝试切换…");
-                    Safe(delegate { Status("当前节点变慢，正在挑选更快的节点…", WARN); });
-                    TryAutoSwitch();
+                    Core.Log("10 分钟内已连续切换 " + switchLog.Count + " 次，判定为线路整体拥塞，暂停自动切换 10 分钟");
+                    QuietHint("网络整体拥塞，已暂停自动切换 10 分钟", WARN);
+                    switchLog.Clear();
+                    switchLog.Add(nowT.AddSeconds(600));                  // 占位，10 分钟后再评估
+                    slow = false;
+                }
+
+                if (autoSwitch && slow && (dead || DateTime.Now > cooldownUntil))
+                {
+                    Core.Log("检测到当前节点偏慢(" + Math.Round(sp) + "KB/s，实时 " + Math.Round(live) + " KB/s，连续 " + slowHits + " 次)，尝试切换…");
+                    if (TryAutoSwitch())
+                    {
+                        switchLog.Add(nowT);
+                        slowHits = 0;
+                        fails = 0;
+                        cooldownUntil = nowT.AddSeconds(180);
+                    }
                 }
                 for (int i = 0; i < set.CheckSec && monitorRun; i++) Thread.Sleep(1000);
             }
         }
 
-        void TryAutoSwitch()
+        // 「节点偏慢」这类提示只作一次性气泡：不占获取页状态行，同类信息 10 分钟内只弹一次
+        void QuietHint(string text, Color col)
+        {
+            Core.Log("[提示] " + text);
+            if (DateTime.Now.Subtract(lastQuietHint).TotalSeconds < 600) return;
+            lastQuietHint = DateTime.Now;
+            Safe(delegate { ShowToast(text, col); });
+        }
+
+        // 挑替补：先按上次实测速度排队（不拿用户当测试机），最多验 4 个、每个只下 420KB；
+        // 必须明显更快才换（≥ 阈值 1.2 倍、且 ≥ 当前 1.5 倍），否则保持原节点，恢复原设置。
+        bool TryAutoSwitch()
         {
             string oldName = currentNode;
             int oldFails = lastFails;
             string want = set.PreferCountry == null ? "" : set.PreferCountry;
-            List<Node> cand = new List<Node>();
-            int pass = 0;
-            // 先只在该地区里找候选；该地区凑不出候选再放开到全部节点
-            while (pass < 2 && cand.Count == 0)
+            double oldSp = Math.Max(0, lastProbeKB);
+
+            List<Node> ordered = new List<Node>(nodes);
+            ordered.Sort(delegate(Node a, Node b)
             {
-                string filter = pass == 0 ? want : "";
-                foreach (Node n in nodes)
+                int ra = RankOf(a), rb = RankOf(b);
+                if (ra != rb) return ra.CompareTo(rb);
+                if (Math.Abs(b.SpeedKB - a.SpeedKB) > 0.5) return b.SpeedKB.CompareTo(a.SpeedKB);
+                return a.Delay.CompareTo(b.Delay);
+            });
+
+            List<Node> cand = new List<Node>();
+            foreach (Node n in ordered)
+            {
+                if (n.Name == currentNode) continue;
+                if (want.Length > 0 && CountryOf(n) != want) continue;
+                if (RankOf(n) >= 2) continue;                 // 打不开网页的节点不进候选
+                cand.Add(n);
+                if (cand.Count >= 4) break;
+            }
+            if (cand.Count == 0)                              // 指定地区凑不出就放开到全部
+            {
+                foreach (Node n in ordered)
                 {
                     if (n.Name == currentNode) continue;
-                    if (filter.Length > 0 && CountryOf(n) != filter) continue;
                     cand.Add(n);
-                    if (cand.Count >= 8) break;
+                    if (cand.Count >= 4) break;
                 }
-                pass++;
             }
             if (cand.Count == 0)
             {
-                Safe(delegate { Status("没有其它候选节点，请在「设置」里调低门槛后重新拉取", WARN); });
-                cooldownUntil = DateTime.Now.AddSeconds(60);
-                return;
+                QuietHint("没有其它候选节点，请在「设置」里调低门槛后重新拉取", WARN);
+                cooldownUntil = DateTime.Now.AddSeconds(noBetterBackoff);
+                noBetterBackoff = Math.Min(noBetterBackoff * 2, 600);
+                return false;
             }
 
+            double accept = Math.Max(Math.Max(set.SwitchBelow * 1.2, oldSp * 1.5), 150);
             Node best = null;
             double bestSp = 0;
             foreach (Node c in cand)
@@ -2870,19 +2991,24 @@ namespace AirPort
                 if (!Core.SwitchNode(ctrlPort, GROUP, c.Name, "np")) { Core.Log("  候选 " + c.Name + " 切换失败，跳过"); continue; }
                 string nowC = Core.NowNode(ctrlPort, GROUP, "np");
                 if (nowC != null && nowC != c.Name) { Core.Log("  候选 " + c.Name + " 未生效（当前 " + nowC + "），跳过"); continue; }
+                double sp = 0;
                 string err;
-                double sp = Core.MeasureSpeed(port, 900 * 1024, 8000, out err, 0);
+                probingSpeed = true;
+                try { sp = Core.MeasureSpeed(port, 420 * 1024, 6000, out err, 0); }
+                finally { probingSpeed = false; }
                 Core.Log("  候选 " + c.Name + " → " + Math.Round(sp) + " KB/s");
                 if (sp > bestSp) { bestSp = sp; best = c; }
+                if (bestSp >= accept && bestSp >= oldSp * 1.8) break;      // 已经明显更好，别再多测
             }
 
-            double accept = Math.Max(set.SwitchBelow + 20, 100);
             if (best != null && bestSp >= accept)
             {
                 Core.SwitchNode(ctrlPort, GROUP, best.Name, "np");
                 currentNode = best.Name;
-                cooldownUntil = DateTime.Now.AddSeconds(60);
-                Core.Log("已切换到 " + best.Name + "（" + Math.Round(bestSp) + " KB/s）");
+                lastProbeKB = bestSp;
+                cooldownUntil = DateTime.Now.AddSeconds(180);
+                noBetterBackoff = 120;
+                Core.Log("已切换到 " + best.Name + "（" + Math.Round(bestSp) + " KB/s，原 " + Math.Round(oldSp) + " KB/s）");
                 Safe(delegate
                 {
                     Status("已自动切换到 " + currentNode + " · " + Math.Round(bestSp) + " KB/s", OK);
@@ -2891,7 +3017,7 @@ namespace AirPort
                 SetHeroSpeed(Math.Round(bestSp).ToString(), Ui.Txt);
                 ShowToast("已自动切换到 " + currentNode + " · " + Math.Round(bestSp) + " KB/s", Ui.Green);
 
-                // 老节点连续不通则判定失效，直接从列表清掉
+                // 老节点连续不通才判定失效，直接从列表清掉
                 if (set.RemoveDead && oldFails >= 2 && oldName.Length > 0 && oldName != currentNode)
                 {
                     Node dead = null;
@@ -2905,14 +3031,16 @@ namespace AirPort
                     }
                 }
                 FillList();
+                return true;
             }
-            else
-            {
-                Core.SwitchNode(ctrlPort, GROUP, currentNode, "np");
-                cooldownUntil = DateTime.Now.AddSeconds(90);
-                Core.Log("没有明显更快的节点，保持当前节点");
-                Safe(delegate { Status("当前节点偏慢，但没有更快的替代节点", WARN); });
-            }
+
+            Core.SwitchNode(ctrlPort, GROUP, currentNode, "np");
+            if (bestSp > 0) Core.Log("没有明显更快的节点（最好 " + Math.Round(bestSp) + " KB/s，要求 ≥ " + Math.Round(accept) + "），保持当前节点");
+            else Core.Log("候选都没有吞吐，保持当前节点");
+            cooldownUntil = DateTime.Now.AddSeconds(noBetterBackoff);
+            QuietHint("当前节点偏慢，但没有明显更快的替代节点", WARN);
+            noBetterBackoff = Math.Min(noBetterBackoff * 2, 600);
+            return false;
         }
 
         void ManualSwitch()
