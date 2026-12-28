@@ -93,7 +93,7 @@ namespace AirPort
             public Control[] Owns { get { return Extra; } }
         }
 
-        static readonly string[] TabNames = new string[] { "节点筛选", "分流规则", "网络与代理", "更新与切换", "悬浮窗与诊断" };
+        static readonly string[] TabNames = new string[] { "节点筛选", "分流规则", "网络与代理", "更新与切换", "悬浮窗与诊断", "帮助与客服" };
 
         Card cardSet, secPanel;
         Label lbSetTitle, lbSetSub, lbSetEmpty;
@@ -111,7 +111,7 @@ namespace AirPort
         FieldBox boxSearch;
         TextBox txtSearch;
         PillButton btnSetSave, btnSetReset, btnSetClose, btnSetCheck;
-        PillButton[] tabPills = new PillButton[5];
+        PillButton[] tabPills = new PillButton[6];
         List<SetRow> rows = new List<SetRow>();
         int setTab = 0;
         bool applying = false;
@@ -182,14 +182,6 @@ namespace AirPort
                 tabPills[i] = b;
             }
 
-            // 一级菜单右侧常驻「检查更新」：不管停在哪个分区都能直接点，不用再钻进某个分区里找
-            btnTopUpd = new PillButton();
-            btnTopUpd.Text = "检查更新";
-            btnTopUpd.Style = PillButton.Kind.Tinted;
-            btnTopUpd.Small = true;
-            btnTopUpd.Radius = 10f;
-            btnTopUpd.Click += delegate { CheckUpdateClicked(); };
-            cardSet.Controls.Add(btnTopUpd);
 
             secPanel = new Card();
             secPanel.Radius = 14f;
@@ -202,6 +194,7 @@ namespace AirPort
             secPanel.Controls.Add(lbSetEmpty);
 
             BuildRows();
+            BuildHelpUI();
 
             btnSetSave = new PillButton();
             btnSetSave.Text = "应用并关闭";
@@ -704,14 +697,14 @@ namespace AirPort
 
             // 版本与更新：和安卓一样，直连/反代/atom 都问一遍，问不到就说清原因
             btnCheckUpd = new PillButton();
-            btnCheckUpd.Text = "检查更新";
-            btnCheckUpd.Style = PillButton.Kind.Tinted;
+            btnCheckUpd.Text = "查看";
+            btnCheckUpd.Style = PillButton.Kind.Gray;
             btnCheckUpd.Small = true;
             btnCheckUpd.Radius = 10f;
-            btnCheckUpd.Click += delegate { CheckUpdateClicked(); };
+            btnCheckUpd.Click += delegate { UpdatePage.ShowPage(this); };
 
             lbVerUpd = Mk("当前 " + Updater.Version + "（电脑端）", 8.0f, false, Ui.Sub);
-            lbUpdHint = Mk("手动点左边按钮查；勾上自动检查后每次启动都会静默查一次", 8.0f, false, Ui.Sub2);
+            lbUpdHint = Mk("版本、更新说明与下载都在这一页；勾上自动检查后每次启动会静默查一次", 8.0f, false, Ui.Sub2);
             AddSw(3, "启动后自动检查更新", true, delegate { return set.AutoCheckUpdate; }, delegate(bool v) { set.AutoCheckUpdate = v; }, "更新 自动 检查 新版本 升级");
 
             AddCustom(3, "版本与更新", 66, delegate(int x, int y, int w)
@@ -724,7 +717,7 @@ namespace AirPort
             // 免责声明：首次启动已经弹过一次，这里随时可以再看全文
             btnLegal = new PillButton();
             btnLegal.Text = "查看全文";
-            btnLegal.Style = PillButton.Kind.Tinted;
+            btnLegal.Style = PillButton.Kind.Gray;
             btnLegal.Small = true;
             btnLegal.Radius = 10f;
             btnLegal.Click += delegate { Legal.View(this); };
@@ -741,7 +734,6 @@ namespace AirPort
         // ---------------- 检查更新 ----------------
         Label lbVerUpd, lbUpdHint;
         PillButton btnCheckUpd;
-        PillButton btnTopUpd;
         PillButton btnLegal;
         Label lbLegal;
         bool checkingUpdate = false;
@@ -1003,14 +995,11 @@ namespace AirPort
             // 五个分区胶囊：一页一块，找东西不用上下滚
             int tabsY = top + Z(64);
             int tgap = Z(8);
-            int updW = Z(96);
-            int tw = (SW - padX * 2 - tgap * 5 - updW) / 5;
-            // 取整余数补给「检查更新」，让整组右端与左侧 padX 对齐，不贴卡片圆角
-            int updW2 = SW - padX * 2 - tgap * 5 - 5 * tw;
+            // 六个分区胶囊等宽铺满（原来右端还塞了个「检查更新」，容易被当成第七个 tab）
+            int nTab = TabNames.Length;
+            int tw = (SW - padX * 2 - tgap * nTab) / nTab;
             for (int i = 0; i < tabPills.Length; i++)
                 tabPills[i].SetBounds(padX + i * (tw + tgap), tabsY, tw, Z(32));
-            if (btnTopUpd != null)
-                btnTopUpd.SetBounds(padX + 5 * tw + tgap * 5, tabsY, updW2, Z(32));
 
             int by = SH - Z(48);
             int py = tabsY + Z(42);

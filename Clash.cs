@@ -469,6 +469,63 @@ namespace AirPort
                 catch (Exception ex) { Core.Log("[uishot] 下拉面板出图失败: " + ex.Message); }
             }
 
+            // 联系客服窗口单独出图：核对名片、气泡、输入条排版
+            if (Environment.GetEnvironmentVariable("NP_SHOT_SUPPORT") == "1")
+            {
+                try
+                {
+                    using (SupportForm sf = new SupportForm())
+                    {
+                        sf.StartPosition = FormStartPosition.Manual;
+                        sf.Location = new Point(-4000, -200);
+                        sf.Show();
+                        if (Environment.GetEnvironmentVariable("NP_SHOT_SUPPORT_DEMO") == "1")
+                        {
+                            sf.ShotInject("付款了，激活码要怎么用？", true);
+                            sf.ShotInject("收到付款了。在 App 或本机「会员」页点「已有激活码 · 去激活」，粘贴后会自动识别，不用手动填。", false);
+                            sf.ShotInject("好的，谢谢！", true);
+                        }
+                        for (int w = 0; w < 40; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(100); }
+                        using (Bitmap bmp6 = new Bitmap(sf.Width, sf.Height))
+                        {
+                            sf.DrawToBitmap(bmp6, new Rectangle(0, 0, sf.Width, sf.Height));
+                            bmp6.Save(Path.Combine(dir, "support_chat.png"), System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                        Core.Log("[uishot] 客服窗口 " + sf.Width + "x" + sf.Height);
+                    }
+                }
+                catch (Exception ex) { Core.Log("[uishot] 客服窗口出图失败: " + ex.Message); }
+            }
+
+            // 检查更新页单独出图：核对版本信息卡、状态文案、主/次按钮对齐
+            if (Environment.GetEnvironmentVariable("NP_SHOT_UPDATE") == "1")
+            {
+                try
+                {
+                    using (UpdatePage up = new UpdatePage())
+                    {
+                        up.StartPosition = FormStartPosition.Manual;
+                        up.Location = new Point(-4000, -200);
+                        up.Show();
+                        if (Environment.GetEnvironmentVariable("NP_SHOT_UPDATE_LIVE") == "1")
+                        {
+                            string r = up.LiveProbe(Environment.GetEnvironmentVariable("NP_SHOT_UPDATE_VER"));
+                            Core.Log("[uishot] 更新下载实测: " + r);
+                            up.ShotState("实测结果", r);
+                        }
+                        else up.ShotState("线上最新　1.47", "发现新版本 1.47。点左下角「下载并安装」，下完会自动替换并重新启动。");
+                        for (int w = 0; w < 20; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(100); }
+                        using (Bitmap bmpu = new Bitmap(up.Width, up.Height))
+                        {
+                            up.DrawToBitmap(bmpu, new Rectangle(0, 0, up.Width, up.Height));
+                            bmpu.Save(Path.Combine(dir, "update_page.png"), System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                        Core.Log("[uishot] 检查更新页 " + up.Width + "x" + up.Height);
+                    }
+                }
+                catch (Exception ex) { Core.Log("[uishot] 检查更新页出图失败: " + ex.Message); }
+            }
+
             // 局域网共用教程弹窗单独出图，核对正文有没有被截断
             if (Environment.GetEnvironmentVariable("NP_SHOT_TUT") == "1")
             {
