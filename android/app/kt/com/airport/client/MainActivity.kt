@@ -2365,7 +2365,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         item("3", "开启代理", "回到「概览」打开大开关才真正接管流量，第一次会弹系统 VPN 授权，点允许即可。")
         item("4", "分流规则", "设置里开启「国内直连」后，国内 App 和网站不走代理，只有国外流量才绕出去；也可以手动排除指定 App。")
         item("5", "多设备用", "本页上方的「手机订阅」可把最近一次筛选出的全部可用节点打包成一个地址，导入 Clash / Shadowrocket，电脑和别的设备也能用同一批节点。")
-        item("6", "会员", "免费版每天可获取 2 次节点、单次代理最长 30 分钟；9.9 元买断后不限次数不限时长，保留全部历史节点。")
+        item("6", "会员", "免费版每天可获取 2 次节点、单次代理最长 30 分钟；年会员 19.9 元（365 天）、终身会员 49.9 元，不限次数不限时长，保留全部历史节点。")
         c.addView(gap(card, 6f))
 
         val tipCard = LinearLayout(this)
@@ -2693,17 +2693,17 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         mHead.gravity = Gravity.CENTER_VERTICAL
         val mt = LinearLayout(this)
         mt.orientation = LinearLayout.VERTICAL
-        mt.addView(tv(if (pro) "会员已开通" else "升级终身会员", 18, TXT, true))
+        mt.addView(tv(if (pro) "会员已开通" else "升级会员", 18, TXT, true))
         mt.addView(
             tv(
                 if (pro) "永久有效 · 无限次获取节点"
-                else "一次付费，永久使用 · 不用按月续费",
+                else "年会员 ¥19.9 · 终身会员 ¥49.9",
                 12, SUB
             )
         )
         mHead.addView(mt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (!pro) {
-            val price = tv("¥9.9", 24, ACCENT, true)
+            val price = tv("¥19.9 起", 22, ACCENT, true)
             price.gravity = Gravity.CENTER_VERTICAL
             mHead.addView(price)
         }
@@ -2725,7 +2725,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             m.addView(row)
         }
 
-        val mgo = button(if (pro) "查看会员权益" else "立即开通 · ¥9.9", ACCENT, Color.WHITE)
+        val mgo = button(if (pro) "查看会员权益" else "选择套餐开通", ACCENT, Color.WHITE)
         mgo.textSize = 16f
         mgo.gravity = Gravity.CENTER
         mgo.includeFontPadding = false
@@ -3977,14 +3977,14 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         box.orientation = LinearLayout.VERTICAL
         box.background = if (pro) bgStroke(CARD, 16f, GREEN, 1.2f) else bgStroke(CARD, 16f, ACCENT, 1.2f)
         box.setPadding(dp(18f), dp(18f), dp(18f), dp(18f))
-        box.addView(tv(if (pro) "终身会员 · 已开通" else "升级终身会员", 19, TXT, true))
-        val priceTv = tv(if (pro) "永久有效，感谢支持" else "¥9.9 一次买断 · 不限次数", 14, if (pro) GREEN else ACCENT, true)
+        box.addView(tv(if (pro) "会员 · 已开通" else "升级会员", 19, TXT, true))
+        val priceTv = tv(if (pro) Prefs.proPlan(this) + " · 有效期至 " + Pay.fmtDate(Prefs.proUntil(this)) else "年会员 ¥19.9 · 终身会员 ¥49.9", 14, if (pro) GREEN else ACCENT, true)
         priceTv.setPadding(0, dp(6f), 0, 0)
         box.addView(priceTv)
         val descTv = tv(
             if (pro) "已解锁无限次获取节点、订阅地址与全部功能"
             else "免费版每天 2 次、单次 30 分钟（今日剩余 " + (2 - Prefs.freeUsed(this)).coerceAtLeast(0) +
-                    " 次），开通后不限次数、不限时长、永久可用",
+                    " 次）。年会员 365 天，终身会员一次买断永久有效，两档都不限次数、不限时长",
             11, SUB
         )
         descTv.setPadding(0, dp(6f), 0, 0)
@@ -3996,23 +3996,34 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
                     "· 节点源每日维护，失效线路自动剔除补充\n" +
                     "· 生成可导入其他客户端的订阅地址\n" +
                     "· 桌面网速悬浮条、手机订阅等全部功能\n" +
-                    "· 终身授权，一次付费不再续费，换机可迁移",
+                    "· 两档可选：年会员 365 天，终身会员一次买断永久有效\n" +
+                    "· 换机可用同一设备码找作者迁移授权",
             12, SUB
         )
         benefits.setPadding(dp(4f), dp(16f), dp(4f), 0)
         col.addView(benefits)
 
         if (!pro) {
-            val buy = button("立即开通终身会员 · ¥9.9", ACCENT, Color.WHITE)
-            buy.textSize = 17f
-            buy.gravity = Gravity.CENTER
-            buy.includeFontPadding = false
-            buy.setPadding(dp(16f), 0, dp(16f), 0)
-            val blp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54f))
-            blp.topMargin = dp(22f)
-            buy.layoutParams = blp
-            buy.setOnClickListener { openPay() }
-            col.addView(buy)
+            val buyYear = button("开通年会员 · ¥19.9（365 天）", ACCENT, Color.WHITE)
+            buyYear.textSize = 16f
+            buyYear.gravity = Gravity.CENTER
+            buyYear.includeFontPadding = false
+            buyYear.setPadding(dp(16f), 0, dp(16f), 0)
+            val byLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52f))
+            byLp.topMargin = dp(20f)
+            buyYear.layoutParams = byLp
+            buyYear.setOnClickListener { openPay(true) }
+            col.addView(buyYear)
+
+            val buyLife = button("开通终身会员 · ¥49.9（永久）", CARD2, TXT)
+            buyLife.textSize = 15f
+            buyLife.gravity = Gravity.CENTER
+            buyLife.includeFontPadding = false
+            val blLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50f))
+            blLp.topMargin = dp(10f)
+            buyLife.layoutParams = blLp
+            buyLife.setOnClickListener { openPay(false) }
+            col.addView(buyLife)
 
             val code = Prefs.deviceCode(this)
             val codeView = tv(code, 20, TXT, true)
@@ -4051,15 +4062,19 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
 
     // ---------------- 二级页：支付 ----------------
 
-    private fun openPay() {
+    private fun openPay(annually: Boolean = true) {
+        val planName = if (annually) "年会员" else "终身会员"
+        val priceTxt = if (annually) "¥19.9" else "¥49.9"
+        val priceNum = if (annually) "19.9" else "49.9"
+        val planSub = if (annually) "365 天 · 到期自动降级为免费版" else "一次买断 · 永久有效"
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(16f), dp(4f), dp(16f), dp(20f))
 
-        val amount = tv("¥9.9", 28, TXT, true)
+        val amount = tv(priceTxt, 28, TXT, true)
         amount.gravity = Gravity.CENTER
         col.addView(amount)
-        val tip = tv("终身会员 · 一次买断 · 永久有效", 12, SUB)
+        val tip = tv(planName + " · " + planSub, 12, SUB)
         tip.gravity = Gravity.CENTER
         col.addView(gap(tip, 6f))
 
@@ -4075,7 +4090,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             iv.setImageBitmap(bmp)
             iv.scaleType = ImageView.ScaleType.FIT_CENTER
             card.addView(iv, LinearLayout.LayoutParams(dp(186f), dp(186f)))
-            val lab = tv("微信扫码支付 ¥9.9", 12, Color.parseColor("#1A1A1A"))
+            val lab = tv("微信扫码支付 " + priceTxt, 12, Color.parseColor("#1A1A1A"))
             lab.gravity = Gravity.CENTER
             lab.setPadding(0, dp(10f), 0, 0)
             card.addView(lab)
@@ -4092,7 +4107,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             payBtn.textSize = 16f
             payBtn.setOnClickListener { wxScanWithQr() }
             col.addView(gap(payBtn, 10f))
-            val hint = tv("微信：+ → 扫一扫 → 右上角「相册」→ 选第 1 张 → 付 9.9", 11, SUB)
+            val hint = tv("微信：+ → 扫一扫 → 右上角「相册」→ 选第 1 张 → 付 " + priceNum, 11, SUB)
             hint.gravity = Gravity.CENTER
             col.addView(gap(hint, 6f))
         }
@@ -4150,9 +4165,10 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             notify.text = "正在通知作者…"
             val dev = Prefs.deviceCode(this)
             val model = Build.MANUFACTURER + " " + Build.MODEL
-            val payMsg = "微信支付交易号：" + tx + " 我已付款（9.9 元），请发激活码"
+            val payMsg = "微信支付交易号：" + tx + " 我已付款（" + priceNum + " 元 · " + planName + "），请发激活码"
             Thread {
-                val ok = Wire.sendToSeller(dev, Wire.KIND_PAY, payMsg, model)
+                val ok = Wire.sendToSeller(dev, Wire.KIND_PAY, payMsg, model,
+                        "{\"p\":\"" + planName + "\",\"a\":" + priceNum + ",\"os\":\"android\"}")
                 ui.post {
                     notify.isEnabled = true
                     notify.text = "我已付款 · 通知作者"
@@ -4486,7 +4502,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             toast("已发送设备码 " + d)
             d
         }
-        chip("付款了，请发激活码") { "我已付款 9.9 元，请发激活码" }
+        chip("付款了，请发激活码") { "我已付款（年会员 19.9 / 终身会员 49.9），请发激活码" }
         chip("节点连不上") { "节点连不上，一直显示未连接，怎么办？" }
         chip("怎么用？") { "这个软件怎么用？有使用教程吗？" }
         chip("在吗") { "在吗" }
@@ -4856,7 +4872,11 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
                     if (Prefs.usedKey(this) != devCode + "|" + prettyCode) {
                         Thread {
                             val m = android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
-                            val ok = Wire.sendToSeller(devCode, Wire.KIND_USE, prettyCode, m)
+                            val isLife = until >= Pay.LIFETIME
+                            val usePlan = if (isLife) "终身会员" else "年会员"
+                            val useAmt = if (isLife) "49.9" else "19.9"
+                            val ok = Wire.sendToSeller(devCode, Wire.KIND_USE, prettyCode, m,
+                                "{\"p\":\"" + usePlan + "\",\"a\":" + useAmt + "}")
                             if (ok) ui.post { Prefs.setUsedKey(this@MainActivity, devCode + "|" + prettyCode) }
                         }.start()
                     }

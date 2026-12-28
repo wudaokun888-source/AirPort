@@ -48,7 +48,7 @@ import java.util.Locale
 /**
  * AirPort 商家版 —— iOS 视觉语言
  * 会话：接收买家付款/咨询，回消息、下发激活码（只发纯码）。
- * 记账：客户端激活成功会回报一条 use，收到即自动记 9.9，可按日/周/月/年查看。
+ * 记账：客户端激活成功会回报一条 use（带套餐与金额），收到即按实际金额记账，可按日/周/月/年查看。
  * 导航：顶栏固定（导航条 + 大标题），底部原生风格标签栏；聊天页为固定输入条。
  */
 class SellerActivity : Activity() {
@@ -65,7 +65,8 @@ class SellerActivity : Activity() {
     private val GREEN = 0xFF34C759.toInt()    // systemGreen
     private val RED = 0xFFFF3B30.toInt()      // systemRed
     private val ORANGE = 0xFFFF9500.toInt()   // systemOrange
-    private val PRICE = 9.9
+    /** 默认单价：客户报文没带金额时（老版本客户端）按年会员价兜底 */
+    private val PRICE = 19.9
 
     private lateinit var ui: Handler
     private lateinit var bar: FrameLayout
@@ -112,7 +113,9 @@ class SellerActivity : Activity() {
 
     data class LItem(
         val id: String, val time: Long, val dev: String,
-        val code: String, val amt: Double, val src: String
+        val code: String, val amt: Double, val src: String,
+        /** 套餐档位：年会员 / 终身会员 / 空（手动补记） */
+        val plan: String = ""
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -157,7 +160,8 @@ class SellerActivity : Activity() {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 ledger.add(LItem(o.optString("id"), o.optLong("t"), o.optString("d"),
-                    o.optString("c"), o.optDouble("a", PRICE), o.optString("s", "auto")))
+                    o.optString("c"), o.optDouble("a", PRICE), o.optString("s", "auto"),
+                    o.optString("p", "")))
             }
         } catch (e: Exception) {}
         ledger.sortByDescending { it.time }
@@ -171,7 +175,7 @@ class SellerActivity : Activity() {
         readMark.forEach { (k, v) -> r.put(k, v) }
         val lg = JSONArray()
         for (x in ledger) lg.put(JSONObject().put("id", x.id).put("t", x.time).put("d", x.dev)
-            .put("c", x.code).put("a", x.amt).put("s", x.src))
+            .put("c", x.code).put("a", x.amt).put("s", x.src).put("p", x.plan))
         prefs.edit().putString("msgs", arr.toString()).putString("read", r.toString())
             .putString("ledger", lg.toString()).putLong("since", since).apply()
     }
@@ -193,7 +197,7 @@ class SellerActivity : Activity() {
                     msgs.add(SMsg(m.id, m.time, m.kind, m.device, m.text, m.model, "buyer"))
                     fresh++
                     if (m.kind == Wire.KIND_USE) {
-                        if (recordUse(m.device, m.text, m.time)) used++
+                        if (recordUse(m.device, m.text, m.time, m.amt, m.plan)) used += m.amt.toInt().coerceAtLeast(1)
                     }
                     if (current != m.device) {
                         notify(SMsg(m.id, m.time, m.kind, m.device, m.text, m.model, "buyer"))
@@ -201,7 +205,7 @@ class SellerActivity : Activity() {
                 }
                 if (last > since) since = last
                 if (fresh > 0) save()
-                if (used > 0) toast("已自动记账 ¥" + money(PRICE * used))
+                if (used > 0) toast("已自动记账 " + used + " 笔会员收入")
                 if (fresh > 0) render() else paintBar()
                 // ntfy 按 IP 限流，6 秒一拉很容易 429；15 秒一次不影响接单，也不会把配额打满
                 if (started) ui.postDelayed({ poll() }, 15000)
@@ -255,10 +259,11 @@ class SellerActivity : Activity() {
 
     // ================= 记账 =================
 
-    private fun recordUse(dev: String, code: String, time: Long): Boolean {
+    private fun recordUse(dev: String, code: String, time: Long, amt: Double = 0.0, plan: String = ""): Boolean {
         val key = dev.uppercase() + "|" + code.trim()
         if (ledger.any { it.dev.uppercase() + "|" + it.code.trim() == key }) return false
-        ledger.add(0, LItem("L" + time, time, dev.uppercase(), code.trim(), PRICE, "auto"))
+        ledger.add(0, LItem("L" + time, time, dev.uppercase(), code.trim(),
+            if (amt > 0.0) amt else PRICE, "auto", plan))
         save()
         return true
     }
@@ -755,7 +760,7 @@ class SellerActivity : Activity() {
             content.addView(empty, elp)
         }
 
-        val foot = tv("AirPort 商家助手 · 9.9 元终身会员", 11, SUB)
+        val foot = tv("AirPort 商家助手 · 年会员 19.9 / 终身会员 49.9", 11, SUB)
         foot.gravity = Gravity.CENTER
         foot.setPadding(0, dp(22f), 0, 0)
         content.addView(foot)
@@ -1105,9 +1110,9 @@ class SellerActivity : Activity() {
         }
         chip("直接开通会员", GREEN, 0x1410B981) { grantDialog(dev) }
         chip("发送激活码", BLUE, 0x14007AFF) { confirmSendCode(dev) }
-        chip("记一笔 ¥9.9", TXT, 0x11606070) {
+        chip("记一笔 ¥19.9", TXT, 0x11606070) {
             recordManual(dev, PRICE)
-            toast("已记入账单 ¥9.9")
+            toast("已记入账单 ¥" + money(PRICE))
             render()
         }
         chip("常用语", TXT, 0x11606070) { quickReplies(dev) }
@@ -1165,7 +1170,7 @@ class SellerActivity : Activity() {
         val label = when (m.kind) {
             Wire.KIND_PAY -> "付款通知"
             Wire.KIND_CODE -> "激活码"
-            Wire.KIND_USE -> "会员已开通 · 自动记账 ¥9.9"
+            Wire.KIND_USE -> "会员已开通 · 自动记账"
             Wire.KIND_REVOKE -> "撤销会员"
             Wire.KIND_RESTORE -> "恢复开通"
             Wire.KIND_GRANT -> "直接开通会员"
@@ -1248,10 +1253,8 @@ class SellerActivity : Activity() {
 
     private fun grantDialog(dev: String) {
         val plans = listOf(
-            Triple("月卡 · 30 天", 30, 9.9),
-            Triple("季卡 · 90 天", 90, 25.9),
-            Triple("年卡 · 365 天", 365, 69.9),
-            Triple("永久会员", 0, 99.0)
+            Triple("年会员 · 365 天", 365, 19.9),
+            Triple("终身会员 · 永久", 0, 49.9)
         )
         iosSheet("确认收款 · 直接开通 · " + dev, plans.map { it.first }) { i ->
             val (name, days, price) = plans[i]
@@ -1276,7 +1279,7 @@ class SellerActivity : Activity() {
 
     private fun confirmSendCode(dev: String) {
         val code = Pay.makeCode(dev)
-        iosAlert("发送激活码", "$dev\n\n$code\n\n只发送这串纯码，客户粘贴进 App 会自动识别并激活。请确认已收到 9.9 元。",
+        iosAlert("发送激活码", "$dev\n\n$code\n\n只发送这串纯码，客户粘贴进 App 会自动识别并激活。请先确认已收到对应套餐的款（年会员 19.9 / 终身会员 49.9）。",
             listOf(
                 Triple("取消", false) {},
                 Triple("发送", false) { push(dev, Wire.KIND_CODE, code) }
@@ -1297,7 +1300,7 @@ class SellerActivity : Activity() {
         val items = listOf(
             "请把「会员」页显示的设备码发我，我按设备码生成激活码。",
             "已收到付款，激活码已发你。在 App「会员」页点「已有激活码 · 去激活」，直接粘贴即可，会自动识别并激活。",
-            "9.9 元是终身会员，一次买断，后续版本免费升级。",
+            "会员两档：年会员 19.9 元（365 天）、终身会员 49.9 元（一次买断，后续版本免费升级）。",
             "激活码对设备码一对一，换机需要重新购买。"
         )
         iosSheet("常用语", items) { i -> push(dev, Wire.KIND_CHAT, items[i]) }
@@ -1341,7 +1344,7 @@ class SellerActivity : Activity() {
         val big = tv("记账", 32, TXT, true)
         big.setPadding(dp(2f), dp(2f), 0, 0)
         content.addView(big)
-        val sub = tv("客户激活成功自动记 ¥9.9 · 共 ${ledger.size} 笔", 13, SUB)
+        val sub = tv("客户激活成功自动按套餐记账 · 共 ${ledger.size} 笔", 13, SUB)
         sub.setPadding(dp(2f), dp(4f), 0, dp(2f))
         content.addView(sub)
 
@@ -1467,7 +1470,9 @@ class SellerActivity : Activity() {
                 val col = LinearLayout(this)
                 col.orientation = LinearLayout.VERTICAL
                 col.addView(tv(x.dev, 15, TXT, true))
-                col.addView(tv(fmtFull(x.time) + " · " + if (x.src == "auto") "激活自动记账" else "手动补记", 12, SUB))
+                val tag = if (x.src == "auto") "激活自动记账" else "手动补记"
+                val planTxt = if (x.plan.isEmpty()) "" else " · " + x.plan
+                col.addView(tv(fmtFull(x.time) + " · " + tag + planTxt, 12, SUB))
                 val clp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 clp.leftMargin = dp(10f)
                 r.addView(col, clp)
@@ -1531,11 +1536,11 @@ class SellerActivity : Activity() {
 
         group("关于", listOf(
             Triple("版本", "1.4.0", null),
-            Triple("会员价格", "¥9.9 / 终身", null),
+            Triple("会员价格", "年卡¥19.9 / 终身¥49.9", null),
             Triple("通道状态", if (online) "在线" else "离线", null)
         ))
 
-        val tip = tv("客户在 App 里激活成功的一刻，会自动回报一条 use 消息，本机收到即记一笔 9.9 元。旧版客户端不会回报，可用「手动记一笔」补录。",
+        val tip = tv("客户在 App 里激活成功的一刻，会自动回报一条 use 消息，本机按客户买的套餐（年会员 19.9 / 终身会员 49.9）自动记一笔。旧版客户端不会回报，可用「手动记一笔」补录。",
             12, SUB)
         tip.setPadding(dp(6f), dp(14f), dp(6f), 0)
         tip.setLineSpacing(dp(2f).toFloat(), 1f)

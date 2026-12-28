@@ -132,6 +132,9 @@ object Prefs {
 
     fun isPro(c: Context): Boolean = proUntil(c) > System.currentTimeMillis()
 
+    /** 当前会员档位：终身码显示终身会员，限时码显示年会员 */
+    fun proPlan(c: Context): String = if (proUntil(c) >= Pay.LIFETIME) "终身会员" else "年会员"
+
     // ---- 会员撤销 ----
     fun revokeSeen(c: Context) = sp(c).getLong("revoke_seen", 0L)
     /** 被作者收回的时间（0 表示未收回），用于让激活码彻底失效 */

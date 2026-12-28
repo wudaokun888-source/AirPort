@@ -109,7 +109,7 @@ object Wire {
      * ntfy.sh 免费实例按 IP 限流，密集请求会回 429；发一次失败就丢消息等于消息永远收不到，
      * 所以这里按 0s / 4s / 10s / 20s 退避重试，每轮主镜像和备用镜像都试一次。
      */
-    fun sendToSeller(device: String, kind: String, text: String, model: String = ""): Boolean {
+    fun sendToSeller(device: String, kind: String, text: String, model: String = "", extra: String = ""): Boolean {
         val waits = longArrayOf(0, 4000, 10000, 20000)
         for (w in waits) {
             if (w > 0) try {
@@ -117,20 +117,27 @@ object Wire {
             } catch (e: InterruptedException) {
                 return false
             }
-            if (postOnce(device, kind, text, model, UP_HOST)) return true
-            if (postOnce(device, kind, text, model, UP_FALLBACK)) return true
+            if (postOnce(device, kind, text, model, UP_HOST, extra)) return true
+            if (postOnce(device, kind, text, model, UP_FALLBACK, extra)) return true
         }
         return false
     }
 
-    private fun postOnce(device: String, kind: String, text: String, model: String, host: String): Boolean = try {
-        val body = JSONObject()
+    private fun postOnce(device: String, kind: String, text: String, model: String, host: String,
+                         extra: String = ""): Boolean = try {
+        val jo = JSONObject()
             .put("k", kind)
             .put("d", device)
             .put("m", text)
             .put("n", model)
             .put("t", System.currentTimeMillis())
-            .toString()
+        // 附加字段：pay/use 带上套餐 p 与金额 a，商家端按此记账并显示档位
+        if (extra.isNotEmpty()) try {
+            val ex = JSONObject(extra)
+            ex.keys().forEach { k -> jo.put(k, ex.get(k)) }
+        } catch (ignored: Throwable) {
+        }
+        val body = jo.toString()
         // 明文设备码前缀：商家端据此知道用什么密钥解，正文仍是密文
         val sealed = device.uppercase() + "|" + seal(device, body)
         val c = URL("$host/" + upTopic()).openConnection() as HttpURLConnection

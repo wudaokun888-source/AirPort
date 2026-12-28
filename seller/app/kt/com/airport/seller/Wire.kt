@@ -36,7 +36,14 @@ object Wire {
     /** 确认收款后直接开通会员：客户 App 收到即生效，不用激活码 */
     const val KIND_GRANT = "grant"
 
-    data class Msg(val id: String, val time: Long, val kind: String, val device: String, val text: String, val model: String)
+    data class Msg(
+        val id: String, val time: Long, val kind: String, val device: String,
+        val text: String, val model: String,
+        /** 付款/开通回执里带的套餐名（年会员 / 终身会员），老客户端为空 */
+        val plan: String = "",
+        /** 该笔金额（元），老客户端为 0，由商家端按默认价兜底 */
+        val amt: Double = 0.0
+    )
 
     fun hex(b: ByteArray): String {
         val sb = StringBuilder()
@@ -153,7 +160,9 @@ object Wire {
                         jo.optString("k", KIND_CHAT),
                         jo.optString("d", device),
                         jo.optString("m", ""),
-                        jo.optString("n", "")
+                        jo.optString("n", ""),
+                        jo.optString("p", ""),
+                        jo.optDouble("a", 0.0)
                     )
                 )
             }
@@ -207,7 +216,9 @@ object Wire {
                         kindName,
                         dev,
                         text,
-                        body.optString("n", "")
+                        body.optString("n", ""),
+                        body.optString("p", ""),
+                        body.optDouble("a", 0.0)
                     )
                 )
             }
