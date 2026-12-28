@@ -30,10 +30,21 @@ object Wire {
     const val KIND_REVOKE = "revoke"
     /** 作者恢复/重新开通本机会员授权 */
     const val KIND_RESTORE = "restore"
+    /** 作者确认收款后直接开通会员（客户不用输激活码） */
+    const val KIND_GRANT = "grant"
     /** 本机激活成功回执：商家端收到即自动记一笔账 */
     const val KIND_USE = "use"
 
-    data class Msg(val id: String, val time: Long, val kind: String, val device: String, val text: String, val model: String)
+    data class Msg(
+        val id: String,
+        val time: Long,
+        val kind: String,
+        val device: String,
+        val text: String,
+        val model: String,
+        /** "me" = 本机发的，作者端回的是 "author"，气泡左右靠它区分 */
+        val from: String = "author"
+    )
 
     fun hex(b: ByteArray): String {
         val sb = StringBuilder()
@@ -134,8 +145,10 @@ object Wire {
                     continue
                 }
                 if (o.optString("event") != "message") continue
-                val time = o.optLong("time", 0L)
-                if (time > last) last = time
+                // ntfy 给的是秒；本机发的消息记的是毫秒，这里统一成毫秒，否则作者回复会排到最上面
+                val tSec = o.optLong("time", 0L)
+                val time = if (tSec in 1..100000000000L) tSec * 1000 else tSec
+                if (tSec > last) last = tSec
                 val raw = o.optString("message", "")
                 if (raw.isEmpty()) continue
                 val plain = open(device, raw)
@@ -151,7 +164,8 @@ object Wire {
                         jo.optString("k", KIND_CHAT),
                         jo.optString("d", device),
                         jo.optString("m", ""),
-                        jo.optString("n", "")
+                        jo.optString("n", ""),
+                        "author"
                     )
                 )
             }

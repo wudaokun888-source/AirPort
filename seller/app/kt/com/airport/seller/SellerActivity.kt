@@ -710,7 +710,8 @@ class SellerActivity : Activity() {
 
         val pending = devs.count { d ->
             val l = threadOf(d)
-            l.any { it.kind == Wire.KIND_PAY } && l.none { it.kind == Wire.KIND_CODE && it.from == "seller" }
+            l.any { it.kind == Wire.KIND_PAY } &&
+                l.none { (it.kind == Wire.KIND_CODE || it.kind == Wire.KIND_GRANT) && it.from == "seller" }
         }
         if (pending > 0) {
             val b = tv("💳  $pending 位客户已付款，点进去发激活码", 14, ORANGE)
@@ -849,7 +850,7 @@ class SellerActivity : Activity() {
     private fun statusOf(d: String): String {
         val l = threadOf(d)
         val paid = l.any { it.kind == Wire.KIND_PAY }
-        val coded = l.any { it.kind == Wire.KIND_CODE && it.from == "seller" }
+        val coded = l.any { (it.kind == Wire.KIND_CODE || it.kind == Wire.KIND_GRANT) && it.from == "seller" }
         val used = l.any { it.kind == Wire.KIND_USE }
         return when {
             used -> "已激活"
@@ -1101,6 +1102,7 @@ class SellerActivity : Activity() {
             chipRow.addView(c, lp)
             c.setOnClickListener { onClick() }
         }
+        chip("直接开通会员", GREEN, 0x1410B981) { grantDialog(dev) }
         chip("发送激活码", BLUE, 0x14007AFF) { confirmSendCode(dev) }
         chip("记一笔 ¥9.9", TXT, 0x11606070) {
             recordManual(dev, PRICE)
@@ -1165,6 +1167,7 @@ class SellerActivity : Activity() {
             Wire.KIND_USE -> "会员已开通 · 自动记账 ¥9.9"
             Wire.KIND_REVOKE -> "撤销会员"
             Wire.KIND_RESTORE -> "恢复开通"
+            Wire.KIND_GRANT -> "直接开通会员"
             else -> ""
         }
 
@@ -1190,7 +1193,20 @@ class SellerActivity : Activity() {
             box.addView(l)
         }
 
-        val bodyText = if (m.text.isEmpty()) "（" + m.model + "）" else m.text
+        val bodyText = when {
+            m.kind == Wire.KIND_GRANT -> {
+                val jo = try {
+                    if (m.text.trim().startsWith("{")) org.json.JSONObject(m.text.trim()) else null
+                } catch (e: Exception) {
+                    null
+                }
+                val u = jo?.optLong("u", 0L) ?: 0L
+                val plan = jo?.optString("p", "").orEmpty()
+                "已直接为其开通会员" + (if (plan.isEmpty()) "" else "（" + plan + "）") + "\n到期：" + Pay.fmtDate(u)
+            }
+            m.text.isEmpty() -> "（" + m.model + "）"
+            else -> m.text
+        }
         val body = tv(bodyText, if (m.kind == Wire.KIND_CODE) 16 else 15,
             if (mine) Color.WHITE else TXT)
         if (m.kind == Wire.KIND_CODE) body.setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
@@ -1227,6 +1243,33 @@ class SellerActivity : Activity() {
         chatInput.setText("")
         draft = ""
         push(dev, Wire.KIND_CHAT, text)
+    }
+
+    private fun grantDialog(dev: String) {
+        val plans = listOf(
+            Triple("月卡 · 30 天", 30, 9.9),
+            Triple("季卡 · 90 天", 90, 25.9),
+            Triple("年卡 · 365 天", 365, 69.9),
+            Triple("永久会员", 0, 99.0)
+        )
+        iosSheet("确认收款 · 直接开通 · " + dev, plans.map { it.first }) { i ->
+            val (name, days, price) = plans[i]
+            val until = if (days == 0) Pay.LIFETIME
+            else System.currentTimeMillis() + days * 86400000L
+            iosAlert(
+                "开通 " + name,
+                "$dev\n\n确认已收到 ¥" + money(price) +
+                    "？开通后对方 App 联网几秒内自动变成会员，不需要再输激活码。\n\n到期：" +
+                    Pay.fmtDate(until),
+                listOf(
+                    Triple("确认开通", false) {
+                        push(dev, Wire.KIND_GRANT, "{\"u\":" + until + ",\"p\":\"" + name.substringBefore(" ·") + "\"}")
+                        toast("已开通，等对方 App 自动生效")
+                    },
+                    Triple("取消", true) {}
+                )
+            )
+        }
     }
 
     private fun confirmSendCode(dev: String) {

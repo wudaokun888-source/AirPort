@@ -257,6 +257,28 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
     }
 
+    /** 作者「确认收款 · 直接开通」：把会员期直接落到本机，不需要激活码 */
+    private fun applyGrant(text: String) {
+        val jo = try {
+            if (text.trim().startsWith("{")) org.json.JSONObject(text.trim()) else null
+        } catch (e: Exception) {
+            null
+        }
+        val until = jo?.optLong("u", 0L) ?: text.trim().toLongOrNull() ?: 0L
+        if (until <= 0L) return
+        if (until < Pay.LIFETIME && until <= System.currentTimeMillis()) return
+        Prefs.setRevokedAt(this, 0L)
+        val had = Prefs.proUntil(this)
+        if (until <= had) return
+        Prefs.setProUntil(this, until)
+        toast("作者已为你开通会员 · " + Pay.fmtDate(until))
+        try {
+            refreshOverview()
+            if (!subOpen) switchPage(page)
+        } catch (ignored: Throwable) {
+        }
+    }
+
     private val rvBusy = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** 静默拉一次下行消息，只看有没有撤销指令（聊天页之外也能生效） */
@@ -268,11 +290,14 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 val since = Prefs.rvSince(this)
                 val (msgs, last) = Wire.fetchFromSeller(dev, since)
                 if (last > since) Prefs.setRvSince(this, last)
-                val evs = msgs.filter { it.kind == Wire.KIND_REVOKE || it.kind == Wire.KIND_RESTORE }
-                    .sortedBy { it.time }
+                val evs = msgs.filter {
+                    it.kind == Wire.KIND_REVOKE || it.kind == Wire.KIND_RESTORE || it.kind == Wire.KIND_GRANT
+                }.sortedBy { it.time }
                 if (evs.isNotEmpty()) ui.post {
-                    for (e in evs) {
-                        if (e.kind == Wire.KIND_REVOKE) applyRevoke(e.time) else applyRestore(e.time, e.text)
+                    for (e in evs) when (e.kind) {
+                        Wire.KIND_REVOKE -> applyRevoke(e.time)
+                        Wire.KIND_RESTORE -> applyRestore(e.time, e.text)
+                        Wire.KIND_GRANT -> applyGrant(e.text)
                     }
                 }
             } catch (ignored: Throwable) {
@@ -3810,7 +3835,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                         appendChatMsg(
                             Wire.Msg(
                                 "me" + System.currentTimeMillis(), System.currentTimeMillis(),
-                                Wire.KIND_PAY, dev, payMsg, model
+                                Wire.KIND_PAY, dev, payMsg, model, "me"
                             )
                         )
                         openChat()
@@ -3914,12 +3939,15 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             val arr = org.json.JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                chatMsgs.add(
-                    Wire.Msg(
-                        o.optString("id"), o.optLong("t"), o.optString("k"),
-                        o.optString("d"), o.optString("m"), o.optString("n")
-                    )
-                )
+                val id = o.optString("id")
+                var t = o.optLong("t")
+                // 老数据里作者回复存的是秒，统一成毫秒，否则排序会跑到最上面
+                if (t in 1..100000000000L) t *= 1000
+                val from = if (o.has("f")) o.optString("f", "author")
+                else if (id.startsWith("me")) "me" else "author"
+                val m = Wire.Msg(id, t, o.optString("k"), o.optString("d"), o.optString("m"), o.optString("n"), from)
+                val dup = chatMsgs.any { it.from == m.from && it.text == m.text && Math.abs(it.time - m.time) < 5000 }
+                if (!dup) chatMsgs.add(m)
             }
         } catch (e: Exception) {
         }
@@ -3935,6 +3963,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         arr.put(
             org.json.JSONObject().put("id", m.id).put("t", m.time)
                 .put("k", m.kind).put("d", m.device).put("m", m.text).put("n", m.model)
+                .put("f", m.from)
         )
         getSharedPreferences("chat", Context.MODE_PRIVATE).edit().putString(chatStoreKey(), arr.toString()).apply()
     }
@@ -3952,7 +3981,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private fun bubble(m: Wire.Msg): View {
         val revoked = m.kind == Wire.KIND_REVOKE
-        val mine = m.kind != Wire.KIND_CODE && !revoked
+        val mine = m.from != "author" && m.kind != Wire.KIND_CODE && !revoked
         val row = LinearLayout(this)
         row.orientation = LinearLayout.VERTICAL
         val box = LinearLayout(this)
@@ -3967,7 +3996,17 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             val lab = tv("会员已撤销", 11, RED, true)
             box.addView(lab)
         }
-        val t = tv(m.text, 13, if (mine) Color.WHITE else TXT)
+        val show = if (m.kind == Wire.KIND_GRANT) {
+            val jo = try {
+                if (m.text.trim().startsWith("{")) org.json.JSONObject(m.text.trim()) else null
+            } catch (e: Exception) {
+                null
+            }
+            val u = jo?.optLong("u", 0L) ?: m.text.trim().toLongOrNull() ?: 0L
+            val plan = jo?.optString("p", "").orEmpty()
+            "作者已为你开通会员" + (if (plan.isEmpty()) "" else "（" + plan + "）") + "\n到期：" + Pay.fmtDate(u)
+        } else m.text
+        val t = tv(show, 13, if (mine) Color.WHITE else TXT)
         box.addView(t)
         if (m.kind == Wire.KIND_CODE) {
             val hint = tv("点按复制激活码", 11, SUB)
@@ -3983,6 +4022,12 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val wrap = LinearLayout(this)
         wrap.orientation = LinearLayout.VERTICAL
         wrap.setPadding(0, dp(4f), 0, dp(4f))
+        if (!mine && !revoked) {
+            // 作者消息统一左对齐并标一下是谁说的，免得和自己的混在一起
+            val who = tv("作者", 10, SUB)
+            who.setPadding(dp(2f), 0, 0, dp(2f))
+            wrap.addView(who)
+        }
         wrap.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         return wrap
     }
@@ -4002,8 +4047,11 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private fun addChat(m: Wire.Msg) {
         if (chatMsgs.any { it.id == m.id }) return
+        // ntfy 偶尔会把同一条重投一次（id 不同、内容相同），5 秒内的同向同文只留一条
+        if (chatMsgs.any { it.from == m.from && it.text == m.text && Math.abs(it.time - m.time) < 5000 }) return
         if (m.kind == Wire.KIND_REVOKE) applyRevoke(m.time)
         if (m.kind == Wire.KIND_RESTORE) applyRestore(m.time, m.text)
+        if (m.kind == Wire.KIND_GRANT) applyGrant(m.text)
         chatMsgs.add(m)
         saveChatHist()
         renderChat()
@@ -4058,7 +4106,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             val model = Build.MANUFACTURER + " " + Build.MODEL
             val me = Wire.Msg(
                 "me" + System.currentTimeMillis(), System.currentTimeMillis(),
-                Wire.KIND_CHAT, dev, t, model
+                Wire.KIND_CHAT, dev, t, model, "me"
             )
             addChat(me)
             Thread {

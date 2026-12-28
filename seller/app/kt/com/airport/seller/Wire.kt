@@ -28,6 +28,8 @@ object Wire {
     const val KIND_USE = "use"
     const val KIND_REVOKE = "revoke"
     const val KIND_RESTORE = "restore"
+    /** 确认收款后直接开通会员：客户 App 收到即生效，不用激活码 */
+    const val KIND_GRANT = "grant"
 
     data class Msg(val id: String, val time: Long, val kind: String, val device: String, val text: String, val model: String)
 
