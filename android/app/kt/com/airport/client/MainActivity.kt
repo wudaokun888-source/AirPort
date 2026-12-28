@@ -2969,7 +2969,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         st.setPadding(dp(6f), 0, 0, 0)
         stat.addView(st)
         hero.addView(stat)
-        val hours = tv("服务时间 每天 09:00 – 23:00，其余时间留言次日上午回复", 12, SUB)
+        val hours = tv("服务时间 09:00–23:00，其余时间留言次日上午回复", 12, SUB)
         hours.setPadding(0, dp(4f), 0, 0)
         hero.addView(hours)
 
@@ -4425,7 +4425,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
 
         val list = LinearLayout(this)
         list.orientation = LinearLayout.VERTICAL
-        list.setPadding(0, dp(4f), 0, dp(6f))
+        list.setPadding(0, dp(4f), 0, dp(10f))
         chatList = list
         val sc = ScrollView(this)
         sc.isVerticalScrollBarEnabled = false
@@ -4537,7 +4537,9 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         renderChat()
         pollChat(true)
         openSubFixed("联系作者", col)
-        ui.postDelayed({ scrollChatBottom() }, 120)
+        // 列表首帧高度可能还没算完，分两拍贴底，避免最后一条被下面的快捷短语压住
+        ui.postDelayed({ scrollChatBottom() }, 60)
+        ui.postDelayed({ scrollChatBottom() }, 320)
     }
 
     private fun scrollChatBottom() {
