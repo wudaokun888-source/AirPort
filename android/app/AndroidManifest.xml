@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.airport.client"
-    android:versionCode="1066"
-    android:versionName="1.0.66">
+    android:versionCode="1069"
+    android:versionName="1.0.69">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
 

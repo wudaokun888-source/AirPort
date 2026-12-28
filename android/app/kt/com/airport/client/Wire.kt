@@ -130,6 +130,17 @@ object Wire {
         false
     }
 
+    /** 判断解出来的文本是否是可正常显示的文本（丢掉二进制垃圾） */
+    private fun readable(s: String): Boolean {
+        var bad = 0
+        for (ch in s) {
+            val c = ch.code
+            if (c < 0x20 && ch != '\n' && ch != '\t') bad++
+            else if (ch == '\uFFFD') bad++
+        }
+        return bad * 10 <= s.length
+    }
+
     /** 拉取作者回复（作者 → 客户），sinceSec 为服务器时间秒 */
     fun fetchFromSeller(device: String, sinceSec: Long): Pair<List<Msg>, Long> {
         var last = sinceSec
@@ -151,12 +162,16 @@ object Wire {
                 if (tSec > last) last = tSec
                 val raw = o.optString("message", "")
                 if (raw.isEmpty()) continue
-                val plain = open(device, raw)
+                val plain = open(device, raw).trim()
+                // 解不出结构化报文就丢弃，避免把二进制垃圾当文本渲染成乱码气泡
+                if (!plain.startsWith("{")) continue
                 val jo = try {
                     JSONObject(plain)
                 } catch (e: Exception) {
-                    JSONObject().put("k", KIND_CHAT).put("m", plain).put("d", device).put("n", "")
+                    continue
                 }
+                val body = jo.optString("m", "")
+                if (body.isEmpty() || !readable(body)) continue
                 out.add(
                     Msg(
                         o.optString("id", time.toString()),

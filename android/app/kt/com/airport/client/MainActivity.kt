@@ -2738,6 +2738,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         col.addView(card(m, 16f))
             col.addView(updateCard(vn ?: ""))
             col.addView(entryCard())
+            col.addView(serviceEntryCard())
             col.addView(legalCard())
             col.addView(gap(card(powerCard(), 14f)))
         val about = tv("AirPort " + vn + " · 免费节点自动获取、分流与智能切换\n节点来自公开订阅源，仅用于学习与网络调试", 11, SUB)
@@ -2748,6 +2749,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
         col.addView(subHead())
         when (setSub) {
+            8 -> col.addView(servicePage())
             // 1 节点筛选：和电脑端「设置 → 节点筛选」一一对应，节点数量也归在这里
             1 -> {
                 col.addView(AdvSet.build(this, 0))
@@ -2902,6 +2904,162 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         return scroll(col)
     }
 
+    /** 一级入口卡片：联系客服 */
+    private fun serviceEntryCard(): View {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(12f), dp(13f), dp(12f), dp(13f))
+        row.minimumHeight = dp(56f)          // HIG：行级命中区 ≥44pt
+        val colv = LinearLayout(this)
+        colv.orientation = LinearLayout.VERTICAL
+        colv.addView(tv("联系客服", 15, TXT, true))
+        val sub = tv("在线对话 · 常见问题 · 我的设备码", 11, SUB)
+        sub.setPadding(0, dp(3f), 0, 0)
+        colv.addView(sub)
+        row.addView(colv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(tv("\u203a", 20, SUB, true))
+        row.setOnClickListener {
+            setSub = 8
+            switchPage(3)
+        }
+        pressable(row)
+        box.addView(row)
+        return gap(card(box, 4f))
+    }
+
+    /** 二级页：联系客服（HIG：分组卡片、单一主操作、44dp 命中区） */
+    private fun servicePage(): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16f), dp(2f), dp(16f), dp(16f))
+
+        // 名片 + 主操作
+        val hero = LinearLayout(this)
+        hero.orientation = LinearLayout.VERTICAL
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val avatar = TextView(this)
+        avatar.text = "客"
+        avatar.textSize = 17f
+        avatar.setTextColor(Color.WHITE)
+        avatar.gravity = Gravity.CENTER
+        avatar.background = bg(ACCENT, 22f)
+        head.addView(avatar, LinearLayout.LayoutParams(dp(44f), dp(44f)))
+        val info = LinearLayout(this)
+        info.orientation = LinearLayout.VERTICAL
+        info.addView(tv("AirPort 客服", 17, TXT, true))
+        info.addView(tv("凯迪小拉克 · 人工回复，不是机器人", 12, SUB))
+        val ilp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        ilp.leftMargin = dp(12f)
+        head.addView(info, ilp)
+        hero.addView(head)
+
+        val stat = LinearLayout(this)
+        stat.orientation = LinearLayout.HORIZONTAL
+        stat.gravity = Gravity.CENTER_VERTICAL
+        stat.setPadding(0, dp(12f), 0, 0)
+        val dot = View(this)
+        dot.background = bg(GREEN, 4f)
+        stat.addView(dot, LinearLayout.LayoutParams(dp(8f), dp(8f)))
+        val st = tv("在线 · 通常 10 分钟内回复", 12, GREEN, true)
+        st.setPadding(dp(6f), 0, 0, 0)
+        stat.addView(st)
+        hero.addView(stat)
+        val hours = tv("服务时间 每天 09:00 – 23:00，其余时间留言次日上午回复", 12, SUB)
+        hours.setPadding(0, dp(4f), 0, 0)
+        hero.addView(hours)
+
+        val go = button("开始在线对话", ACCENT, Color.WHITE)
+        go.textSize = 16f
+        go.gravity = Gravity.CENTER
+        go.includeFontPadding = false
+        val glp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52f))
+        glp.topMargin = dp(14f)
+        go.layoutParams = glp
+        go.setOnClickListener { openChat() }
+        hero.addView(go)
+        col.addView(card(hero, 16f))
+
+        // 常见问题：点一条直接带着问题进对话
+        val faq = LinearLayout(this)
+        faq.orientation = LinearLayout.VERTICAL
+        faq.addView(tv("常见问题", 13, SUB, true))
+        val qs = arrayOf(
+            "激活码怎么用？",
+            "付款后多久开通？",
+            "会员突然失效了怎么办？",
+            "节点全部连不上怎么办？"
+        )
+        val as_ = arrayOf(
+            "会员页点「已有激活码 · 去激活」，粘贴后自动识别",
+            "核对到账后直接为你开通，通常几分钟内完成",
+            "把设备码发给客服，核对后可以恢复授权",
+            "先在节点页点「重新测速」，仍然不行再找客服"
+        )
+        for (i in qs.indices) {
+            if (i > 0) {
+                val ln = View(this)
+                ln.setBackgroundColor(LINE)
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+                lp.leftMargin = dp(12f)
+                lp.rightMargin = dp(12f)
+                faq.addView(ln, lp)
+            }
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            r.gravity = Gravity.CENTER_VERTICAL
+            r.setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+            r.minimumHeight = dp(56f)
+            val txt = LinearLayout(this)
+            txt.orientation = LinearLayout.VERTICAL
+            txt.addView(tv(qs[i], 15, TXT, true))
+            val an = tv(as_[i], 11, SUB)
+            an.setPadding(0, dp(3f), 0, 0)
+            txt.addView(an)
+            r.addView(txt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            r.addView(tv("\u203a", 20, SUB, true))
+            val q = qs[i]
+            r.setOnClickListener { openChat(q) }
+            pressable(r)
+            faq.addView(r)
+        }
+        val faqGap = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        faqGap.topMargin = dp(14f)
+        col.addView(gap(card(faq, 4f), 0f), faqGap)
+
+        // 我的设备码：报给客服最快
+        val dc = LinearLayout(this)
+        dc.orientation = LinearLayout.HORIZONTAL
+        dc.gravity = Gravity.CENTER_VERTICAL
+        val dcol = LinearLayout(this)
+        dcol.orientation = LinearLayout.VERTICAL
+        dcol.addView(tv("我的设备码", 15, TXT, true))
+        val dev = Prefs.deviceCode(this)
+        val dv = tv(dev, 13, SUB)
+        dv.setPadding(0, dp(3f), 0, 0)
+        dcol.addView(dv)
+        dc.addView(dcol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val cp = smallBtn("复制", CARD2, TXT)
+        cp.textSize = 12f
+        cp.setOnClickListener {
+            copy(dev)
+            toast("设备码已复制：" + dev)
+        }
+        dc.addView(cp)
+        val dcGap = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        dcGap.topMargin = dp(14f)
+        col.addView(gap(card(dc, 14f), 0f), dcGap)
+
+        val note = tv("对话记录只保存在本机。客服不会向你索要支付密码、短信验证码或远程控制权限。", 11, SUB)
+        note.setPadding(0, dp(14f), 0, 0)
+        col.addView(note)
+        return col
+    }
+
     /** 二级页顶部：返回 + 标题 */
     private fun subHead(): View {
         val row = LinearLayout(this)
@@ -2915,7 +3073,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             switchPage(3)
         }
         row.addView(back)
-        val titles = arrayOf("", "节点筛选", "分流规则", "网络与代理", "更新与切换", "悬浮窗与诊断", "外观与显示", "权限与后台")
+        val titles = arrayOf("", "节点筛选", "分流规则", "网络与代理", "更新与切换", "悬浮窗与诊断", "外观与显示", "权限与后台", "联系客服")
         val t = tv(titles.getOrElse(setSub) { "" }, 16, TXT, true)
         t.setPadding(0, dp(10f), 0, dp(10f))
         row.addView(t)
@@ -4239,7 +4397,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         }.start()
     }
 
-    private fun openChat() {
+    private fun openChat(prefill: String? = null) {
         loadChatHist()
         chatOpen = true
         val col = LinearLayout(this)
@@ -4327,6 +4485,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         row.setPadding(0, dp(6f), 0, dp(2f))
 
         val input = edit("说点什么…")
+        if (!prefill.isNullOrBlank()) input.setText(prefill)
         input.setSingleLine(true)
         input.imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
