@@ -261,7 +261,7 @@ namespace AirPort
             FillCountries();
             UpdatePower();
 
-            lbAbout = Mk("内置 mihomo 本地内核 · 退出还原代理", 11f, false, Ui.Sub);
+            lbAbout = Mk("内置 mihomo 本地内核 · 退出还原代理", 12f, false, Ui.Sub);
             cardSet.Controls.Add(lbAbout);
         }
 

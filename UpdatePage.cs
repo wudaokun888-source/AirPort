@@ -11,7 +11,7 @@ namespace AirPort
     /// </summary>
     class UpdatePage : Form
     {
-        const int W = 520, H = 356;
+        const int W = 540, H = 424;
 
         static UpdatePage open;
 
@@ -72,10 +72,10 @@ namespace AirPort
                 Cursor = closeRect.Contains(e.Location) ? Cursors.Hand : Cursors.Default;
             };
 
-            lbVer = Mk("当前版本　" + Updater.Version + "（电脑端）", 9.0f, false, Ui.Txt);
-            lbLatest = Mk("线上最新　—", 9.0f, false, Ui.Sub);
-            lbState = Mk("还没查过。点左下角按钮，会同时问直连、反代和 release 页，取最高版本。", 8.6f, false, Ui.Sub);
-            lbNote = Mk("下载完会自动替换并重新启动，节点和设置都会保留。", 8.2f, false, Ui.Sub2);
+            lbVer = Mk("当前版本　" + Updater.Version + "（电脑端）", 15f, false, Ui.Txt);
+            lbLatest = Mk("线上最新　—", 15f, false, Ui.Sub);
+            lbState = Mk("还没查过。点下面的「检查更新」，会同时问直连、反代和 release 页，取最高版本。", 13f, false, Ui.Sub);
+            lbNote = Mk("下载完会自动替换并重新启动，节点和设置都会保留。", 13f, false, Ui.Sub);
 
             btnMain = new PillButton();
             btnMain.Text = "检查更新";
@@ -124,21 +124,21 @@ namespace AirPort
             int pad = Ui.Z(18);
             int w = ClientSize.Width - pad * 2;
             closeRect = new Rectangle(ClientSize.Width - Ui.Z(44), 0, Ui.Z(44), Ui.Z(44));
-            infoRect = new Rectangle(pad, Ui.Z(60), w, Ui.Z(146));
+            infoRect = new Rectangle(pad, Ui.Z(78), w, Ui.Z(190));
             progRect = new Rectangle(pad + Ui.Z(16), infoRect.Bottom + Ui.Z(12), w - Ui.Z(32), Ui.Z(8));
-            int bh = Ui.Z(38);
+            int bh = Ui.Z(40);
             btnsRect = new Rectangle(pad, ClientSize.Height - pad - bh, w, bh);
-            int w1 = Math.Min(Ui.Z(172), (w - Ui.Z(10)) / 2), w2 = Math.Min(Ui.Z(120), w - Ui.Z(10) - w1);
+            int w1 = Math.Min(Ui.Z(186), (w - Ui.Z(10)) / 2), w2 = Math.Min(Ui.Z(132), w - Ui.Z(10) - w1);
             btnMain.SetBounds(btnsRect.X, btnsRect.Y, w1, bh);
             btnPage.SetBounds(btnsRect.X + w1 + Ui.Z(10), btnsRect.Y, w2, bh);
 
             int tx = infoRect.X + Ui.Z(16);
             int tw = infoRect.Width - Ui.Z(32);
-            lbVer.SetBounds(tx, infoRect.Y + Ui.Z(13), tw, Ui.Z(20));
-            lbLatest.SetBounds(tx, infoRect.Y + Ui.Z(39), tw, Ui.Z(20));
-            int st = infoRect.Y + Ui.Z(70);
+            lbVer.SetBounds(tx, infoRect.Y + Ui.Z(14), tw, Ui.Z(28));
+            lbLatest.SetBounds(tx, infoRect.Y + Ui.Z(48), tw, Ui.Z(28));
+            int st = infoRect.Y + Ui.Z(96);
             lbState.SetBounds(tx, st, tw, infoRect.Bottom - st - Ui.Z(10));
-            lbNote.SetBounds(pad, btnsRect.Y - Ui.Z(32), w, Ui.Z(24));
+            lbNote.SetBounds(pad, btnsRect.Y - Ui.Z(38), w, Ui.Z(24));
             Invalidate();
         }
 
@@ -281,12 +281,12 @@ namespace AirPort
             using (SolidBrush b = new SolidBrush(Ui.Bg)) g.FillRectangle(b, ClientRectangle);
 
             int pad = Ui.Z(18);
-            using (Font ft = Ui.F(14.5f, true))
+            using (Font ft = Ui.F(17f, true))
             using (SolidBrush sb = new SolidBrush(Ui.Txt))
-                g.DrawString("检查更新", ft, sb, pad, Ui.Z(12));
-            using (Font fs = Ui.F(8.4f, false))
+                g.DrawString("检查更新", ft, sb, pad, Ui.Z(10));
+            using (Font fs = Ui.F(12f, false))
             using (SolidBrush sb = new SolidBrush(Ui.Sub2))
-                g.DrawString("版本检查与安装", fs, sb, pad, Ui.Z(36));
+                g.DrawString("版本检查与安装 · 下载后自动替换并重启", fs, sb, pad, Ui.Z(46));
 
             using (Font fc = Ui.F(12f, false))
             using (SolidBrush sb = new SolidBrush(Ui.Sub))
@@ -299,7 +299,7 @@ namespace AirPort
 
             Ui.FillRound(g, infoRect, Ui.Z(14), Color.White);
             Ui.StrokeRound(g, infoRect, Ui.Z(14), Ui.Line, 1f);
-            int divY = infoRect.Y + Ui.Z(68);
+            int divY = infoRect.Y + Ui.Z(86);
             using (Pen p = new Pen(Ui.Line)) g.DrawLine(p, infoRect.X + Ui.Z(16), divY, infoRect.Right - Ui.Z(16), divY);
 
             if (percent >= 0)
@@ -307,7 +307,7 @@ namespace AirPort
                 Ui.FillRound(g, progRect, Ui.Z(4), Color.FromArgb(235, 235, 240));
                 int pw = (int)(progRect.Width * (Math.Max(0, Math.Min(100, percent)) / 100f));
                 if (pw > Ui.Z(4)) Ui.FillRound(g, new Rectangle(progRect.X, progRect.Y, pw, progRect.Height), Ui.Z(4), Ui.Accent);
-                using (Font f = Ui.F(8.4f, false))
+                using (Font f = Ui.F(12f, false))
                 using (SolidBrush sb = new SolidBrush(Ui.Sub))
                     g.DrawString(Math.Max(0, percent) + "%　" + tip, f, sb, progRect.X, progRect.Bottom + Ui.Z(4));
             }
