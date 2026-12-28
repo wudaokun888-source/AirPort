@@ -168,29 +168,40 @@ namespace AirPort
                         + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "}";
             string body = dev + "|" + Seal(dev, json);
             Exception last = null;
-            foreach (string host in UpHosts)
+            // ntfy.sh 免费额度按 IP 限流，同一个 IP 短时间多发就会 429。发一次失败就丢消息太糟，
+            // 这里退避重试：0s / 5s / 12s / 25s 四轮，每轮两个镜像都试。
+            int[] waits = new int[] { 0, 5000, 12000, 25000 };
+            for (int round = 0; round < waits.Length; round++)
             {
-                try
+                if (waits[round] > 0) Thread.Sleep(waits[round]);
+                foreach (string host in UpHosts)
                 {
-                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(host + "/" + UpTopic());
-                    req.Method = "POST";
-                    req.ContentType = "text/plain; charset=utf-8";
-                    req.Timeout = 12000;
-                    req.ReadWriteTimeout = 12000;
-                    req.Proxy = null;
-                    req.Headers.Add("Title", "AirPort");
-                    req.Headers.Add("Priority", "high");
-                    req.Headers.Add("Cache", "yes");
-                    byte[] data = Encoding.UTF8.GetBytes(body);
-                    req.ContentLength = data.Length;
-                    using (Stream s = req.GetRequestStream()) s.Write(data, 0, data.Length);
-                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    try
                     {
-                        using (Stream rs = resp.GetResponseStream()) { byte[] buf = new byte[512]; rs.Read(buf, 0, buf.Length); }
-                        return;
+                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(host + "/" + UpTopic());
+                        req.Method = "POST";
+                        req.ContentType = "text/plain; charset=utf-8";
+                        req.Timeout = 12000;
+                        req.ReadWriteTimeout = 12000;
+                        req.Proxy = null;
+                        req.Headers.Add("Title", "AirPort");
+                        req.Headers.Add("Priority", "high");
+                        req.Headers.Add("Cache", "yes");
+                        byte[] data = Encoding.UTF8.GetBytes(body);
+                        req.ContentLength = data.Length;
+                        using (Stream s = req.GetRequestStream()) s.Write(data, 0, data.Length);
+                        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                        {
+                            using (Stream rs = resp.GetResponseStream()) { byte[] buf = new byte[512]; rs.Read(buf, 0, buf.Length); }
+                            return;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        last = ex;
+                        try { Core.Log("[support] send err(" + host + ") round" + round + ": " + ex.Message); } catch { }
                     }
                 }
-                catch (Exception ex) { last = ex; }
             }
             if (last != null) throw last;
         }
@@ -333,7 +344,7 @@ namespace AirPort
             FormClosed += delegate { poll.Stop(); };
             Shown += delegate { LayoutChildren(); Reload(true); };
 
-            poll.Interval = 20000;
+            poll.Interval = 30000;
             poll.Tick += delegate
             {
                 if (skipTicks > 0) { skipTicks--; return; }
@@ -431,7 +442,16 @@ namespace AirPort
                 try { Wire.Send(devCopy, "chat", body); }
                 catch (Exception ex)
                 {
-                    try { BeginInvoke(new Action(delegate { AddSys("发送失败：" + ex.Message); })); } catch { }
+                    // 网络/限流失败：把内容写回输入框，用户点一下「发送」就能重发，不用重新打字
+                    try
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            if ((input.Text ?? "").Trim().Length == 0) input.Text = body;
+                            AddSys("未送达（服务器限流或网络不通），内容已留在输入框，稍后点「发送」重试");
+                        }));
+                    }
+                    catch { }
                 }
             }));
             th.IsBackground = true;
@@ -526,7 +546,7 @@ namespace AirPort
                             lastTime = Math.Max(lastTime, m.Time);
                             added++;
                         }
-                        if (Wire.LastError.IndexOf("429") >= 0) skipTicks = 3;
+                        if (Wire.LastError.IndexOf("429") >= 0) skipTicks = 4;
                         if (added > 0) { SaveCache(); ScrollToBottom(); }
                         else Invalidate();
                     }));

@@ -27,6 +27,24 @@ namespace AirPort
         {
             if (open != null && !open.IsDisposed) { open.Activate(); return; }
             open = new UpdatePage();
+            // ShowPage 的 owner 常常是「设置」里的某个 Control，不是主窗体；CenterParent 就失效，
+            // 窗口会跑到屏幕左上角 (0,0)。这里先找出真正的主窗体，再手动居中到它身上。
+            Form host = owner as Form;
+            Control c = owner as Control;
+            if (host == null && c != null) host = c.FindForm();
+            if (host != null && !host.IsDisposed)
+            {
+                open.StartPosition = FormStartPosition.Manual;
+                open.Location = new Point(
+                    host.Left + Math.Max(0, (host.Width - open.Width) / 2),
+                    host.Top + Math.Max(0, (host.Height - open.Height) / 2));
+            }
+            else
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                open.StartPosition = FormStartPosition.Manual;
+                open.Location = new Point(wa.X + (wa.Width - open.Width) / 2, wa.Y + (wa.Height - open.Height) / 2);
+            }
             open.Show(owner);
         }
 
