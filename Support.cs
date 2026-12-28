@@ -304,7 +304,7 @@ namespace AirPort
             input.BorderStyle = BorderStyle.None;
             input.BackColor = Color.White;
             input.ForeColor = Ui.Txt;
-            input.Font = Ui.F(9.5f, false);
+            input.Font = Ui.F(11.5f, false);
             input.KeyDown += delegate(object s, KeyEventArgs e)
             {
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Send(); }
@@ -381,7 +381,7 @@ namespace AirPort
             int w = ClientSize.Width - pad * 2;
 
             closeRect = new Rectangle(ClientSize.Width - Ui.Z(50), Ui.Z(4), Ui.Z(44), Ui.Z(44));
-            cardRect = new Rectangle(pad, Ui.Z(52), w, Ui.Z(98));
+            cardRect = new Rectangle(pad, Ui.Z(52), w, Ui.Z(112));
 
             chipRow = new Rectangle(pad, cardRect.Bottom + Ui.Z(10), w, Ui.Z(30));
             int cx = pad;
@@ -407,7 +407,7 @@ namespace AirPort
 
         int ChipWidth(string s)
         {
-            using (Font f = Ui.F(8.6f, false))
+            using (Font f = Ui.F(10.5f, false))
             {
                 Size sz = TextRenderer.MeasureText(s, f, new Size(int.MaxValue, Ui.Z(30)), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
                 return sz.Width + Ui.Z(26);
@@ -563,7 +563,7 @@ namespace AirPort
         int MsgHeight(WireMsg m)
         {
             if (m.Kind == "sys") return Ui.Z(26);
-            using (Font f = Ui.F(9.6f, false))
+            using (Font f = Ui.F(11.5f, false))
             {
                 Size sz = TextRenderer.MeasureText(m.Text, f, new Size(Math.Max(Ui.Z(60), BubbleMaxW - Ui.Z(24)), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
                 return sz.Height + Ui.Z(22) + Ui.Z(14);
@@ -616,24 +616,24 @@ namespace AirPort
             }
             int tx = avr.Right + Ui.Z(12);
             int tw = cardRect.Right - Ui.Z(12) - tx;
-            using (Font fn = Ui.F(13f, true))
+            using (Font fn = Ui.F(15f, true))
             using (SolidBrush sb = new SolidBrush(Ui.Txt))
-                g.DrawString("AirPort 客服", fn, sb, new RectangleF(tx, cardRect.Y + Ui.Z(12), tw, Ui.Z(24)));
-            using (Font fs = Ui.F(8.8f, false))
+                g.DrawString("AirPort 客服", fn, sb, new RectangleF(tx, cardRect.Y + Ui.Z(14), tw, Ui.Z(26)));
+            using (Font fs = Ui.F(11f, false))
             using (SolidBrush sb = new SolidBrush(Ui.Sub))
-                g.DrawString("Rich · 人工回复，不是机器人", fs, sb, new RectangleF(tx, cardRect.Y + Ui.Z(36), tw, Ui.Z(20)));
+                g.DrawString("Rich · 人工回复，不是机器人", fs, sb, new RectangleF(tx, cardRect.Y + Ui.Z(44), tw, Ui.Z(20)));
             {
-                using (SolidBrush dot = new SolidBrush(Ui.Green)) g.FillEllipse(dot, tx, cardRect.Y + Ui.Z(61), Ui.Z(6), Ui.Z(6));
-                using (Font fs = Ui.F(8.8f, false))
+                using (SolidBrush dot = new SolidBrush(Ui.Green)) g.FillEllipse(dot, tx, cardRect.Y + Ui.Z(71), Ui.Z(6), Ui.Z(6));
+                using (Font fs = Ui.F(11f, false))
                 using (SolidBrush sb = new SolidBrush(Ui.Green))
-                    g.DrawString("在线 · 通常 10 分钟内回复", fs, sb, new RectangleF(tx + Ui.Z(11), cardRect.Y + Ui.Z(55), tw - Ui.Z(11), Ui.Z(20)));
-                using (Font fs = Ui.F(8.2f, false))
+                    g.DrawString("在线 · 通常 10 分钟内回复", fs, sb, new RectangleF(tx + Ui.Z(11), cardRect.Y + Ui.Z(65), tw - Ui.Z(11), Ui.Z(20)));
+                using (Font fs = Ui.F(10f, false))
                 using (SolidBrush sb = new SolidBrush(Ui.Sub2))
-                    g.DrawString("服务时间 每天 09:00 – 23:00，其余时间留言，次日上午回复", fs, sb, new RectangleF(tx, cardRect.Y + Ui.Z(76), tw, Ui.Z(18)));
+                    g.DrawString("服务时间 每天 09:00 – 23:00，其余时间留言，次日上午回复", fs, sb, new RectangleF(tx, cardRect.Y + Ui.Z(88), tw, Ui.Z(18)));
             }
 
             // 快捷短语
-            using (Font fc = Ui.F(8.6f, false))
+            using (Font fc = Ui.F(10.5f, false))
                 for (int i = 0; i < 3; i++)
                 {
                     Rectangle cr = chipRect[i];
@@ -657,8 +657,8 @@ namespace AirPort
             int y = msgRect.Y + Ui.Z(6) - scroll;
             if (msgs.Count == 0)
             {
-                using (Font f1 = Ui.F(10.5f, true))
-                using (Font f2 = Ui.F(8.8f, false))
+                using (Font f1 = Ui.F(13f, true))
+                using (Font f2 = Ui.F(11f, false))
                 using (SolidBrush s1 = new SolidBrush(Ui.Sub))
                 using (SolidBrush s2 = new SolidBrush(Ui.Sub2))
                 using (StringFormat sf = new StringFormat())
@@ -674,7 +674,7 @@ namespace AirPort
                 int h = MsgHeight(m);
                 if (m.Kind == "sys")
                 {
-                    using (Font f = Ui.F(8.6f, false))
+                    using (Font f = Ui.F(10.5f, false))
                     using (SolidBrush sb = new SolidBrush(Ui.Orange))
                     using (StringFormat sf = new StringFormat())
                     {
@@ -684,7 +684,7 @@ namespace AirPort
                     y += h;
                     continue;
                 }
-                using (Font f = Ui.F(9.6f, false))
+                using (Font f = Ui.F(11.5f, false))
                 {
                     int maxw = BubbleMaxW - Ui.Z(24);
                     Size sz = TextRenderer.MeasureText(m.Text, f, new Size(Math.Max(Ui.Z(60), maxw), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
@@ -725,7 +725,7 @@ namespace AirPort
             Ui.FillRound(g, inputRect, Ui.Z(23), Color.White);
             Ui.StrokeRound(g, inputRect, Ui.Z(23), Ui.Line, 1f);
             Ui.FillRound(g, sendRect, Ui.Z(23), can ? Ui.Accent : Color.FromArgb(205, 205, 210));
-            using (Font fb = Ui.F(10f, true))
+            using (Font fb = Ui.F(11.5f, true))
             using (SolidBrush sb = new SolidBrush(Color.White))
             using (StringFormat sf = new StringFormat())
             {

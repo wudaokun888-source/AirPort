@@ -261,7 +261,7 @@ namespace AirPort
             FillCountries();
             UpdatePower();
 
-            lbAbout = Mk("AirPort " + Updater.Version + " · 内置 mihomo 内核，不依赖第三方客户端\n系统代理在退出或崩溃时自动还原，不会留下断网", 8f, false, Ui.Sub2);
+            lbAbout = Mk("内置 mihomo 本地内核 · 退出还原代理", 11f, false, Ui.Sub);
             cardSet.Controls.Add(lbAbout);
         }
 

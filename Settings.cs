@@ -147,13 +147,15 @@ namespace AirPort
             lbSetTitle = Mk("设置", 16f, true, Ui.Txt);
             cardSet.Controls.Add(lbSetTitle);
 
-            lbSetSub = Mk("筛选、分流、网络、更新与诊断都在这里 · 改动即时保存", 9.0f, false, Ui.Sub);
+            lbSetSub = Mk("筛选、分流、网络、更新与诊断都在这里", 13f, false, Ui.Sub);
             cardSet.Controls.Add(lbSetSub);
 
             btnSetClose = new PillButton();
             btnSetClose.Text = "完成";
             btnSetClose.Style = PillButton.Kind.Plain;
             btnSetClose.Small = true;
+            btnSetClose.UseOwnFont = true;
+            btnSetClose.Font = Ui.F(11.5f, false);
             btnSetClose.Radius = 10f;
             btnSetClose.Click += delegate { SetPage(0); };
             cardSet.Controls.Add(btnSetClose);
@@ -165,7 +167,7 @@ namespace AirPort
             txtSearch.BorderStyle = BorderStyle.None;
             txtSearch.BackColor = Color.FromArgb(242, 242, 247);
             txtSearch.ForeColor = Ui.Txt;
-            txtSearch.Font = Ui.F(9f, false);
+            txtSearch.Font = Ui.F(11.5f, false);
             txtSearch.TextChanged += delegate { ApplySearch(); };
             boxSearch.Controls.Add(txtSearch);
 
@@ -176,6 +178,8 @@ namespace AirPort
                 b.Text = TabNames[i];
                 b.Style = PillButton.Kind.Gray;
                 b.Small = true;
+                b.UseOwnFont = true;
+                b.Font = Ui.F(11.5f, false);
                 b.Radius = 10f;
                 b.Click += delegate { SetTab(idx); };
                 cardSet.Controls.Add(b);
@@ -951,7 +955,7 @@ namespace AirPort
             int padX = Z(22), top = Z(14);
             lbSetTitle.SetBounds(padX, top, Z(180), Z(30));
             btnSetClose.SetBounds(SW - padX - Z(70), top + Z(2), Z(70), Z(32));
-            lbSetSub.SetBounds(padX, top + Z(32), Math.Max(Z(160), SW - padX * 2 - Z(310)), Z(20));
+            lbSetSub.SetBounds(padX, top + Z(34), Math.Max(Z(160), SW - padX * 2 - Z(310)), Z(22));
             boxSearch.SetBounds(SW - padX - Z(78) - Z(216), top + Z(3), Z(216), Z(30));
             txtSearch.SetBounds(Z(10), Z(6), Z(196), Z(18));
             if (!searchCueDone)
@@ -961,7 +965,7 @@ namespace AirPort
             }
 
             // 五个分区胶囊：一页一块，找东西不用上下滚
-            int tabsY = top + Z(64);
+            int tabsY = top + Z(70);
             int tgap = Z(8);
             // 六个分区胶囊等宽铺满（原来右端还塞了个「检查更新」，容易被当成第七个 tab）
             int nTab = TabNames.Length;
@@ -1052,7 +1056,7 @@ namespace AirPort
             btnSetSave.SetBounds(padX, by, Z(128), Z(38));
             btnSetReset.SetBounds(padX + Z(136), by, Z(116), Z(38));
             btnSetCheck.SetBounds(padX + Z(260), by, Z(132), Z(38));
-            if (lbAbout != null) lbAbout.SetBounds(padX + Z(408), by + Z(1), Math.Max(Z(120), SW - padX * 2 - Z(408)), Z(36));
+            if (lbAbout != null) lbAbout.SetBounds(padX + Z(408), by + Z(10), Math.Max(Z(120), SW - padX * 2 - Z(408)), Z(20));
 
             UpdateModeButtons();
             UpdateLanAddr();
