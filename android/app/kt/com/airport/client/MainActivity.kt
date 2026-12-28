@@ -1,6 +1,10 @@
 package com.airport.client
 
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -308,6 +312,12 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 val since = Prefs.rvSince(this)
                 val (msgs, last) = Wire.fetchFromSeller(dev, since)
                 if (last > since) Prefs.setRvSince(this, last)
+                // 作者在客服里回了新消息：tab 出红点 + 一条系统通知
+                val seenChat = Prefs.chatSeen(this)
+                val fresh = msgs.filter {
+                    it.kind == Wire.KIND_CHAT && it.from != "me" && it.time > seenChat
+                }
+                if (fresh.isNotEmpty() && !chatOpen) ui.post { markUnread(fresh.last().text) }
                 val evs = msgs.filter {
                     it.kind == Wire.KIND_REVOKE || it.kind == Wire.KIND_RESTORE || it.kind == Wire.KIND_GRANT
                 }.sortedBy { it.time }
@@ -323,6 +333,40 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 rvBusy.set(false)
             }
         }.start()
+    }
+
+    /** 作者有新回复：设置 tab 上点红点，再发一条系统通知（同一分钟只发一次） */
+    private fun markUnread(text: String) {
+        tabIcons.getOrNull(3)?.badge = true
+        val now = System.currentTimeMillis()
+        if (now - Prefs.chatNotifyAt(this) < 60_000L) return
+        Prefs.setChatNotifyAt(this, now)
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(
+                    NotificationChannel("chat", "作者回复", NotificationManager.IMPORTANCE_DEFAULT)
+                )
+            }
+            val body = if (text.length > 48) text.substring(0, 48) + "…" else text
+            val open = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                this, 911, open,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "chat")
+            else @Suppress("DEPRECATION") Notification.Builder(this)
+            b.setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle("AirPort 客服回复了你")
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+            nm.notify(911, b.build())
+        } catch (ignored: Throwable) {
+        }
     }
 
     override fun onPause() {
@@ -1323,6 +1367,10 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             toast("还没有节点，先去「获取」拉取")
             switchPage(2)
             return
+        }
+        if (!Prefs.isPro(this)) {
+            val left = (2 - Prefs.freeUsed(this)).coerceAtLeast(0)
+            toast("免费版单次 30 分钟 · 今日还可获取 $left 次")
         }
         val prep = VpnService.prepare(this)
         if (prep != null) startActivityForResult(prep, REQ_VPN)
@@ -4430,6 +4478,12 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
     private fun openChat(prefill: String? = null) {
         loadChatHist()
         chatOpen = true
+        Prefs.setChatSeen(this, System.currentTimeMillis())
+        tabIcons.getOrNull(3)?.badge = false
+        try {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(911)
+        } catch (ignored: Throwable) {
+        }
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(16f), dp(2f), dp(16f), dp(8f))

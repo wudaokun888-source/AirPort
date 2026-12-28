@@ -27,6 +27,13 @@ class TabIcon(ctx: Context, private val kind: Int) : View(ctx) {
             invalidate()
         }
 
+    /** 未读红点：作者在客服里回了新消息 */
+    var badge = false
+        set(v) {
+            field = v
+            invalidate()
+        }
+
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -92,6 +99,12 @@ class TabIcon(ctx: Context, private val kind: Int) : View(ctx) {
                     )
                 }
             }
+        }
+
+        if (badge) {
+            p.style = Paint.Style.FILL
+            p.color = 0xFFE5484D.toInt()
+            canvas.drawCircle(w * 0.80f, h * 0.20f, 3.1f * d, p)
         }
     }
 }

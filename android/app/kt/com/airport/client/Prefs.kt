@@ -119,6 +119,14 @@ object Prefs {
         sp(c).edit().putString("free_day", today()).putInt("free_used", 0).apply()
     }
 
+    /** 客服消息已读到哪个时间点（毫秒），比它新的作者消息才算未读 */
+    fun chatSeen(c: Context) = sp(c).getLong("chat_seen", 0L)
+    fun setChatSeen(c: Context, v: Long) = sp(c).edit().putLong("chat_seen", v).apply()
+
+    /** 上次弹「作者回复」通知的时间，同一分钟内只弹一次 */
+    fun chatNotifyAt(c: Context) = sp(c).getLong("chat_notify_at", 0L)
+    fun setChatNotifyAt(c: Context, v: Long) = sp(c).edit().putLong("chat_notify_at", v).apply()
+
     /** 免费版单次 30 分钟的计时起点（持久化，避免杀进程重连就重新计时） */
     fun freeStart(c: Context) = sp(c).getLong("free_start", 0L)
     fun setFreeStart(c: Context, v: Long) = sp(c).edit().putLong("free_start", v).apply()
