@@ -14,7 +14,7 @@ $src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Pr
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver='1.44'
+$ver='1.45'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
@@ -52,6 +52,7 @@ if ($env:AIRPORT_CERT_PFX -and (Test-Path $env:AIRPORT_CERT_PFX)) {
 } else {
     Write-Host "未设置 AIRPORT_CERT_PFX，跳过代码签名"
 }
+
 
 
 

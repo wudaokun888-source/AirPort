@@ -67,12 +67,11 @@ namespace AirPort
             using (LegalForm f = new LegalForm(false)) f.ShowDialog(owner);
         }
 
-        /// <summary>首次启动前的同意门槛；不同意就直接退出程序</summary>
+        /// <summary>每次启动都要弹一次同意门槛；不同意就直接退出程序</summary>
         static bool gateShown;
 
         public static bool Ensure(IWin32Window owner)
         {
-            if (Accepted) return true;
             if (gateShown) return true;
             gateShown = true;
             using (LegalForm f = new LegalForm(true))
@@ -104,7 +103,7 @@ namespace AirPort
             DoubleBuffered = true;
             KeyPreview = true;
             Text = Legal.Title;
-            Size = new Size(Ui.Z(gate ? 600 : 620), Ui.Z(gate ? 420 : 520));
+            Size = new Size(Ui.Z(gate ? 700 : 660), Ui.Z(gate ? 520 : 560));
 
             pane = new RichTextBox();
             pane.BorderStyle = BorderStyle.None;
@@ -223,7 +222,7 @@ namespace AirPort
 
             using (Font fs = Ui.F(8.6f, false))
             using (SolidBrush sb = new SolidBrush(Ui.Sub))
-                g.DrawString(gate ? "首次使用请先阅读并同意以下条款" : "凯迪小拉克 · AirPort " + Updater.Version, fs, sb, pad + 1, pad + Ui.Z(28));
+                g.DrawString(gate ? "使用前请阅读并同意以下条款" : "凯迪小拉克 · AirPort " + Updater.Version, fs, sb, pad + 1, pad + Ui.Z(28));
 
             using (Pen p = new Pen(Ui.Line))
                 g.DrawLine(p, pad, pad + Ui.Z(54), ClientSize.Width - pad, pad + Ui.Z(54));
@@ -305,6 +304,7 @@ namespace AirPort
         }
     }
 }
+
 
 
 
