@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -147,7 +147,7 @@ namespace AirPort
             lbSetTitle = Mk("设置", 16f, true, Ui.Txt);
             cardSet.Controls.Add(lbSetTitle);
 
-            lbSetSub = Mk("筛选、分流、网络、更新与诊断都在这里 · 改动即时保存", 9f, false, Ui.Sub);
+            lbSetSub = Mk("筛选、分流、网络、更新与诊断都在这里 · 改动即时保存", 9.0f, false, Ui.Sub);
             cardSet.Controls.Add(lbSetSub);
 
             btnSetClose = new PillButton();
@@ -181,6 +181,15 @@ namespace AirPort
                 cardSet.Controls.Add(b);
                 tabPills[i] = b;
             }
+
+            // 一级菜单右侧常驻「检查更新」：不管停在哪个分区都能直接点，不用再钻进某个分区里找
+            btnTopUpd = new PillButton();
+            btnTopUpd.Text = "检查更新";
+            btnTopUpd.Style = PillButton.Kind.Tinted;
+            btnTopUpd.Small = true;
+            btnTopUpd.Radius = 10f;
+            btnTopUpd.Click += delegate { CheckUpdateClicked(); };
+            cardSet.Controls.Add(btnTopUpd);
 
             secPanel = new Card();
             secPanel.Radius = 14f;
@@ -419,7 +428,7 @@ namespace AirPort
                   delegate { return set.AutoTune; }, delegate(bool v) { SetAutoTune(v); },
                   "自动 推荐 阈值 间隔 抖动 误判 握手 调参");
 
-            lbAutoTune = Mk("", 8.5f, false, Ui.Sub);
+            lbAutoTune = Mk("", 8.0f, false, Ui.Sub);
             AddCustom(0, "自动参数说明", 28, delegate(int x, int y, int w)
             {
                 lbAutoTune.SetBounds(x, y, w, Z(22));
@@ -439,7 +448,7 @@ namespace AirPort
             btnModeRule = ModePill("规则分流");
             btnModeGlobal = ModePill("全局代理");
             btnModeDirect = ModePill("全部直连");
-            lbModeHint = Mk("规则分流：国内直连、国外走节点，日常用这个", 8.5f, false, Ui.Sub);
+            lbModeHint = Mk("规则分流：国内直连、国外走节点，日常用这个", 8.0f, false, Ui.Sub);
             AddCustom(1, "代理模式", 56, delegate(int x, int y, int w)
             {
                 int pw = Math.Max(70, (w - 16) / 3);
@@ -550,7 +559,7 @@ namespace AirPort
 
             btnSMMode1 = ModeStylePill("最快优先");
             btnSMMode2 = ModeStylePill("故障转移");
-            lbSwitchHint = Mk("最快优先：速度掉下来就换更快的；故障转移：只在当前节点彻底不通时才换", 8f, false, Ui.Sub);
+            lbSwitchHint = Mk("最快优先：速度掉下来就换更快的；故障转移：只在当前节点彻底不通时才换", 9.0f, false, Ui.Sub);
             btnSMMode1.Click += delegate { SetSwitchMode("fast"); };
             btnSMMode2.Click += delegate { SetSwitchMode("failover"); };
             AddCustom(3, "切换策略", 56, delegate(int x, int y, int w)
@@ -685,7 +694,7 @@ namespace AirPort
                 btnImpCfg.SetBounds(x + bw + Z(8), y + Z(40), bw, Z(32));
             }, "诊断 日志 目录 导出 导入 配置 备份", btnDiag, btnLogDir, btnExpCfg, btnImpCfg);
 
-            lbKernel = Mk("", 8.5f, false, Ui.Sub);
+            lbKernel = Mk("", 8.0f, false, Ui.Sub);
             AddCustom(4, "内核状态", 92, delegate(int x, int y, int w)
             {
                 lbKernel.SetBounds(x, y, w, Z(90));
@@ -699,8 +708,8 @@ namespace AirPort
             btnCheckUpd.Radius = 10f;
             btnCheckUpd.Click += delegate { CheckUpdateClicked(); };
 
-            lbVerUpd = Mk("当前 " + Updater.Version + "（电脑端）", 8.5f, false, Ui.Sub);
-            lbUpdHint = Mk("手动点左边按钮查；勾上自动检查后每次启动都会静默查一次", 8.5f, false, Ui.Sub2);
+            lbVerUpd = Mk("当前 " + Updater.Version + "（电脑端）", 8.0f, false, Ui.Sub);
+            lbUpdHint = Mk("手动点左边按钮查；勾上自动检查后每次启动都会静默查一次", 8.0f, false, Ui.Sub2);
             AddSw(3, "启动后自动检查更新", true, delegate { return set.AutoCheckUpdate; }, delegate(bool v) { set.AutoCheckUpdate = v; }, "更新 自动 检查 新版本 升级");
 
             AddCustom(3, "版本与更新", 66, delegate(int x, int y, int w)
@@ -716,6 +725,7 @@ namespace AirPort
         // ---------------- 检查更新 ----------------
         Label lbVerUpd, lbUpdHint;
         PillButton btnCheckUpd;
+        PillButton btnTopUpd;
         bool checkingUpdate = false;
 
         bool updatingNow = false;
@@ -743,8 +753,7 @@ namespace AirPort
                         {
                             Core.Log("检查更新失败：" + why);
                             lbVerUpd.Text = "检查失败：" + why;
-                            if (MessageBox.Show(this, "检查更新失败：" + why + "\n\n要打开发布页手动看看吗？",
-                                    "AirPort 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                            if (AlertBox.Confirm(this, "检查更新失败：" + why + "\n\n要打开发布页手动看看吗？", "检查更新", "打开", "稍后"))
                             {
                                 try { System.Diagnostics.Process.Start(Updater.PageUrl); } catch { }
                             }
@@ -807,8 +816,7 @@ namespace AirPort
                             }
                             Core.Log("下载新版本失败：" + why);
                             lbVerUpd.Text = "下载失败：" + why;
-                            if (MessageBox.Show(this, "下载失败：" + why + "\n\n要打开发布页手动下载吗？",
-                                    "AirPort 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                            if (AlertBox.Confirm(this, "下载失败：" + why + "\n\n要打开发布页手动下载吗？", "下载更新", "打开", "稍后"))
                             {
                                 try { System.Diagnostics.Process.Start(Updater.PageUrl); } catch { }
                             }
@@ -818,8 +826,7 @@ namespace AirPort
                         if (!Updater.InstallAndRestart(file, out err))
                         {
                             lbVerUpd.Text = "更新失败：" + err;
-                            MessageBox.Show(this, "替换程序失败：" + err + "\n\n新版本已经下到：" + file + "\n可以手动拷过去覆盖。",
-                                "AirPort 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            AlertBox.Show(this, "替换程序失败：" + err + "\n\n新版本已经下到：" + file + "\n可以手动拷过去覆盖。", "更新失败", AlertBox.Kind.Warn);
                             return;
                         }
                         Core.Log("准备重启完成更新到 " + v);
@@ -971,16 +978,21 @@ namespace AirPort
             txtSearch.SetBounds(Z(10), Z(6), Z(196), Z(18));
             if (!searchCueDone)
             {
-                SetCue(txtSearch, "搜索设置项（延迟 / DNS / 托盘…）");
+                SetCue(txtSearch, "搜索设置项…");
                 searchCueDone = true;
             }
 
             // 五个分区胶囊：一页一块，找东西不用上下滚
             int tabsY = top + Z(64);
             int tgap = Z(8);
-            int tw = (SW - padX * 2 - tgap * 4) / 5;
+            int updW = Z(96);
+            int tw = (SW - padX * 2 - tgap * 5 - updW) / 5;
+            // 取整余数补给「检查更新」，让整组右端与左侧 padX 对齐，不贴卡片圆角
+            int updW2 = SW - padX * 2 - tgap * 5 - 5 * tw;
             for (int i = 0; i < tabPills.Length; i++)
                 tabPills[i].SetBounds(padX + i * (tw + tgap), tabsY, tw, Z(32));
+            if (btnTopUpd != null)
+                btnTopUpd.SetBounds(padX + 5 * tw + tgap * 5, tabsY, updW2, Z(32));
 
             int by = SH - Z(48);
             int py = tabsY + Z(42);
@@ -1357,7 +1369,7 @@ namespace AirPort
             t.SetBounds(Z(20), Z(16), Z(520), Z(26));
             f.Controls.Add(t);
 
-            Label sub = Mk("同 Wi-Fi 下照这 8 步做即可", 8.5f, false, Ui.Sub);
+            Label sub = Mk("同 Wi-Fi 下照这 8 步做即可", 8.0f, false, Ui.Sub);
             sub.SetBounds(Z(20), Z(44), Z(520), Z(18));
             f.Controls.Add(sub);
 

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -35,7 +35,7 @@ namespace AirPort
             spark = new Spark();
             cardHero.Controls.Add(spark);
 
-            lbSparkCap = Mk("最近 80 秒实时速度", 8.5f, false, Ui.Sub2);
+            lbSparkCap = Mk("最近 60 秒实时速度", 9f, false, Ui.Sub2);
             cardHero.Controls.Add(lbSparkCap);
 
             cardS1 = new Card(); cardS1.Radius = 14f; cardS1.UseShadow = false;
@@ -43,9 +43,9 @@ namespace AirPort
             cardS3 = new Card(); cardS3.Radius = 14f; cardS3.UseShadow = false;
             Controls.Add(cardS1); Controls.Add(cardS2); Controls.Add(cardS3);
 
-            lbS1Cap = Mk("当前延迟", 8.5f, false, Ui.Sub); lbS1Val = Mk("未连接", 18f, true, Ui.Sub2);
-            lbS2Cap = Mk("已连接时长", 8.5f, false, Ui.Sub); lbS2Val = Mk("未连接", 18f, true, Ui.Sub2);
-            lbS3Cap = Mk("可用节点", 8.5f, false, Ui.Sub); lbS3Val = Mk("0", 18f, true, Ui.Txt);
+            lbS1Cap = Mk("当前延迟", 8.0f, false, Ui.Sub); lbS1Val = Mk("未连接", 18f, true, Ui.Sub2);
+            lbS2Cap = Mk("已连接时长", 8.0f, false, Ui.Sub); lbS2Val = Mk("未连接", 18f, true, Ui.Sub2);
+            lbS3Cap = Mk("可用节点", 8.0f, false, Ui.Sub); lbS3Val = Mk("0", 18f, true, Ui.Txt);
             cardS1.Controls.Add(lbS1Cap); cardS1.Controls.Add(lbS1Val);
             cardS2.Controls.Add(lbS2Cap); cardS2.Controls.Add(lbS2Val);
             cardS3.Controls.Add(lbS3Cap); cardS3.Controls.Add(lbS3Val);
@@ -83,7 +83,7 @@ namespace AirPort
             lbInvTitle = Mk("节点清单", 15f, true, Ui.Txt);
             cardInv.Controls.Add(lbInvTitle);
 
-            lbInvHint = Mk("双击任意节点即可切换；点表头按钮调整排序", 8.5f, false, Ui.Sub);
+            lbInvHint = Mk("双击任意节点即可切换；点表头按钮调整排序", 8.0f, false, Ui.Sub);
             cardInv.Controls.Add(lbInvHint);
 
             btnInvSpeed = new PillButton(); btnInvSpeed.Text = "按速度排序"; btnInvSpeed.Style = PillButton.Kind.Tinted; btnInvSpeed.Small = true; btnInvSpeed.Radius = 9f;

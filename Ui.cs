@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -14,7 +14,7 @@ namespace AirPort
         public static readonly Color Bg = Color.FromArgb(242, 242, 247);      // systemGroupedBackground
         public static readonly Color CardBg = Color.White;
         public static readonly Color Line = Color.FromArgb(229, 229, 234);    // separator
-        public static readonly Color Txt = Color.FromArgb(28, 28, 30);
+        public static readonly Color Txt = Color.FromArgb(0, 0, 0);          // label（iOS 纯黑）
         public static readonly Color Sub = Color.FromArgb(142, 142, 147);
         public static readonly Color Sub2 = Color.FromArgb(174, 174, 178);
         public static readonly Color Accent = Color.FromArgb(0, 122, 255);    // systemBlue
@@ -23,7 +23,7 @@ namespace AirPort
         public static readonly Color Red = Color.FromArgb(255, 59, 48);
         public static readonly Color Fill1 = Color.FromArgb(120, 120, 128);
 
-        public static readonly string FontCN = "Microsoft YaHei UI";
+        public static readonly string FontCN = "Segoe UI";   // 拉丁字母走 Segoe UI，中文由系统自动回退
 
         // ---------------- 高 DPI 缩放 ----------------
         // 整个界面用的是手工像素坐标，所以这里统一给一个缩放系数 K：
@@ -69,6 +69,9 @@ namespace AirPort
 
         public static Font F(float size, bool bold)
         {
+            // 小字号统一上浮：原来正文 8~9.5pt 在大卡片里偏小，读起来发费劲
+            if (size <= 9.2f) size *= 1.12f;
+            else if (size <= 10.2f) size *= 1.06f;
             return new Font(FontCN, size * K, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point);
         }
 
@@ -229,7 +232,7 @@ namespace AirPort
     {
         public float[] Values = new float[0];
         public Color Line = Color.FromArgb(0, 122, 255);
-        public string Caption = "最近 80 秒实时速度";
+        public string Caption = "最近 60 秒实时速度";
 
         public Spark()
         {
@@ -251,8 +254,9 @@ namespace AirPort
             if (cw < 8 || ch < 8) return;
 
             if (Caption != null && Caption.Length > 0)
-                Ui.Text(g, Caption, Ui.F(8f, false), Ui.Sub2, padL, 9f);
+                Ui.Text(g, Caption, Ui.F(9f, false), Ui.Sub2, padL, 8f);
 
+            if (Values != null && Values.Length >= 2)
             using (Pen grid = new Pen(Color.FromArgb(18, 60, 60, 67), 1f))
             {
                 g.DrawLine(grid, padL, padT + ch * 0.02f, padL + cw, padT + ch * 0.02f);
@@ -262,7 +266,7 @@ namespace AirPort
 
             if (Values == null || Values.Length < 2)
             {
-                Ui.TextCenter(g, "连接后显示实时速度曲线", Ui.F(8.5f, false), Color.FromArgb(198, 198, 203),
+                Ui.TextCenter(g, "连接后显示实时速度曲线", Ui.F(9f, false), Color.FromArgb(198, 198, 203),
                     new RectangleF(padL, padT, cw, ch));
                 return;
             }
@@ -470,6 +474,7 @@ namespace AirPort
         public bool Small = false;
         public bool Big = false;
         public bool UseOwnFont = false;   // true：用控件自己的 Font，不再按 Kind 强制字号
+        public float TextShiftY = 0f;     // 文字整体下移的像素数（侧栏导航用它把字压到视觉中心）
         public float Progress = -1f;   // 0~1：进度（文字百分比 + 边框进度环）
         public bool Busy = false;      // 进度环：沿边框按进度顺时针填充，红 → 绿
         float shownP = 0f;             // 平滑后的显示进度
@@ -576,15 +581,16 @@ namespace AirPort
             }
             else if (kind == Kind.Tinted)
             {
-                fill = Ui.Lerp(Color.FromArgb(233, 242, 255), Color.FromArgb(220, 234, 252), hover * 0.8f);
-                fill = Ui.Lerp(fill, Color.FromArgb(205, 224, 250), press * 0.8f);
+                fill = Ui.Lerp(Color.FromArgb(219, 234, 254), Color.FromArgb(206, 225, 251), hover * 0.85f);
+                fill = Ui.Lerp(fill, Color.FromArgb(191, 216, 249), press * 0.85f);
                 text = Ui.Accent;
             }
             else if (kind == Kind.Gray)
             {
-                fill = Ui.Lerp(Color.FromArgb(255, 255, 255), Color.FromArgb(244, 244, 247), hover * 0.9f);
-                fill = Ui.Lerp(fill, Color.FromArgb(233, 233, 238), press * 0.9f);
-                text = Ui.Txt;
+                // iOS 的 gray 按钮：systemGray6 填充、无描边，与 Tinted 蓝胶囊成对出现时像分段控件
+                fill = Ui.Lerp(Color.FromArgb(242, 242, 247), Color.FromArgb(232, 232, 238), hover * 0.9f);
+                fill = Ui.Lerp(fill, Color.FromArgb(223, 223, 230), press * 0.85f);
+                text = Color.FromArgb(60, 60, 67);   // secondaryLabel
             }
             else if (kind == Kind.Danger)
             {
@@ -594,17 +600,17 @@ namespace AirPort
             }
             else if (kind == Kind.Nav)
             {
-                // 未选中：浅灰色块，文字深一点，比原来的透明底好看也更好点
-                fill = Ui.Lerp(Color.FromArgb(244, 245, 248), Color.FromArgb(234, 236, 241), hover * 0.9f);
-                fill = Ui.Lerp(fill, Color.FromArgb(224, 227, 233), press * 0.9f);
+                // 未选中：透明底，只在悬停/按下时铺一层很淡的灰（macOS 侧栏的做法）
+                int ha = (int)(hover * 26 + press * 34);
+                fill = Color.FromArgb(Math.Min(90, ha), 0, 0, 0);
                 text = Color.FromArgb(58, 62, 70);
             }
             else if (kind == Kind.NavOn)
             {
-                // 选中：整块高亮蓝，白字
-                fill = Ui.Lerp(Ui.Accent, Color.FromArgb(0, 104, 224), hover * 0.5f);
-                fill = Ui.Lerp(fill, Color.FromArgb(0, 92, 200), press * 0.5f);
-                text = Color.White;
+                // 选中：淡蓝底 + 系统蓝文字，不再是整块高亮蓝（太重、像网页）
+                fill = Ui.Lerp(Color.FromArgb(226, 238, 255), Color.FromArgb(213, 230, 253), hover * 0.9f);
+                fill = Ui.Lerp(fill, Color.FromArgb(200, 222, 250), press * 0.9f);
+                text = Ui.Accent;
             }
             else
             {
@@ -612,17 +618,14 @@ namespace AirPort
                 text = Ui.Accent;
             }
 
-            if (!Enabled) { fill = Ui.Lerp(fill, Color.White, 0.55f); text = Color.FromArgb(120, text); }
+            // 禁用态：iOS 的做法是灰底灰字，而不是把蓝底冲淡成浅蓝
+            if (!Enabled) { fill = Color.FromArgb(242, 242, 247); text = Color.FromArgb(174, 174, 178); }
 
             if (fill.A > 0) Ui.FillRound(g, r, rad, fill);
-            if (kind == Kind.Gray)
-            {
-                // 上方 1px 高光 + 细边，显得干净
-                Ui.StrokeRound(g, r, rad, Color.FromArgb(Enabled ? 210 : 230, 210, 210, 215), 1f);
-            }
 
-            Font f = UseOwnFont ? Font : (Big ? Ui.F(12.5f, true) : (Small ? Ui.F(9f, false) : Ui.F(9.5f, kind == Kind.Primary || kind == Kind.NavOn)));
-            Ui.TextCenter(g, Text, f, text, r);
+            Font f = UseOwnFont ? Font : (Big ? Ui.F(12.5f, true) : (Small ? Ui.F(9f, false) : (kind == Kind.Nav || kind == Kind.NavOn ? Ui.F(10.5f, kind == Kind.NavOn) : Ui.F(9.5f, kind == Kind.Primary))));
+            RectangleF tr = TextShiftY == 0f ? r : new RectangleF(r.X, r.Y + TextShiftY, r.Width, r.Height);
+            Ui.TextCenter(g, Text, f, text, tr);
 
             // 边框进度环：从正上方起顺时针按进度填充，颜色随进度由红渐变到绿
             if (Busy || shownP > 0.002f)
@@ -869,19 +872,22 @@ namespace AirPort
             Ui.Smooth(g);
             using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
 
-            float pad = 1.5f;
-            RectangleF track = new RectangleF(pad, pad, Width - pad * 2, Height - pad * 2);
+            // iOS 开关几何：轨道 51x31，圆钮直径 = 轨道高 - 5，四周留 2.5px 绿边。
+            // 以前圆钮只比轨道小 4px、又带 1px 外扩阴影，缩到小尺寸时白色会压到轨道边缘上，
+            // 看上去像开关被「挡住」了半截，所以这里把边距加厚并让阴影完全收在钮内。
+            float pad = 2f;
+            RectangleF track = new RectangleF(pad, pad, Math.Max(4f, Width - pad * 2), Math.Max(4f, Height - pad * 2));
             float rad = track.Height / 2f;
             Color off = Ui.Lerp(Color.FromArgb(233, 233, 235), Color.FromArgb(220, 220, 224), hover * 0.8f);
             Color trackColor = Ui.Lerp(off, Ui.Lerp(Ui.Green, Color.FromArgb(48, 185, 82), hover * 0.35f), t);
             Ui.FillRound(g, track, rad, trackColor);
 
-            float knob = track.Height - 4f;
-            float x = track.X + 2f + (track.Width - knob - 4f) * t;
-            RectangleF kr = new RectangleF(x, track.Y + 2f, knob, knob);
-            // 轻微投影
-            using (SolidBrush sh = new SolidBrush(Color.FromArgb(26, 0, 0, 0)))
-                g.FillEllipse(sh, kr.X, kr.Y + 1.2f, kr.Width, kr.Height);
+            float knob = Math.Max(6f, track.Height - 5f);
+            float x = track.X + 2.5f + Math.Max(0f, track.Width - knob - 5f) * t;
+            RectangleF kr = new RectangleF(x, track.Y + (track.Height - knob) / 2f, knob, knob);
+            // 轻微投影：整体缩在钮内，不会在轨道外面留白边
+            using (SolidBrush sh = new SolidBrush(Color.FromArgb(30, 0, 0, 0)))
+                g.FillEllipse(sh, kr.X + 0.8f, kr.Y + 1.2f, kr.Width - 1.6f, kr.Height - 1.6f);
             using (SolidBrush wb = new SolidBrush(Color.White))
                 g.FillEllipse(wb, kr);
         }
@@ -1070,7 +1076,7 @@ namespace AirPort
         void DrawPct(Graphics g, float filled)
         {
             if (string.IsNullOrEmpty(PctText) || Height < 14) return;
-            using (Font f = Ui.F(8.5f, true))
+            using (Font f = Ui.F(9f, true))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
@@ -1213,24 +1219,28 @@ namespace AirPort
                 return;
             }
 
-            Font fName = Ui.F(10f, true);
-            Font fRegion = Ui.F(11.5f, true);
-            Font fSub = Ui.F(8.5f, false);
-            Font fSpeed = Ui.F(11f, true);
-            Font fUnit = Ui.F(8f, false);
-            Font fCity = Ui.F(9.5f, false);
+            Font fName = Ui.F(9.5f, true);
+            Font fRegion = Ui.F(10.5f, true);
+            Font fSub = Ui.F(9f, false);
+            Font fSpeed = Ui.F(10.5f, true);
+            Font fUnit = Ui.F(9f, false);
+            Font fCity = Ui.F(9f, false);
 
             for (int i = 0; i < rows.Count; i++)
             {
                 int y = i * RowHeight - scroll;
                 if (y > Height || y + RowHeight < 0) continue;
                 Row r = rows[i];
-                RectangleF rowRect = new RectangleF(2, y + 2, Width - 6, RowHeight - 4);
+                RectangleF rowRect = new RectangleF(8, y + 2, Width - 16, RowHeight - 4);
 
                 // 出现动画：每行稍作延迟
                 float rowT = appearT * 1.4f - i * 0.05f;
                 rowT = Math.Max(0f, Math.Min(1f, rowT));
                 int alpha = (int)(255 * Ui.EaseOut(rowT));
+                // 行间发丝线（iOS 列表分隔线）：只在两条真实节点之间画，距左 28、距右 14
+                if (i > 0 && !r.Auto && !rows[i - 1].Auto)
+                    using (Pen sep = new Pen(Color.FromArgb((int)(210 * rowT), 205, 205, 211), 1f))
+                        g.DrawLine(sep, 28, y + 0.5f, Width - 14, y + 0.5f);
 
                 if (r.Auto)
                 {
