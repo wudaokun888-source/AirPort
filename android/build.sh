@@ -32,7 +32,7 @@ $BT/aapt2 link -o $B/base.apk \
   -A $APP/assets \
   --java $B/gen \
   --min-sdk-version 24 --target-sdk-version 35 \
-  --version-code 1058 --version-name 1.0.58 \
+  --version-code 1059 --version-name 1.0.59 \
   --auto-add-overlay
 
 echo "== 3. 编译 R.java =="

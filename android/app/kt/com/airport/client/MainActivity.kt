@@ -209,6 +209,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         checkRevoke()
         runAutoTasks()
         syncKeepAwake()
+        resumeInstallIfGranted()
         if (AirportService.active) {
             if (Prefs.floatSpeed(this) && NetFloat.canFloat(this) && !NetFloat.showing()) NetFloat.show(this)
         } else if (NetFloat.showing() && !inFloatPage) {
@@ -2600,6 +2601,11 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     /** 后台线程用它判断要不要停 */
     @Volatile
     private var dlCancel = false
+    /** 已下好、等着装的包；用户去系统设置开权限回来时靠它接着装，不重复下载 */
+    private var pendingApk: java.io.File? = null
+    private var pendingApkPage: String = ""
+    /** 因为缺「安装未知应用」权限被打断的动作，授权回来后自动接着做 */
+    private var pendingAfterGrant: (() -> Unit)? = null
 
     private fun pageSettings(): View {
         val col = LinearLayout(this)
@@ -3133,12 +3139,17 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                     return@runOnUiThread
                 }
                 line.text = "发现新版本 v" + got.version + "（当前 " + vn + "）"
+                val ready = cachedApk(got.version, got.apkSize)
                 cardDlg(
                     title = "发现新版本",
-                    sub = "AirPort " + got.version + " · 可直接在应用内更新",
+                    sub = if (ready != null) "AirPort " + got.version + " · 安装包已下载（" + mb(ready.length()) + " MB），直接安装即可"
+                    else "AirPort " + got.version + " · 可直接在应用内更新",
                     content = verRow(vn, got.version),
-                    primaryText = "下载并安装",
-                    onPrimary = { downloadApk(got.apkUrl, got.pageUrl, got.version) },
+                    primaryText = if (ready != null) "立即安装" else "下载并安装",
+                    onPrimary = {
+                        if (ready != null) askInstall(ready, got.pageUrl)
+                        else downloadApk(got.apkUrl, got.pageUrl, got.version, got.apkSize)
+                    },
                     secondText = "打开发布页",
                     onSecond = { openUrl(got.pageUrl) },
                     cancelText = "稍后"
@@ -3147,8 +3158,81 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }.apply { isDaemon = true }.start()
     }
 
+    /** 安卓 8 起装外部包要先授权「安装未知应用」，没授权时安卓会在最后一步打断流程 */
+    private fun needsUnknownSource(): Boolean =
+        android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()
+
+    /** 安装包存放目录：应用外部私有目录，卸载才清，安卓 10+ 无需存储权限 */
+    private fun apkDir(): java.io.File = java.io.File(getExternalFilesDir(null), "apk").apply { mkdirs() }
+
+    /**
+     * 找已经下好的包：大小必须和 release 里登记的字节数完全一致才算完整，
+     * 避免把上次中断留下的半截文件当成品去装。
+     */
+    private fun cachedApk(version: String, expectSize: Long): java.io.File? {
+        val f = java.io.File(apkDir(), "AirPort-" + version + ".apk")
+        if (!f.exists()) return null
+        val len = f.length()
+        if (expectSize > 0 && len != expectSize) {
+            f.delete()
+            return null
+        }
+        if (len < 1048576L) {
+            f.delete()
+            return null
+        }
+        return f
+    }
+
+    /** 引导去开「安装未知应用」；开完回来 onResume 会自动接着装 */
+    private fun askUnknownSource(apk: java.io.File?, pageUrl: String) {
+        cardDlg(
+            title = "先允许安装应用",
+            sub = "系统权限 · 只需一次",
+            content = cardText("系统还没允许 AirPort 安装应用。打开开关后返回 AirPort，会自动接着安装，不用重新下载。"),
+            primaryText = "去开启",
+            onPrimary = {
+                try {
+                    startActivity(
+                        Intent(
+                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + packageName)
+                        )
+                    )
+                } catch (ignored: Throwable) {
+                    toast("请到系统设置里允许 AirPort 安装应用")
+                }
+            },
+            cancelText = "取消"
+        )
+    }
+
+    /** 用户从系统设置回来：权限已开就继续刚才被打断的安装 / 下载 */
+    private fun resumeInstallIfGranted() {
+        if (needsUnknownSource()) return
+        val f = pendingApk
+        if (f != null) {
+            pendingApk = null
+            val page = pendingApkPage
+            if (f.exists()) {
+                ui.postDelayed({
+                    if (isFinishing || isDestroyed) return@postDelayed
+                    askInstall(f, page)
+                }, 400)
+            }
+        }
+        val next = pendingAfterGrant
+        if (next != null) {
+            pendingAfterGrant = null
+            ui.postDelayed({
+                if (isFinishing || isDestroyed) return@postDelayed
+                next()
+            }, 400)
+        }
+    }
+
     /** 程序内下载安装包：自己拉流、就在界面上显示进度，下载完直接拉起系统安装器 */
-    private fun downloadApk(apkUrl: String?, pageUrl: String, version: String) {
+    private fun downloadApk(apkUrl: String?, pageUrl: String, version: String, expectSize: Long = 0L) {
         if (apkUrl == null || apkUrl.isEmpty()) {
             toast("这个版本没有安装包资产，去发布页下载")
             openUrl(pageUrl)
@@ -3156,6 +3240,18 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
         if (downloading) {
             toast("正在下载，等这次下完")
+            return
+        }
+        // 上次已经下好了、只是没装成（比如权限被打断、装完没点确定）：直接复用，不再下一次
+        val have = cachedApk(version, expectSize)
+        if (have != null) {
+            askInstall(have, pageUrl)
+            return
+        }
+        // 先要权限再下载：这样下载完能一口气装完，不会最后一步被打断、白下一次
+        if (needsUnknownSource()) {
+            pendingAfterGrant = { downloadApk(apkUrl, pageUrl, version, expectSize) }
+            askUnknownSource(null, pageUrl)
             return
         }
         downloading = true
@@ -3201,12 +3297,15 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             if (Updater.mirror.isNotEmpty()) urls.add(Updater.mirror + "/" + path)
             for (h in Updater.HOSTS) if (h.isNotEmpty()) urls.add(h + "/" + path)
             urls.add(path)
-            val dir = java.io.File(getExternalFilesDir(null), "apk").apply { mkdirs() }
+            val dir = apkDir()
             val out = java.io.File(dir, "AirPort-" + version + ".apk")
+            // 先落到 .part，整包下完再改名：中途断掉不会留下一个看着像成品的半截包
+            val part = java.io.File(dir, "AirPort-" + version + ".apk.part")
+            part.delete()
             var ok = false
             var err = "连接不上下载地址"
             try {
-                ok = Updater.download(urls, out, { p, msg -> ui(p, msg) }, { dlCancel })
+                ok = Updater.download(urls, part, { p, msg -> ui(p, msg) }, { dlCancel })
                 if (!ok && !dlCancel) err = "所有下载出口都没下完整"
             } catch (t: Throwable) {
                 err = if (dlCancel) "已取消" else (t.message ?: "网络中断").take(40)
@@ -3222,9 +3321,31 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                     return@runningOnUi
                 }
                 if (!ok) {
+                    try {
+                        part.delete()
+                    } catch (ignored: Throwable) {
+                    }
                     toast("下载失败：" + err)
                     openUrl(pageUrl)
                     return@runningOnUi
+                }
+                // 整包到手才改名为正式文件，之后无论装没装成都能直接复用
+                val renamed = try {
+                    out.delete()
+                    part.renameTo(out)
+                } catch (ignored: Throwable) {
+                    false
+                }
+                if (!renamed) {
+                    toast("安装包保存失败，请重试")
+                    return@runningOnUi
+                }
+                // 旧版本的包留着占地方，顺手清掉
+                try {
+                    dir.listFiles()?.forEach { f ->
+                        if (f.name != out.name && f.name.endsWith(".apk", true)) f.delete()
+                    }
+                } catch (ignored: Throwable) {
                 }
                 askInstall(out, pageUrl)
             }
@@ -3238,8 +3359,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     /** 下载完先问一句再装，装不了就把原因说清楚 */
     private fun askInstall(f: java.io.File, pageUrl: String) {
         cardDlg(
-            title = "安装包已下载",
-            sub = mb(f.length()) + " MB · 已完成",
+            title = "安装包已就绪",
+            sub = mb(f.length()) + " MB · 已下载，不会重新下载",
             content = cardText("安装时如果系统提示「未知来源」或「风险应用」，选允许继续即可。"),
             primaryText = "立即安装",
             onPrimary = { installApkFile(f, pageUrl) },
@@ -3249,26 +3370,11 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private fun installApkFile(f: java.io.File, pageUrl: String) {
         try {
-            if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-                cardDlg(
-                    title = "先允许安装应用",
-                    sub = "系统权限",
-                    content = cardText("系统还没允许 AirPort 安装应用。打开这个开关后，回来再点一次「立即安装」即可。"),
-                    primaryText = "去开启",
-                    onPrimary = {
-                        try {
-                            startActivity(
-                                Intent(
-                                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                    Uri.parse("package:" + packageName)
-                                )
-                            )
-                        } catch (ignored: Throwable) {
-                            toast("请到系统设置里允许 AirPort 安装应用")
-                        }
-                    },
-                    cancelText = "取消"
-                )
+            if (needsUnknownSource()) {
+                // 记住这个包：用户去开权限、回到 App 后自动接着装，安装包不用重下
+                pendingApk = f
+                pendingApkPage = pageUrl
+                askUnknownSource(f, pageUrl)
                 return
             }
             val uri = Uri.parse("content://" + ApkProvider.AUTHORITY + "/" + f.name)

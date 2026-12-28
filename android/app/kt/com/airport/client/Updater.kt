@@ -28,7 +28,7 @@ object Updater {
     @Volatile
     var mirror = ""
 
-    class Info(val version: String, val apkUrl: String?, val pageUrl: String)
+    class Info(val version: String, val apkUrl: String?, val pageUrl: String, val apkSize: Long = 0L)
 
     private fun via(h: String, u: String): String = if (h.isEmpty()) u else h + "/" + u
 
@@ -66,6 +66,7 @@ object Updater {
             if (ver.isEmpty()) continue
             if (bestVersion.isNotEmpty() && !isNewer(ver, bestVersion)) continue
             var apk: String? = null
+            var apkSize = 0L
             val assets = o.optJSONArray("assets")
             if (assets != null) {
                 for (k in 0 until assets.length()) {
@@ -74,12 +75,13 @@ object Updater {
                     val u = a.optString("browser_download_url", "")
                     if (u.isNotEmpty()) {
                         apk = via(h, u)
+                        apkSize = a.optLong("size", 0L)
                         break
                     }
                 }
             }
             bestVersion = ver
-            best = Info(ver, apk, o.optString("html_url", PAGE))
+            best = Info(ver, apk, o.optString("html_url", PAGE), apkSize)
         }
         return best
     }
