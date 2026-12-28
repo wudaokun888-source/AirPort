@@ -4257,6 +4257,18 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
 
     private fun chatStoreKey() = "hist_" + Prefs.deviceCode(this)
 
+    /** 文本里二进制垃圾占比过高就判为不可显示，直接丢弃（老版本留下的乱码气泡） */
+    private fun readableText(s: String): Boolean {
+        if (s.isEmpty()) return false
+        var bad = 0
+        for (ch in s) {
+            val c = ch.code
+            if (c < 0x20 && ch != '\n' && ch != '\t') bad++
+            else if (ch == '\uFFFD' || c in 0xE000..0xF8FF) bad++
+        }
+        return bad * 10 <= s.length
+    }
+
     private fun loadChatHist() {
         chatMsgs.clear()
         val raw = getSharedPreferences("chat", Context.MODE_PRIVATE).getString(chatStoreKey(), "") ?: ""
@@ -4265,6 +4277,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             val arr = org.json.JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                if (!readableText(o.optString("m"))) continue
                 val id = o.optString("id")
                 var t = o.optLong("t")
                 // 老数据里作者回复存的是秒，统一成毫秒，否则排序会跑到最上面
