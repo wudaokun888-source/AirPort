@@ -20,6 +20,8 @@ object Wire {
     private const val UP_HOST = "https://ntfy.sh"
     /** 下行（作者→客户）：浏览器可以跨域发布的环境，网页商家端才能回消息 */
     private const val DN_HOST = "https://ntfy.envs.net"
+    /** 下行读两个镜像：任一可用即可，避免单个实例限流(429)就把消息吞掉 */
+    private val DN_HOSTS = arrayOf("https://ntfy.envs.net", "https://ntfy.sh")
     private const val SKEY = "AirPort-2026-Kaidy-Lac"
     private const val UP_SALT = "apx-up-2026"
 
@@ -145,8 +147,10 @@ object Wire {
     fun fetchFromSeller(device: String, sinceSec: Long): Pair<List<Msg>, Long> {
         var last = sinceSec
         val out = ArrayList<Msg>()
+        val seen = HashSet<String>()
+        for (host in DN_HOSTS) {
         try {
-            val txt = http("GET", "$DN_HOST/" + dnTopic(device) + "/json?poll=1&since=" + sinceSec, null, 12000)
+            val txt = http("GET", "$host/" + dnTopic(device) + "/json?poll=1&since=" + sinceSec, null, 12000)
             for (line in txt.split("\n")) {
                 val s = line.trim()
                 if (s.isEmpty()) continue
@@ -172,9 +176,11 @@ object Wire {
                 }
                 val body = jo.optString("m", "")
                 if (body.isEmpty() || !readable(body)) continue
+                val mid = o.optString("id", time.toString())
+                if (!seen.add(mid)) continue
                 out.add(
                     Msg(
-                        o.optString("id", time.toString()),
+                        mid,
                         time,
                         jo.optString("k", KIND_CHAT),
                         jo.optString("d", device),
@@ -185,7 +191,8 @@ object Wire {
                 )
             }
         } catch (e: Exception) {
-            // 网络不通时静默，页面稍后再试
+            // 单个镜像不通就换下一个，页面稍后再试
+        }
         }
         return Pair(out, last)
     }

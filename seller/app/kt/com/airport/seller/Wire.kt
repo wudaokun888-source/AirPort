@@ -18,6 +18,8 @@ object Wire {
 
     private const val UP_HOST = "https://ntfy.sh"
     private const val DN_HOST = "https://ntfy.envs.net"
+    /** 两个镜像都发一遍：任一成功后客户 App 双读都能收到，避免单点限流(429)导致撤销失效 */
+    private val DN_HOSTS = arrayOf("https://ntfy.envs.net", "https://ntfy.sh")
     private const val SKEY = "AirPort-2026-Kaidy-Lac"
     private const val UP_SALT = "apx-up-2026"
 
@@ -205,7 +207,7 @@ object Wire {
     }
 
     /** 商家端：给某个设备回消息（下行 topic） */
-    fun sendToBuyer(device: String, kind: String, text: String): Boolean = try {
+    fun sendToBuyer(device: String, kind: String, text: String): Boolean {
         val body = JSONObject()
             .put("k", kind)
             .put("d", device)
@@ -214,7 +216,18 @@ object Wire {
             .put("t", System.currentTimeMillis())
             .toString()
         val sealed = seal(device, body)
-        val c = URL("$DN_HOST/" + dnTopic(device)).openConnection() as HttpURLConnection
+        var ok = false
+        for (host in DN_HOSTS) {
+            for (attempt in 0..1) {
+                if (post(host, device, kind, sealed)) { ok = true; break }
+                try { Thread.sleep(900) } catch (ignored: InterruptedException) {}
+            }
+        }
+        return ok
+    }
+
+    private fun post(host: String, device: String, kind: String, sealed: String): Boolean = try {
+        val c = URL("$host/" + dnTopic(device)).openConnection() as HttpURLConnection
         c.requestMethod = "POST"
         c.connectTimeout = 12000
         c.readTimeout = 12000
