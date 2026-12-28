@@ -16,7 +16,10 @@ import android.util.Base64
  */
 object Wire {
 
+    /** 上行主镜像：客户端默认也发这里，商家端必须首先读它 */
     private const val UP_HOST = "https://ntfy.sh"
+    /** 上行备用镜像：客户端 ntfy.sh 发不出去时会落到这里，所以商家端也要读 */
+    private val UP_HOSTS = arrayOf("https://ntfy.sh", "https://ntfy.envs.net")
     private const val DN_HOST = "https://ntfy.envs.net"
     /** 两个镜像都发一遍：任一成功后客户 App 双读都能收到，避免单点限流(429)导致撤销失效 */
     private val DN_HOSTS = arrayOf("https://ntfy.envs.net", "https://ntfy.sh")
@@ -164,8 +167,11 @@ object Wire {
     fun fetchBuyerBox(sinceSec: Long): Pair<List<Msg>, Long> {
         var last = sinceSec
         val out = ArrayList<Msg>()
+        // 客户端可能从 ntfy.sh 发，也可能退到 envs.net 发：两个都读，按内容去重，避免重复气泡
+        val seen = HashSet<String>()
+        for (host in UP_HOSTS) {
         try {
-            val txt = http("GET", "$UP_HOST/" + upTopic() + "/json?poll=1&since=" + sinceSec, null, 15000)
+            val txt = http("GET", "$host/" + upTopic() + "/json?poll=1&since=" + sinceSec, null, 15000)
             for (line in txt.split("\n")) {
                 val s = line.trim()
                 if (s.isEmpty()) continue
@@ -190,19 +196,25 @@ object Wire {
                 } catch (e: Exception) {
                     continue
                 }
+                val kindName = body.optString("k", KIND_CHAT)
+                val text = body.optString("m", "")
+                val stamp = body.optLong("t", time)
+                if (!seen.add(dev + "|" + kindName + "|" + text + "|" + stamp)) continue
                 out.add(
                     Msg(
                         o.optString("id", time.toString()),
-                        body.optLong("t", time),
-                        body.optString("k", KIND_CHAT),
+                        stamp,
+                        kindName,
                         dev,
-                        body.optString("m", ""),
+                        text,
                         body.optString("n", "")
                     )
                 )
             }
         } catch (e: Exception) {
         }
+        }
+        out.sortBy { it.time }
         return Pair(out, last)
     }
 
@@ -216,14 +228,15 @@ object Wire {
             .put("t", System.currentTimeMillis())
             .toString()
         val sealed = seal(device, body)
-        var ok = false
+        // 同一个 topic 只发一条：先 ntfy.sh，失败再退到 envs.net。
+        // 以前两个镜像都发，客户端两个镜像都读，同一句话会出现两遍，用户会以为消息重复。
         for (host in DN_HOSTS) {
             for (attempt in 0..1) {
-                if (post(host, device, kind, sealed)) { ok = true; break }
-                try { Thread.sleep(900) } catch (ignored: InterruptedException) {}
+                if (post(host, device, kind, sealed)) return true
+                try { Thread.sleep(700) } catch (ignored: InterruptedException) {}
             }
         }
-        return ok
+        return false
     }
 
     private fun post(host: String, device: String, kind: String, sealed: String): Boolean = try {

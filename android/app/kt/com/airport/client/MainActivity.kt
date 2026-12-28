@@ -2383,7 +2383,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         tipCard.addView(tips)
         c.addView(gap(tipCard, 8f))
 
-        val about = tv("AirPort · 免费节点自动筛选工具　作者 凯迪小拉克", 11, SUB)
+        val about = tv("AirPort · 免费节点自动筛选工具　作者 Rich", 11, SUB)
         about.gravity = Gravity.CENTER
         c.addView(gap(about, 10f))
     }
@@ -2952,7 +2952,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val info = LinearLayout(this)
         info.orientation = LinearLayout.VERTICAL
         info.addView(tv("AirPort 客服", 17, TXT, true))
-        info.addView(tv("凯迪小拉克 · 人工回复，不是机器人", 12, SUB))
+        info.addView(tv("Rich · 人工回复，不是机器人", 12, SUB))
         val ilp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         ilp.leftMargin = dp(12f)
         head.addView(info, ilp)
@@ -3138,7 +3138,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         val title = tv("免责声明与用户协议", 17, 0xFF101822.toInt(), true)
         root.addView(title)
         val tip = tv(
-            if (gate) "使用前请阅读并同意以下条款" else "凯迪小拉克 · AirPort " + appVer(),
+            if (gate) "使用前请阅读并同意以下条款" else "Rich · AirPort " + appVer(),
             11, 0xFF8A8F98.toInt()
         )
         tip.setPadding(0, dp(4f), 0, dp(10f))

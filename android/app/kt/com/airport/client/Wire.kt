@@ -18,6 +18,8 @@ object Wire {
 
     /** 上行（客户→作者）：ntfy.sh 允许安卓直连发布 */
     private const val UP_HOST = "https://ntfy.sh"
+    /** 主镜像不通时的备用上行镜像（商家端两个镜像都会读） */
+    private const val UP_FALLBACK = "https://ntfy.envs.net"
     /** 下行（作者→客户）：浏览器可以跨域发布的环境，网页商家端才能回消息 */
     private const val DN_HOST = "https://ntfy.envs.net"
     /** 下行读两个镜像：任一可用即可，避免单个实例限流(429)就把消息吞掉 */
@@ -102,8 +104,8 @@ object Wire {
         return txt
     }
 
-    /** 发一条消息到上行 topic（客户 → 作者） */
-    fun sendToSeller(device: String, kind: String, text: String, model: String = ""): Boolean = try {
+    /** 发一条消息到上行 topic（客户 → 作者）。主镜像 ntfy.sh 发不出去再退到 envs.net */
+    tailrec fun sendToSeller(device: String, kind: String, text: String, model: String = "", host: String = UP_HOST): Boolean = try {
         val body = JSONObject()
             .put("k", kind)
             .put("d", device)
@@ -113,7 +115,7 @@ object Wire {
             .toString()
         // 明文设备码前缀：商家端据此知道用什么密钥解，正文仍是密文
         val sealed = device.uppercase() + "|" + seal(device, body)
-        val c = URL("$UP_HOST/" + upTopic()).openConnection() as HttpURLConnection
+        val c = URL("$host/" + upTopic()).openConnection() as HttpURLConnection
         c.requestMethod = "POST"
         c.connectTimeout = 12000
         c.readTimeout = 12000
@@ -127,9 +129,11 @@ object Wire {
         val ok = c.responseCode in 200..299
         c.inputStream?.close()
         c.disconnect()
-        ok
+        if (ok) true
+        else if (host == UP_HOST) sendToSeller(device, kind, text, model, UP_FALLBACK)
+        else false
     } catch (e: Exception) {
-        false
+        if (host == UP_HOST) sendToSeller(device, kind, text, model, UP_FALLBACK) else false
     }
 
     /** 判断解出来的文本是否是可正常显示的文本（丢掉二进制垃圾） */
@@ -177,7 +181,8 @@ object Wire {
                 val body = jo.optString("m", "")
                 if (body.isEmpty() || !readable(body)) continue
                 val mid = o.optString("id", time.toString())
-                if (!seen.add(mid)) continue
+                val key = jo.optString("k", "") + "|" + body + "|" + time
+                if (!seen.add(mid) || !seen.add(key)) continue
                 out.add(
                     Msg(
                         mid,
