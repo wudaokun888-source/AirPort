@@ -1264,7 +1264,8 @@ class SellerActivity : Activity() {
                 listOf(
                     Triple("确认开通", false) {
                         push(dev, Wire.KIND_GRANT, "{\"u\":" + until + ",\"p\":\"" + name.substringBefore(" ·") + "\"}")
-                        toast("已开通，等对方 App 自动生效")
+                        recordManual(dev, price)
+                        toast("已开通 " + name + "，并记一笔 ¥" + money(price))
                     },
                     Triple("取消", true) {}
                 )
