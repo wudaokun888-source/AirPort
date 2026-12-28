@@ -40,7 +40,8 @@ namespace AirPort
         public const int FreeFetchesPerDay = 2;
         public const int FreeProxyMinutes = 30;
 
-        public static string DayKey = "";
+        // 默认就是今天：界面在 Vip.Load() 之前就会读 FetchLeft，DayKey 为空会被当成"跨天"而把当天已用次数清零
+        public static string DayKey = DateTime.Now.ToString("yyyyMMdd");
         public static int FetchCount = 0;
         public static long ProxyStartMs = 0;
 
@@ -229,8 +230,9 @@ namespace AirPort
                 }
                 if (Until > 0 && Until <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) Until = 0;
                 if (Until == 0) Plan = "";
+                try { Core.Log("[vip] load ok day=" + DayKey + " fetches=" + FetchCount + " until=" + Until); } catch { }
             }
-            catch { }
+            catch (Exception ex) { try { Core.Log("[vip] 会员状态读取失败: " + ex.Message); } catch { } }
         }
 
         public static void Save()
