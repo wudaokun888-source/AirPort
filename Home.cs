@@ -80,7 +80,7 @@ namespace AirPort
             cardInv.Visible = false;
             Controls.Add(cardInv);
 
-            lbInvTitle = Mk("节点清单", 15f, true, Ui.Txt);
+            lbInvTitle = Mk("节点清单", 12f, true, Ui.Txt);
             cardInv.Controls.Add(lbInvTitle);
 
             lbInvHint = Mk("双击任意节点即可切换；点表头按钮调整排序", 8.0f, false, Ui.Sub);

@@ -1348,7 +1348,7 @@ namespace AirPort
             f.BackColor = Color.White;
             f.Font = Ui.F(9.5f, false);
 
-            Label t = Mk("让手机 / 车机共用这台电脑的代理", 13f, true, Ui.Txt);
+            Label t = Mk("让手机 / 车机共用这台电脑的代理", 11f, true, Ui.Txt);
             t.SetBounds(Z(20), Z(16), Z(520), Z(26));
             f.Controls.Add(t);
 

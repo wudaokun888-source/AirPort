@@ -216,7 +216,7 @@ namespace AirPort
             int pad = Ui.Z(26);
             using (SolidBrush b = new SolidBrush(Color.White)) g.FillRectangle(b, ClientRectangle);
 
-            using (Font ft = Ui.F(13f, true))
+            using (Font ft = Ui.F(12f, true))
             using (SolidBrush sb = new SolidBrush(Ui.Txt))
                 g.DrawString(Legal.Title, ft, sb, pad, pad - Ui.Z(4));
 

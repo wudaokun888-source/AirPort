@@ -55,8 +55,8 @@ namespace AirPort
             btnH = Ui.Z(36);
             btnW = Ui.Z(92);
             fTitle = Ui.F(12f, true);
-            fBody = Ui.F(10.2f, false);
-            fBtn = Ui.F(9.8f, true);
+            fBody = Ui.F(9.5f, false);
+            fBtn = Ui.F(9.5f, true);
 
             int innerMax = Ui.Z(400);
             float textW = innerMax;

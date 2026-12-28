@@ -320,7 +320,7 @@ namespace AirPort
             cardList = new Card(); cardList.Radius = 16f;
             Controls.Add(cardList);
 
-            lbListCount = Mk("可用节点", 12f, true, Ui.Txt);
+            lbListCount = Mk("可用节点", 11f, true, Ui.Txt);
             cardList.Controls.Add(lbListCount);
 
             lbListHint = Mk("双击节点可手动切换", 9.0f, false, Ui.Sub);
@@ -3555,7 +3555,7 @@ namespace AirPort
                 Label t = new Label();
                 t.AutoSize = false;
                 t.Text = "卸载 AirPort";
-                t.Font = Ui.F(14f, true);
+                t.Font = Ui.F(12f, true);
                 t.ForeColor = Ui.Txt;
                 t.BackColor = Ui.Bg;
                 t.SetBounds(Ui.Z(26), Ui.Z(22), Ui.Z(400), Ui.Z(26));
@@ -3956,6 +3956,5 @@ namespace AirPort
     }
 
 }
-
 
 

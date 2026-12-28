@@ -623,7 +623,7 @@ namespace AirPort
 
             if (fill.A > 0) Ui.FillRound(g, r, rad, fill);
 
-            Font f = UseOwnFont ? Font : (Big ? Ui.F(12.5f, true) : (Small ? Ui.F(9f, false) : (kind == Kind.Nav || kind == Kind.NavOn ? Ui.F(10.5f, kind == Kind.NavOn) : Ui.F(9.5f, kind == Kind.Primary))));
+            Font f = UseOwnFont ? Font : (Big ? Ui.F(12f, true) : (Small ? Ui.F(9f, false) : (kind == Kind.Nav || kind == Kind.NavOn ? Ui.F(10.5f, kind == Kind.NavOn) : Ui.F(9.5f, kind == Kind.Primary))));
             RectangleF tr = TextShiftY == 0f ? r : new RectangleF(r.X, r.Y + TextShiftY, r.Width, r.Height);
             Ui.TextCenter(g, Text, f, text, tr);
 

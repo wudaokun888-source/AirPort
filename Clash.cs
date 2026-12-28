@@ -64,7 +64,7 @@ namespace AirPort
             logoNav.Image = LogoBitmap(96);
             cardNav.Controls.Add(logoNav);
 
-            lbBrand = Mk("AirPort", 14f, true, Ui.Txt);
+            lbBrand = Mk("AirPort", 13f, true, Ui.Txt);
             cardNav.Controls.Add(lbBrand);
 
             lbNavCap = Mk("免费节点 · 自动筛选", 9.0f, false, Ui.Sub2);
@@ -149,7 +149,7 @@ namespace AirPort
             cardFetch = new Card(); cardFetch.Radius = 16f;
             Controls.Add(cardFetch);
 
-            lbFetchTitle = Mk("获取节点", 13f, true, Ui.Txt);
+            lbFetchTitle = Mk("获取节点", 12f, true, Ui.Txt);
             cardFetch.Controls.Add(lbFetchTitle);
 
             btnFetchBig = new PillButton();
@@ -168,7 +168,7 @@ namespace AirPort
             cardFetch.Controls.Add(lbFetchStat);
 
             // 获取进度百分比（大号，跟进度条并排）
-            lbFetchPct = Mk("0%", 15f, true, Ui.Txt);
+            lbFetchPct = Mk("0%", 13f, true, Ui.Txt);
             lbFetchPct.TextAlign = ContentAlignment.MiddleRight;
             Controls.Add(lbFetchPct);
 
@@ -176,7 +176,7 @@ namespace AirPort
             cardSrc = new Card(); cardSrc.Radius = 16f;
             Controls.Add(cardSrc);
 
-            lbSrcT = Mk("自定义订阅源", 12f, true, Ui.Txt);
+            lbSrcT = Mk("自定义订阅源", 11f, true, Ui.Txt);
             cardSrc.Controls.Add(lbSrcT);
 
             lbSrcNote2 = Mk("一行一个 Clash 订阅地址，会和内置 16 个源一起抓取；留空则只用内置源", 8.0f, false, Ui.Sub);
@@ -212,7 +212,7 @@ namespace AirPort
             cardSub = new Card(); cardSub.Radius = 16f;
             Controls.Add(cardSub);
 
-            lbSubTitle = Mk("手机订阅链接", 12f, true, Ui.Txt);
+            lbSubTitle = Mk("手机订阅链接", 11f, true, Ui.Txt);
             cardSub.Controls.Add(lbSubTitle);
 
             fieldSub = new FieldBox();
@@ -1137,9 +1137,9 @@ namespace AirPort
                 spark.SetBounds(sx, Z(94), sw2, Z(74));
                 // 「下载测速」收成右侧小胶囊，左边留给测速结果；大数字只显示实时速度
                 int sbw = Math.Min(Z(104), sw2);
-                btnSpeedTest.SetBounds(sx + sw2 - sbw, Z(178), sbw, Z(30));
+                btnSpeedTest.SetBounds(sx + sw2 - sbw, Z(174), sbw, Z(30));
                 btnSpeedTest.BringToFront();
-                lbSpeedRes.SetBounds(sx, Z(178), Math.Max(Z(60), sw2 - sbw - Z(10)), Z(30));
+                lbSpeedRes.SetBounds(sx, Z(174), Math.Max(Z(60), sw2 - sbw - Z(10)), Z(30));
                 lbSpeedRes.BringToFront();
 
                 int gap = Z(12);
