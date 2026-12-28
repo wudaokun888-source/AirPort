@@ -10,11 +10,11 @@ $refs = @('System.dll','System.Core.dll','System.Windows.Forms.dll','System.Draw
         ForEach-Object { "/r:$fw\$_" }
 
 # MakeIcon.cs 是单独生成 app.ico 的小工具，自带 Main，不能一起编进主程序
-$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs','FloatSpeed.cs','MenuPopup.cs','AlertBox.cs','Legal.cs','Support.cs','SupportSettings.cs','UpdatePage.cs') |
+$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs','FloatSpeed.cs','MenuPopup.cs','AlertBox.cs','Legal.cs','Support.cs','SupportSettings.cs','UpdatePage.cs','Vip.cs','VipPage.cs') |
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver='1.55'
+$ver='1.56'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
@@ -35,6 +35,10 @@ $res = @()
 $gz = Join-Path $here 'mihomo.exe.gz'
 if (Test-Path $gz) { $res = @("/resource:$gz,mihomo.exe.gz") }
 else { Write-Host "警告：未找到 mihomo.exe.gz，产物将不含内核" }
+# 收款码编进 exe：会员页要显示的固定收款码，外部文件丢了也不影响
+$qr = Join-Path $here 'pay_qr.png'
+if (Test-Path $qr) { $res += "/resource:$qr,AirPort.pay_qr.png" }
+else { Write-Host "警告：未找到 pay_qr.png，会员页会没有收款码" }
 
 $out = Join-Path $here 'AirPort.exe'
 & $csc /nologo /target:winexe /platform:anycpu /optimize+ "/win32icon:$here\app.ico" "/out:$out" @res @refs @src

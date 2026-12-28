@@ -1,0 +1,374 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace AirPort
+{
+    // ---------------- 会员页：状态 / 两档套餐 / 收款码付款 / 激活码 ----------------
+    public partial class MainForm
+    {
+        Card cardVipStatus, cardVipQr, cardVipBuy, cardVipAct;
+        Label lbVipTitle, lbVipState, lbVipDev, lbQrCap, lbVipAmt, lbVipAmtCap;
+        Label lbBuyCap, lbPlanNote, lbTxnCap, lbTxnHint, lbActCap, lbActHint;
+        PillButton btnVipCopy, btnPlanYear, btnPlanLife, btnTxn, btnAct;
+        PictureBox picQr;
+        FieldBox fieldTxn, fieldCode;
+        TextBox txtTxn, txtCode;
+        System.Windows.Forms.Timer vipTimer;
+        bool vipPolling;
+        bool planYear = true;
+
+        void BuildVipPage()
+        {
+            cardVipStatus = new Card(); cardVipStatus.Radius = 16f;
+            Controls.Add(cardVipStatus);
+            lbVipTitle = Mk("会员中心", 12f, true, Ui.Txt);
+            cardVipStatus.Controls.Add(lbVipTitle);
+            lbVipState = Mk("免费版", 9.5f, false, Ui.Txt);
+            cardVipStatus.Controls.Add(lbVipState);
+            lbVipDev = Mk("设备码 —", 9f, false, Ui.Sub);
+            cardVipStatus.Controls.Add(lbVipDev);
+            btnVipCopy = new PillButton();
+            btnVipCopy.Text = "复制设备码";
+            btnVipCopy.Style = PillButton.Kind.Tinted;
+            btnVipCopy.Radius = 11f;
+            btnVipCopy.Small = true;
+            btnVipCopy.Click += delegate
+            {
+                try { Clipboard.SetText(Vip.DeviceCode); ShowToast("设备码已复制：" + Vip.DeviceCode, Ui.Green); }
+                catch { ShowToast("设备码 " + Vip.DeviceCode, Ui.Txt); }
+            };
+            cardVipStatus.Controls.Add(btnVipCopy);
+
+            // ---- 左：收款码 ----
+            cardVipQr = new Card(); cardVipQr.Radius = 16f;
+            Controls.Add(cardVipQr);
+            lbQrCap = Mk("微信扫码付款", 9.5f, true, Ui.Txt);
+            cardVipQr.Controls.Add(lbQrCap);
+            picQr = new PictureBox();
+            picQr.SizeMode = PictureBoxSizeMode.Zoom;
+            picQr.BackColor = Color.White;
+            Image img = Vip.QrImage();
+            if (img != null) picQr.Image = img;
+            cardVipQr.Controls.Add(picQr);
+            lbVipAmt = Mk("¥19.9", 22f, true, Ui.Accent);
+            lbVipAmt.TextAlign = ContentAlignment.MiddleCenter;
+            cardVipQr.Controls.Add(lbVipAmt);
+            lbVipAmtCap = Mk("年会员 · 365 天", 9f, false, Ui.Sub);
+            lbVipAmtCap.TextAlign = ContentAlignment.MiddleCenter;
+            cardVipQr.Controls.Add(lbVipAmtCap);
+
+            // ---- 右：套餐 + 交易单号 ----
+            cardVipBuy = new Card(); cardVipBuy.Radius = 16f;
+            Controls.Add(cardVipBuy);
+            lbBuyCap = Mk("选择套餐", 9.5f, true, Ui.Txt);
+            cardVipBuy.Controls.Add(lbBuyCap);
+
+            btnPlanYear = PlanButton("年会员　¥19.9");
+            btnPlanYear.Click += delegate { SelectPlan(true); };
+            cardVipBuy.Controls.Add(btnPlanYear);
+
+            btnPlanLife = PlanButton("终身会员　¥49.9");
+            btnPlanLife.Click += delegate { SelectPlan(false); };
+            cardVipBuy.Controls.Add(btnPlanLife);
+
+            lbPlanNote = Mk("年会员 ¥19.9 · 自开通起 365 天", 9f, false, Ui.Sub);
+            cardVipBuy.Controls.Add(lbPlanNote);
+
+            lbTxnCap = Mk("付款后提交交易单号", 9.5f, true, Ui.Txt);
+            cardVipBuy.Controls.Add(lbTxnCap);
+
+            fieldTxn = new FieldBox();
+            cardVipBuy.Controls.Add(fieldTxn);
+            txtTxn = new TextBox();
+            txtTxn.BorderStyle = BorderStyle.None;
+            txtTxn.BackColor = Color.FromArgb(242, 242, 247);
+            txtTxn.ForeColor = Ui.Txt;
+            txtTxn.Font = Ui.F(9.5f, false);
+            fieldTxn.Controls.Add(txtTxn);
+
+            btnTxn = new PillButton();
+            btnTxn.Text = "已付款 · 通知作者";
+            btnTxn.Style = PillButton.Kind.Primary;
+            btnTxn.Radius = 12f;
+            btnTxn.UseOwnFont = true;
+            btnTxn.Font = Ui.F(9.5f, true);
+            btnTxn.Click += delegate { SubmitPay(); };
+            cardVipBuy.Controls.Add(btnTxn);
+
+            lbTxnHint = Mk("微信支付凭证里的交易单号，核对到账后自动开通，通常几分钟。", 8.5f, false, Ui.Sub);
+            cardVipBuy.Controls.Add(lbTxnHint);
+
+            // ---- 底部：激活码 ----
+            cardVipAct = new Card(); cardVipAct.Radius = 16f;
+            Controls.Add(cardVipAct);
+            lbActCap = Mk("已有激活码", 9.5f, true, Ui.Txt);
+            cardVipAct.Controls.Add(lbActCap);
+
+            fieldCode = new FieldBox();
+            cardVipAct.Controls.Add(fieldCode);
+            txtCode = new TextBox();
+            txtCode.BorderStyle = BorderStyle.None;
+            txtCode.BackColor = Color.FromArgb(242, 242, 247);
+            txtCode.ForeColor = Ui.Txt;
+            txtCode.Font = Ui.F(9.5f, false);
+            txtCode.TextChanged += delegate { AutoFillCode(); };
+            fieldCode.Controls.Add(txtCode);
+
+            btnAct = new PillButton();
+            btnAct.Text = "激活会员";
+            btnAct.Style = PillButton.Kind.Gray;
+            btnAct.Radius = 12f;
+            btnAct.UseOwnFont = true;
+            btnAct.Font = Ui.F(9.5f, true);
+            btnAct.Click += delegate { ActivateCode(); };
+            cardVipAct.Controls.Add(btnAct);
+
+            lbActHint = Mk("粘贴收到的激活码，格式 0000-XXXX-XXXX-XXXX，前后带说明文字也能识别。", 8.5f, false, Ui.Sub);
+            cardVipAct.Controls.Add(lbActHint);
+
+            vipTimer = new System.Windows.Forms.Timer();
+            vipTimer.Interval = 20000;
+            vipTimer.Tick += delegate { VipPoll(); };
+
+            SetCue(txtTxn, "粘贴微信交易单号");
+            SetCue(txtCode, "0000-XXXX-XXXX-XXXX");
+
+            SelectPlan(true);
+            ApplyVipToUI();
+        }
+
+        PillButton PlanButton(string text)
+        {
+            PillButton b = new PillButton();
+            b.Text = text;
+            b.Style = PillButton.Kind.Tinted;
+            b.Radius = 13f;
+            b.UseOwnFont = true;
+            b.Font = Ui.F(11f, true);
+            return b;
+        }
+
+        void SelectPlan(bool year)
+        {
+            planYear = year;
+            if (btnPlanYear == null || btnPlanLife == null) return;
+            btnPlanYear.Style = year ? PillButton.Kind.Primary : PillButton.Kind.Tinted;
+            btnPlanLife.Style = year ? PillButton.Kind.Tinted : PillButton.Kind.Primary;
+            btnPlanYear.Invalidate();
+            btnPlanLife.Invalidate();
+            if (lbVipAmt != null)
+                lbVipAmt.Text = year ? "¥19.9" : "¥49.9";
+            if (lbVipAmtCap != null)
+                lbVipAmtCap.Text = year ? "年会员 · 365 天" : "终身会员 · 永久有效";
+            if (lbPlanNote != null)
+                lbPlanNote.Text = year ? "年会员 ¥19.9 · 自开通起 365 天" : "终身会员 ¥49.9 · 一次买断，永久有效";
+        }
+
+        void ApplyVipToUI()
+        {
+            if (lbVipState == null) return;
+            lbVipState.Text = Vip.StateLine();
+            lbVipState.ForeColor = Vip.IsVip ? Ui.Green : Ui.Txt;
+            lbVipDev.Text = "设备码 " + Vip.DeviceCode;
+            if (Vip.IsVip)
+            {
+                btnAct.Text = "已开通";
+                lbActHint.Text = "当前已是" + Vip.Plan + "，有效期至 " + Vip.FmtDate(Vip.Until) + "。";
+            }
+            else
+            {
+                btnAct.Text = "激活会员";
+                lbActHint.Text = "粘贴收到的激活码，格式 0000-XXXX-XXXX-XXXX，前后带说明文字也能识别。";
+            }
+            lbVipDev.Invalidate();
+        }
+
+        void AutoFillCode()
+        {
+            if (txtCode == null) return;
+            string raw = txtCode.Text;
+            if (raw == null || raw.Length < 16) return;
+            string norm = Vip.Normalize(raw);
+            if (norm.Length != 16) return;
+            string pretty = Vip.Fmt(norm);
+            if (raw != pretty)
+            {
+                int pos = txtCode.SelectionStart;
+                txtCode.Text = pretty;
+                txtCode.SelectionStart = Math.Min(pretty.Length, Math.Max(0, pos + 1));
+            }
+        }
+
+        void SubmitPay()
+        {
+            string txn = txtTxn == null ? "" : txtTxn.Text.Trim();
+            if (txn.Length < 6)
+            {
+                ShowToast("请先填微信交易单号（在微信支付凭证里）", Ui.Orange);
+                if (txtTxn != null) txtTxn.Focus();
+                return;
+            }
+            string planName = planYear ? Vip.NameYear : Vip.NameLife;
+            double price = planYear ? Vip.PriceYear : Vip.PriceLife;
+            string dev = Vip.DeviceCode;
+            string text = "电脑端购会员 · " + planName + " ¥" + price.ToString("0.0")
+                        + "（Windows）\n设备码 " + dev + "\n微信交易单号 " + txn;
+            Vip.LastPayTxn = txn;
+            Vip.Save();
+            btnTxn.Enabled = false;
+            btnTxn.Text = "正在发送…";
+            Thread th = new Thread(new ThreadStart(delegate
+            {
+                bool ok = false;
+                try { Wire.Send(dev, "pay", text, "\"p\":\"" + planName + "\",\"a\":" + price.ToString("0.0") + ",\"os\":\"windows\""); ok = true; }
+                catch (Exception ex) { try { Core.Log("[vip] 付款通知发送失败: " + ex.Message); } catch { } }
+                Safe(delegate
+                {
+                    btnTxn.Enabled = true;
+                    btnTxn.Text = "已付款 · 通知作者";
+                    if (ok)
+                    {
+                        ShowToast("已通知作者，核对到账后自动为你开通", Ui.Green);
+                        lbTxnHint.Text = "已提交 " + planName + " ¥" + price.ToString("0.0") + " · 交易单号 " + txn + "，开通后本页状态会自动更新。";
+                    }
+                    else
+                    {
+                        ShowToast("发送失败，请稍后重试或到「客服」里说一声", Ui.Red);
+                    }
+                });
+            }));
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        void ActivateCode()
+        {
+            string raw = txtCode == null ? "" : txtCode.Text;
+            string norm = Vip.Normalize(raw);
+            if (norm.Length != 16)
+            {
+                ShowToast("激活码是 16 位，检查一下有没有漏字符", Ui.Orange);
+                return;
+            }
+            long until = Vip.Verify(norm);
+            if (until <= 0)
+            {
+                ShowToast("激活码无效或不属于本机（设备码 " + Vip.DeviceCode + "）", Ui.Red);
+                return;
+            }
+            if (Vip.RevokedAt > 0 && until <= Vip.RevokedAt)
+            {
+                ShowToast("这枚激活码已被作者收回，无法使用", Ui.Red);
+                return;
+            }
+            string plan = until >= Vip.Lifetime ? Vip.NameLife : Vip.NameYear;
+            Vip.SetGrant(plan, until);
+            ApplyVipToUI();
+            ShowToast(until >= Vip.Lifetime ? "已开通终身会员" : "开通成功，有效期至 " + Vip.FmtDate(until), Ui.Green);
+            // 回执给作者：商家端收到 use 即自动记账，同一枚码只报一次
+            string dev = Vip.DeviceCode;
+            string pretty = Vip.Fmt(norm);
+            string key = dev + "|" + pretty;
+            if (Vip.LastUseCode != key)
+            {
+                double price = until >= Vip.Lifetime ? Vip.PriceLife : Vip.PriceYear;
+                Thread th = new Thread(new ThreadStart(delegate
+                {
+                    try
+                    {
+                        Wire.Send(dev, "use", pretty, "\"p\":\"" + plan + "\",\"a\":" + price.ToString("0.0") + ",\"os\":\"windows\"");
+                        Vip.LastUseCode = key;
+                        Vip.Save();
+                    }
+                    catch (Exception ex) { try { Core.Log("[vip] 激活回执发送失败: " + ex.Message); } catch { } }
+                }));
+                th.IsBackground = true;
+                th.Start();
+            }
+        }
+
+        void VipPoll()
+        {
+            if (vipPolling) return;
+            vipPolling = true;
+            string dev = Vip.DeviceCode;
+            Thread th = new Thread(new ThreadStart(delegate
+            {
+                List<WireMsg> got = null;
+                try { got = Wire.Fetch(dev, 6); }
+                catch { }
+                Safe(delegate
+                {
+                    vipPolling = false;
+                    if (got != null && Vip.ApplyMessages(got))
+                    {
+                        ApplyVipToUI();
+                        ShowToast(Vip.IsVip ? "会员已开通：" + Vip.StateLine() : "会员授权已变更", Vip.IsVip ? Ui.Green : Ui.Orange);
+                    }
+                });
+            }));
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        void LayoutVip(int x0, int cw, int h)
+        {
+            // BuildClash 里 FillCountries 会先触发一次 LayoutAll，那时会员页还没建出来
+            if (cardVipStatus == null) return;
+            // 状态卡
+            cardVipStatus.SetBounds(x0, Z(44), cw, Z(96));
+            lbVipTitle.SetBounds(Z(18), Z(12), Z(200), Z(22));
+            lbVipState.SetBounds(Z(18), Z(38), Math.Max(Z(120), cw - Z(36) - Z(120)), Z(20));
+            lbVipDev.SetBounds(Z(18), Z(62), Math.Max(Z(120), cw - Z(36) - Z(120)), Z(18));
+            btnVipCopy.SetBounds(cw - Z(18) - Z(104), Z(50), Z(104), Z(30));
+
+            // 左：收款码
+            int qw = Math.Min(Z(232), Math.Max(Z(200), cw / 3));
+            int qy = Z(152), qh = Z(300);
+            cardVipQr.SetBounds(x0, qy, qw, qh);
+            lbQrCap.SetBounds(Z(16), Z(12), qw - Z(32), Z(20));
+            int side = Math.Min(Z(176), qw - Z(48));
+            picQr.SetBounds((qw - side) / 2, Z(36), side, side);
+            int ay = Z(36) + side + Z(6);
+            lbVipAmt.SetBounds(Z(16), ay, qw - Z(32), Z(42));
+            lbVipAmtCap.SetBounds(Z(16), ay + Z(42), qw - Z(32), Z(18));
+
+            // 右：套餐 + 交易单号
+            int rx = x0 + qw + Z(12), rw = cw - qw - Z(12);
+            cardVipBuy.SetBounds(rx, qy, rw, qh);
+            int inW = rw - Z(36);
+            lbBuyCap.SetBounds(Z(18), Z(10), inW, Z(24));
+            btnPlanYear.SetBounds(Z(18), Z(42), inW, Z(46));
+            btnPlanLife.SetBounds(Z(18), Z(94), inW, Z(46));
+            lbPlanNote.SetBounds(Z(18), Z(148), inW, Z(18));
+            lbTxnCap.SetBounds(Z(18), Z(176), inW, Z(18));
+            int btnW = Z(126);
+            fieldTxn.SetBounds(Z(18), Z(198), Math.Max(Z(120), inW - btnW - Z(10)), Z(34));
+            txtTxn.SetBounds(Z(10), Z(9), Math.Max(Z(60), inW - btnW - Z(38)), Z(18));
+            btnTxn.SetBounds(Z(18) + Math.Max(Z(120), inW - btnW - Z(10)) + Z(10), Z(198), btnW, Z(34));
+            lbTxnHint.SetBounds(Z(18), Z(240), inW, Z(24));
+
+            // 底部：激活码
+            int actY = qy + qh + Z(12);
+            cardVipAct.SetBounds(x0, actY, cw, Z(94));
+            lbActCap.SetBounds(Z(18), Z(12), Z(200), Z(20));
+            int actInW = cw - Z(36);
+            int abtnW = Z(110);
+            fieldCode.SetBounds(Z(18), Z(36), Math.Max(Z(120), actInW - abtnW - Z(10)), Z(34));
+            txtCode.SetBounds(Z(10), Z(9), Math.Max(Z(60), actInW - abtnW - Z(38)), Z(18));
+            btnAct.SetBounds(Z(18) + Math.Max(Z(120), actInW - abtnW - Z(10)) + Z(10), Z(36), abtnW, Z(34));
+            lbActHint.SetBounds(Z(18), Z(72), actInW, Z(18));
+
+            bool on = page == 4;
+            cardVipStatus.Visible = on; cardVipQr.Visible = on; cardVipBuy.Visible = on; cardVipAct.Visible = on;
+            if (vipTimer != null)
+            {
+                if (on && !vipTimer.Enabled) vipTimer.Start();
+                else if (!on && vipTimer.Enabled) vipTimer.Stop();
+            }
+        }
+    }
+}

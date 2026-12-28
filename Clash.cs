@@ -11,7 +11,7 @@ namespace AirPort
     // Clash 风格界面：左侧导航 + 概览 / 节点 / 测速 / 设置 四个栏目
     public partial class MainForm
     {
-        PillButton navHome, navNodes, navFetch, navSet;
+        PillButton navHome, navNodes, navFetch, navSet, navVip;
         PictureBox logoNav;
         Card cardNav, cardCountry, cardFetch;
         Label lbBrand, lbNavCap, lbCountryCap, lbFetchTip, lbFetchStat, lbPowerHint, lbFetchTitle, lbNavFoot, lbAbout, lbFetchPct;
@@ -74,6 +74,7 @@ namespace AirPort
             navNodes = Nav("节点"); navNodes.Click += delegate { SetPage(1); };
             navFetch = Nav("获取"); navFetch.Click += delegate { SetPage(2); };
             navSet = Nav("设置"); navSet.Click += delegate { SetPage(3); };
+            navVip = Nav("会员"); navVip.Click += delegate { SetPage(4); };
 
             lbNavFoot = Mk("节点 0 个 · 自动切换 开", 9.0f, false, Ui.Sub2);
             cardNav.Controls.Add(lbNavFoot);
@@ -263,6 +264,8 @@ namespace AirPort
 
             lbAbout = Mk("内置 mihomo 本地内核 · 退出还原代理", 9.5f, false, Ui.Sub);
             cardSet.Controls.Add(lbAbout);
+
+            BuildVipPage();
         }
 
         PillButton Nav(string text)
@@ -373,7 +376,7 @@ namespace AirPort
             {
                 ClientSize = sz;
                 LayoutAll();
-                for (int p = 0; p <= 3; p++)
+                for (int p = 0; p <= 4; p++)
                 {
                     SetPage(p);
                     if (p == 0)
@@ -1082,6 +1085,7 @@ namespace AirPort
             navNodes.SetBounds(Z(12), ny + Z(50), nw, nh);
             navFetch.SetBounds(Z(12), ny + Z(100), nw, nh);
             navSet.SetBounds(Z(12), ny + Z(150), nw, nh);
+            navVip.SetBounds(Z(12), ny + Z(200), nw, nh);
             lbNavFoot.SetBounds(Z(16), cardNav.Height - Z(58), NAVW - Z(28), Z(44));
             lbNavFetch.SetBounds(Z(16), cardNav.Height - Z(96), NAVW - Z(28), Z(20));
             pbNav.SetBounds(Z(16), cardNav.Height - Z(72), NAVW - Z(28), Z(6));
@@ -1089,12 +1093,13 @@ namespace AirPort
             navNodes.Style = page == 1 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
             navFetch.Style = page == 2 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
             navSet.Style = page == 3 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
+            navVip.Style = page == 4 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
 
             int x0 = pad + NAVW + Z(12);
             int cw = w - x0 - pad;
             if (cw < 260) return;
 
-            bool p0 = page == 0, p1 = page == 1, p2 = page == 2, p3 = page == 3;
+            bool p0 = page == 0, p1 = page == 1, p2 = page == 2, p3 = page == 3, p4 = page == 4;
 
             // 各页可见性
             cardHero.Visible = p0;
@@ -1232,6 +1237,9 @@ namespace AirPort
                 if (labelBoot != null) { int wB = lw(labelBoot); labelBoot.SetBounds(x, barY, wB, barHh); x += wB + Z(6); }
                 if (swBoot != null) swBoot.SetBounds(x, barY, Z(68), Z(31));
             }
+
+            // 会员页（第 5 页）排版在自己的 LayoutVip 里，这里统一调用：切走时它会把自己那几张卡收起来
+            LayoutVip(x0, cw, h);
 
             toast.SetBounds((w - Z(380)) / 2, h - Z(128), Z(380), Z(48));
             toast.BringToFront();

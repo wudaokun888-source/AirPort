@@ -20,6 +20,8 @@ namespace AirPort
         public string Kind = "";
         public string Text = "";
         public bool Mine;      // 本机发出去的
+        public string Plan = "";   // grant 消息里带的档位
+        public long Until = 0;     // grant 消息里带的到期时间
     }
 
     static class Wire
@@ -164,8 +166,15 @@ namespace AirPort
         /// <summary>给作者发一条聊天消息</summary>
         public static void Send(string dev, string kind, string text)
         {
+            Send(dev, kind, text, "");
+        }
+
+        /// <summary>带额外字段的消息（如付款/激活回执里的档位 p、金额 a）</summary>
+        public static void Send(string dev, string kind, string text, string extra)
+        {
             string json = "{\"k\":\"" + kind + "\",\"d\":\"" + dev + "\",\"m\":\"" + Esc(text) + "\",\"n\":\"user\",\"t\":"
-                        + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "}";
+                        + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                        + (string.IsNullOrEmpty(extra) ? "" : "," + extra) + "}";
             string body = dev + "|" + Seal(dev, json);
             Exception last = null;
             // ntfy.sh 免费额度按 IP 限流，同一个 IP 短时间多发就会 429。发一次失败就丢消息太糟，
@@ -244,8 +253,15 @@ namespace AirPort
                         {
                             string plan = Field(plain, "p");
                             long until = 0; long.TryParse(Field(plain, "u"), out until);
+                            m.Plan = plan;
+                            m.Until = until;
                             string when = until >= 4102444800000 ? "永久有效" : (until > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "");
                             m.Text = "作者已为你开通会员" + (plan.Length > 0 ? "（" + plan + "）" : "") + (when.Length > 0 ? "\n到期：" + when : "");
+                        }
+                        else if (m.Kind == "revoke")
+                        {
+                            // 撤销消息常常没有正文，这里补一句，免得被空文本过滤掉
+                            if (m.Text.Length == 0) m.Text = "作者已收回本机的会员授权。";
                         }
                         else if (m.Kind == "restore")
                         {

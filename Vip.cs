@@ -1,0 +1,322 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace AirPort
+{
+    /// <summary>
+    /// 会员：本机授权状态 + 激活码校验。
+    /// 和设备码、激活码算法与安卓端完全一致（v3 终身码 / v4 限时码），
+    /// 商家端按设备码发码，两端通用；会员状态只落本地文件，不联网校验。
+    /// </summary>
+    static class Vip
+    {
+        /// <summary>终身授权时间戳上限（2100-01-01）</summary>
+        public const long Lifetime = 4102444800000L;
+
+        public static long Until = 0;
+        public static string Plan = "";
+        public static long RevokedAt = 0;
+        public static string LastUseCode = "";
+        public static string LastPayTxn = "";
+
+        // 两档价格（与安卓端、商家端一致）
+        public const double PriceYear = 19.9;
+        public const double PriceLife = 49.9;
+        public const string NameYear = "年会员";
+        public const string NameLife = "终身会员";
+
+        /// <summary>免费用户是否按安卓端的规则限量。先关着，等确认后一行改开。</summary>
+        public const bool EnforceFreeLimits = false;
+
+        static readonly int[] K = new int[]
+        {
+            141, 43, 218, 32, 96, 10, 144, 210, 214, 59, 145, 92, 123, 221, 66, 165,
+            137, 46, 137, 156, 105, 203, 34, 195, 180, 173, 234, 179, 182, 212, 146, 179
+        };
+
+        const string Alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        const string DevSeed = "AirPort-2026-Kaidy-Lac";
+        const long TimedEpoch = 1767225600000L;   // 2026-01-01 00:00 UTC
+        static readonly Regex Pattern = new Regex("([0-9]{4})-?([A-Z0-9]{4})-?([A-Z0-9]{4})-?([A-Z0-9]{4})");
+
+        static byte[] key;
+        static string devCache = "";
+
+        static byte[] Key()
+        {
+            if (key == null)
+            {
+                byte[] b = new byte[K.Length];
+                for (int i = 0; i < K.Length; i++) b[i] = (byte)(K[i] ^ 0x5A);
+                key = b;
+            }
+            return key;
+        }
+
+        static byte[] Hmac(string msg)
+        {
+            using (HMACSHA256 h = new HMACSHA256(Key()))
+                return h.ComputeHash(Encoding.UTF8.GetBytes(msg));
+        }
+
+        static string B32(byte[] data, int len)
+        {
+            StringBuilder sb = new StringBuilder();
+            int buf = 0, bits = 0;
+            foreach (byte b in data)
+            {
+                buf = (buf << 8) | (b & 0xFF);
+                bits += 8;
+                while (bits >= 5 && sb.Length < len)
+                {
+                    sb.Append(Alphabet[(buf >> (bits - 5)) & 0x1F]);
+                    bits -= 5;
+                }
+                if (sb.Length >= len) break;
+            }
+            return sb.ToString();
+        }
+
+        static string B32Num(int v, int len)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = len - 1; i >= 0; i--) sb.Append(Alphabet[(v >> (i * 5)) & 0x1F]);
+            return sb.ToString();
+        }
+
+        static int B32Dec(string s)
+        {
+            int v = 0;
+            foreach (char ch in s)
+            {
+                int i = Alphabet.IndexOf(ch);
+                if (i < 0) return -1;
+                v = (v << 5) | i;
+            }
+            return v;
+        }
+
+        static string Seed()
+        {
+            string g = "";
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography"))
+                    if (k != null) g = k.GetValue("MachineGuid") as string;
+            }
+            catch { }
+            if (string.IsNullOrEmpty(g)) g = Environment.MachineName + "|" + Environment.UserName;
+            return g;
+        }
+
+        /// <summary>本机设备码（发给商家端核对、发码用，换机才变）</summary>
+        public static string DeviceCode
+        {
+            get
+            {
+                if (devCache.Length == 0)
+                    devCache = B32(Hmac("device|" + Seed()), 8);
+                return devCache;
+            }
+        }
+
+        public static string Normalize(string input)
+        {
+            string up = (input == null ? "" : input).ToUpper();
+            Match m = Pattern.Match(up);
+            if (m.Success)
+                return m.Groups[1].Value + m.Groups[2].Value + m.Groups[3].Value + m.Groups[4].Value;
+            StringBuilder sb = new StringBuilder();
+            foreach (char ch in up)
+            {
+                if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) sb.Append(ch);
+                if (sb.Length == 16) break;
+            }
+            return sb.ToString();
+        }
+
+        public static string Fmt(string raw)
+        {
+            string s = Normalize(raw);
+            if (s.Length != 16) return raw == null ? "" : raw;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (i > 0 && i % 4 == 0) sb.Append('-');
+                sb.Append(s[i]);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>校验授权码：有效返回到期时间戳，无效返回 0</summary>
+        public static long Verify(string code)
+        {
+            string c = Normalize(code);
+            if (c.Length != 16) return 0;
+            string pre = c.Substring(0, 4), sig = c.Substring(4, 12);
+            string device = DeviceCode.ToUpper();
+            bool digits = true;
+            foreach (char ch in pre) if (ch < '0' || ch > '9') { digits = false; break; }
+            if (digits)
+            {
+                // v3：前 4 位是期号 → 终身
+                string expect = B32(Hmac("v3|" + device + "|" + pre), 12);
+                if (string.Equals(sig, expect, StringComparison.OrdinalIgnoreCase)) return Lifetime;
+                return 0;
+            }
+            // v4：前 4 位是小时数 → 限时（年卡）
+            string e2 = B32(Hmac("v4|" + device + "|" + pre), 12);
+            if (string.Equals(sig, e2, StringComparison.OrdinalIgnoreCase))
+            {
+                int h = B32Dec(pre);
+                if (h > 0) return TimedEpoch + h * 3600000L;
+            }
+            return 0;
+        }
+
+        public static string FmtDate(long ms)
+        {
+            if (ms <= 0) return "—";
+            if (ms >= Lifetime) return "永久有效";
+            return DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("yyyy-MM-dd");
+        }
+
+        public static bool IsVip
+        {
+            get { return Until > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }
+        }
+
+        static string FilePath
+        {
+            get { return Path.Combine(Core.DataDir, "vip.ini"); }
+        }
+
+        public static void Load()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return;
+                foreach (string line in File.ReadAllLines(FilePath, Encoding.UTF8))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim();
+                    string v = line.Substring(eq + 1).Trim();
+                    if (k == "until") long.TryParse(v, out Until);
+                    else if (k == "plan") Plan = v;
+                    else if (k == "rev") long.TryParse(v, out RevokedAt);
+                    else if (k == "usecode") LastUseCode = v;
+                    else if (k == "paytxn") LastPayTxn = v;
+                }
+                if (Until > 0 && Until <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) Until = 0;
+                if (Until == 0) Plan = "";
+            }
+            catch { }
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(Core.DataDir);
+                string[] lines = new string[]
+                {
+                    "until=" + Until,
+                    "plan=" + (Plan == null ? "" : Plan),
+                    "rev=" + RevokedAt,
+                    "usecode=" + (LastUseCode == null ? "" : LastUseCode),
+                    "paytxn=" + (LastPayTxn == null ? "" : LastPayTxn)
+                };
+                File.WriteAllLines(FilePath, lines, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        public static void SetGrant(string plan, long until)
+        {
+            if (until <= 0) return;
+            if (plan == null) plan = "";
+            Plan = plan;
+            Until = until;
+            RevokedAt = 0;
+            Save();
+        }
+
+        public static void SetRevoke(long at)
+        {
+            RevokedAt = at;
+            Until = 0;
+            Plan = "";
+            Save();
+        }
+
+        public static string StateLine()
+        {
+            if (IsVip)
+                return Plan + " · 有效期至 " + FmtDate(Until);
+            return "免费版 · 全部功能可用";
+        }
+
+        /// <summary>处理作者端消息里的授权变更，返回是否改动过状态</summary>
+        public static bool ApplyMessages(List<WireMsg> list)
+        {
+            if (list == null) return false;
+            bool changed = false;
+            long newestRevoke = RevokedAt;
+            foreach (WireMsg m in list)
+            {
+                if (m.Kind == "grant" && m.Until > 0)
+                {
+                    if (m.Until <= newestRevoke) continue;
+                    SetGrant(m.Plan, m.Until);
+                    changed = true;
+                }
+                else if (m.Kind == "revoke")
+                {
+                    if (m.Time > newestRevoke) { newestRevoke = m.Time; changed = true; }
+                }
+            }
+            if (newestRevoke > RevokedAt)
+            {
+                SetRevoke(newestRevoke);
+                changed = true;
+            }
+            return changed;
+        }
+
+        /// <summary>内置收款码图片（编进 exe 的资源）</summary>
+        public static Image QrImage()
+        {
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                foreach (string name in asm.GetManifestResourceNames())
+                {
+                    if (name.EndsWith("pay_qr.png", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using (Stream s = asm.GetManifestResourceStream(name))
+                            if (s != null) return Image.FromStream(s);
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                string p = Path.Combine(Application.StartupPath, "pay_qr.png");
+                if (File.Exists(p)) return Image.FromFile(p);
+            }
+            catch { }
+            return null;
+        }
+    }
+}

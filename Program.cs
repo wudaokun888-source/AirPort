@@ -414,6 +414,12 @@ namespace AirPort
                 LoadIgnoreSet();              // 右键忽略过的节点，跨启动记住
                 LoadLastResult();
                 LoadSet();
+                Vip.Load();                   // 本机会员授权（离线，只读本地文件）
+                ApplyVipToUI();
+                // 截图核对用：直接用某一页启动（NP_START_PAGE=4 就是会员页）
+                string sp = Environment.GetEnvironmentVariable("NP_START_PAGE");
+                int spn = 0;
+                if (!string.IsNullOrEmpty(sp) && int.TryParse(sp, out spn) && spn >= 0 && spn <= 4) SetPage(spn);
                 // 「优先连接地区」不跨启动保留：每次打开都回到第一项「不限 · 全球最快」
                 set.PreferCountry = "";
                 // 设置读进来后要把界面同步一遍，再按「优先连接地区」重排节点列表，
@@ -710,8 +716,8 @@ namespace AirPort
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("AirPort UI 文字溢出检查 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             // 四个栏目分开扫：每页控件都是切页时才真正布局的；设置页还要按五个分区各扫一遍
-            string[] nm = new string[] { "概览", "节点", "获取", "设置" };
-            for (int p = 0; p < 4; p++)
+            string[] nm = new string[] { "概览", "节点", "获取", "设置", "会员" };
+            for (int p = 0; p < nm.Length; p++)
             {
                 try
                 {
