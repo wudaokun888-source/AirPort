@@ -190,7 +190,11 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             }
         }.apply { isDaemon = true }.start()
         buildUi()
-        if (!Prefs.legalOk(this)) showLegal(true)
+        // 每次启动都要求阅读并同意免责声明（同一进程内只弹一次，避免旋转重建重复弹出）
+        if (!legalShown) {
+            legalShown = true
+            showLegal(true)
+        }
         refreshOverview()
         renderNodes()
         startTicker()
@@ -2968,7 +2972,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         val title = tv("免责声明与用户协议", 17, 0xFF101822.toInt(), true)
         root.addView(title)
         val tip = tv(
-            if (gate) "首次使用请先阅读并同意以下条款" else "凯迪小拉克 · AirPort " + appVer(),
+            if (gate) "使用前请阅读并同意以下条款" else "凯迪小拉克 · AirPort " + appVer(),
             11, 0xFF8A8F98.toInt()
         )
         tip.setPadding(0, dp(4f), 0, dp(10f))
@@ -4982,5 +4986,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         private const val REQ_VPN = 1001
         private const val REQ_OVERLAY = 1002
         private var lastPage = 0
+        /** 每次启动（进程级）都要弹一次免责声明 */
+        private var legalShown = false
     }
 }
