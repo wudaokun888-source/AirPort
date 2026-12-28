@@ -1,0 +1,38 @@
+name: apx-wx-push
+
+# 云端监听客户消息/付款，直接推到你微信（PushPlus）。
+# 不再依赖云主机常驻进程：GitHub 每 5 分钟唤醒一次，跑完就退出。
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一时刻只跑一个，免得两次同时读到同一个游标、重复推送
+concurrency:
+  group: apx-wx-push
+  cancel-in-progress: false
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      # 游标（上次推到哪条）存在缓存里，下次运行接着用，不会重复打扰
+      - name: 恢复游标
+        uses: actions/cache@v4
+        with:
+          path: .state
+          key: apx-state-${{ github.run_id }}
+          restore-keys: |
+            apx-state-
+
+      - name: 拉一次消息并推微信
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          APX_SKEY: ${{ secrets.APX_SKEY }}
+        run: python3 .github/apx_poll.py
