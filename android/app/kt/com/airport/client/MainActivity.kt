@@ -45,6 +45,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private var tabIcons: Array<TabIcon> = arrayOf()
     private var page = 0
     private var chatOpen = false
+    /** 启动免责声明门槛窗口（gate），随 Activity 销毁一起收掉 */
+    private var legalDlg: android.app.Dialog? = null
     private var pollAlive = false
     private var chatList: LinearLayout? = null
     private var chatSince: Long = 0L
@@ -190,11 +192,9 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             }
         }.apply { isDaemon = true }.start()
         buildUi()
-        // 每次启动都要求阅读并同意免责声明（同一进程内只弹一次，避免旋转重建重复弹出）
-        if (!legalShown) {
-            legalShown = true
-            showLegal(true)
-        }
+        // 每次启动都要求阅读并同意免责声明：只有点了「同意并继续」才放行，
+        // 点「不同意并退出」不算同意，下次再点图标进来仍然要弹。
+        if (!legalAccepted) showLegal(true)
         refreshOverview()
         renderNodes()
         startTicker()
@@ -340,6 +340,13 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         // ticker 是无限自 post 的 runnable，不在这里清掉会一直持有 Activity 造成泄漏
         ui.removeCallbacksAndMessages(null)
         chatOpen = false
+        // 旋转/重建时把门槛窗口收掉，新 Activity 会按 legalAccepted 重新判断是否再弹
+        try {
+            val d = legalDlg
+            if (d != null && d.isShowing) d.dismiss()
+        } catch (ignored: Throwable) {
+        }
+        legalDlg = null
         super.onDestroy()
     }
 
@@ -2961,9 +2968,10 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         ""
     }
 
-    /** 免责声明窗口：gate=true 时是首次启动的同意门槛，不同意就退出 App */
+    /** 免责声明窗口：gate=true 时是启动时的同意门槛，不同意就退出 App */
     private fun showLegal(gate: Boolean) {
         val dlg = android.app.Dialog(this)
+        if (gate) legalDlg = dlg
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.background = bg(0xFFFFFFFF.toInt(), 20f)
@@ -3001,10 +3009,13 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             bar.addView(vline, LinearLayout.LayoutParams(dp(0.6f), dp(30f)))
             bar.addView(yes, LinearLayout.LayoutParams(0, dp(52f), 1f))
             no.setOnClickListener {
+                // 不同意：不写任何「已同意」状态，退出后下次进来还要重新弹
+                legalAccepted = false
                 dlg.dismiss()
                 finishAffinity()
             }
             yes.setOnClickListener {
+                legalAccepted = true
                 Prefs.setLegalOk(this, true)
                 dlg.dismiss()
             }
@@ -3019,6 +3030,18 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         dlg.setContentView(root)
         dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         dlg.setCanceledOnTouchOutside(!gate)
+        // 门槛窗口不允许返回键直接关掉，否则绕开同意就进主界面了
+        dlg.setCancelable(!gate)
+        if (gate) {
+            dlg.setOnKeyListener { _, keyCode, event ->
+                if (keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP) {
+                    legalAccepted = false
+                    dlg.dismiss()
+                    finishAffinity()
+                    true
+                } else false
+            }
+        }
         dlg.show()
         val w = (resources.displayMetrics.widthPixels * 0.9f).toInt()
         val h = (resources.displayMetrics.heightPixels * 0.74f).toInt()
@@ -4986,7 +5009,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         private const val REQ_VPN = 1001
         private const val REQ_OVERLAY = 1002
         private var lastPage = 0
-        /** 每次启动（进程级）都要弹一次免责声明 */
-        private var legalShown = false
+        /** 只有真正点了「同意并继续」才置 true；每次冷启动前会被进程重置 */
+        private var legalAccepted = false
     }
 }
