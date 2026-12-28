@@ -709,7 +709,7 @@ namespace AirPort
 
             AddCustom(3, "版本与更新", 66, delegate(int x, int y, int w)
             {
-                btnCheckUpd.SetBounds(x, y, Z(108), Z(32));
+                btnCheckUpd.SetBounds(x, y + Z(3), Z(108), Z(32));
                 lbVerUpd.SetBounds(x + Z(116), y + Z(2), Math.Max(Z(120), w - Z(116)), Z(20));
                 lbUpdHint.SetBounds(x + Z(116), y + Z(24), Math.Max(Z(120), w - Z(116)), Z(18));
             }, "更新 版本 检查 升级 新版本 下载 重新启动", btnCheckUpd, lbVerUpd, lbUpdHint);
@@ -724,7 +724,7 @@ namespace AirPort
             lbLegal = Mk("本地代理工具，节点来自公开免费源；请在法律允许的范围内使用", 8.0f, false, Ui.Sub2);
             AddCustom(3, "免责声明与用户协议", 66, delegate(int x, int y, int w)
             {
-                btnLegal.SetBounds(x, y, Z(108), Z(32));
+                btnLegal.SetBounds(x, y + Z(3), Z(108), Z(32));
                 lbLegal.SetBounds(x + Z(116), y + Z(2), Math.Max(Z(120), w - Z(116)), Z(20));
             }, "免责 声明 条款 协议 法律 合规 授权 用户协议", btnLegal, lbLegal);
 

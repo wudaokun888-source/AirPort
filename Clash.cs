@@ -511,9 +511,11 @@ namespace AirPort
                         {
                             string r = up.LiveProbe(Environment.GetEnvironmentVariable("NP_SHOT_UPDATE_VER"));
                             Core.Log("[uishot] 更新下载实测: " + r);
-                            up.ShotState("实测结果", r);
+                            up.ShotState("实测结果", r, null);
                         }
-                        else up.ShotState("线上最新　1.47", "发现新版本 1.47。点左下角「下载并安装」，下完会自动替换并重新启动。");
+                        else if (Environment.GetEnvironmentVariable("NP_SHOT_UPDATE_SIM") == "latest")
+                            up.ShotState("线上最新　1.47", "已是最新版本。", null);
+                        else up.ShotState("线上最新　1.48", "发现新版本 1.48。点左下角「下载并安装」，下完会自动替换并重新启动。", "1.48");
                         for (int w = 0; w < 20; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(100); }
                         using (Bitmap bmpu = new Bitmap(up.Width, up.Height))
                         {

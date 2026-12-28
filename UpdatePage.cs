@@ -245,9 +245,10 @@ namespace AirPort
             return "v" + v + " 下载成功 " + len + " 字节 -> " + file;
         }
         /// <summary>--uishot 自检用：不联网，直接把状态摆成要核对的样式</summary>
-        internal void ShotState(string latestTxt, string stateTxt)
+        internal void ShotState(string latestTxt, string stateTxt, string ver)
         {
-            if (latestTxt != null) { lbLatest.Text = latestTxt; latest = "9.99"; }
+            if (latestTxt != null) lbLatest.Text = latestTxt;
+            latest = ver == null ? "" : ver;
             if (stateTxt != null) lbState.Text = stateTxt;
             SetButton();
             Invalidate();
