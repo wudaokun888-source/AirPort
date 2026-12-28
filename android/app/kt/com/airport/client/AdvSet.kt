@@ -268,7 +268,7 @@ object AdvSet {
 
         if (only < 0 || only == 1) {
         // 2 启动与更新
-        val s2 = section(act, "启动与更新", "省掉每次手动点获取和连接")
+        val s2 = section(act, "自动获取与更新", "省掉每次手动点获取和连接")
         s2.addView(row(act, "打开应用自动获取节点", "距上次获取超过设定间隔才触发，不会每开一次就刷", sw(act, Prefs.autoFetchOnOpen(act)) { v ->
             Prefs.setAutoFetchOnOpen(act, v)
             if (v) AutoUpdate.touch(act)
@@ -302,7 +302,7 @@ object AdvSet {
 
         if (only < 0 || only == 2) {
         // 3 内核选项
-        val s3 = section(act, "内核选项", "改完下一次建立连接生效")
+        val s3 = section(act, "网络与代理", "IPv6、域名嗅探、DNS，改完下一次建立连接生效")
         s3.addView(row(act, "IPv6", "网络支持再开，部分节点开后会变慢", sw(act, Prefs.ipv6(act)) { v ->
             Prefs.setIpv6(act, v)
             Kernel.applyPrefs(act)
@@ -449,7 +449,8 @@ object AdvSet {
         val nodes = Nodes.load(act)
         lines.add("节点　" + nodes.size + " 个" + (if (nodes.isEmpty()) "" else " · 最快 " + nodes.maxByOrNull { it.speed }?.name))
         val cfg = File(File(act.filesDir, "run"), "run.yaml")
-        lines.add("配置　" + (if (cfg.exists()) cfg.absolutePath + "（" + cfg.length() + " 字节）" else "尚未生成"))
+        // 只报文件名和大小：完整沙盒路径太长，一行放不下会折成两行，看着乱
+        lines.add("配置　" + (if (cfg.exists()) "run.yaml · " + cfg.length() + " 字节" else "尚未生成"))
         lines.add("可用源　" + Fetch.usableSources().size + " 个 · 体检 " + (if (Prefs.sourcesOkTime(act) > 0) SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(Prefs.sourcesOkTime(act))) else "未做"))
         val t = label(act, lines.joinToString("\n"), 11.5f, sub(act))
         t.setLineSpacing(dp(act, 4f).toFloat(), 1f)

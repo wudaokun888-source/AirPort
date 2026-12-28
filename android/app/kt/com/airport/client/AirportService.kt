@@ -271,6 +271,13 @@ class AirportService : VpnService() {
                 try {
                     Thread.sleep(1000)
                     tick++
+                    if (speedResetReq) {
+                        speedResetReq = false
+                        smooth = 0.0
+                        smoothUp = 0.0
+                        downSpeed = 0.0
+                        upSpeed = 0.0
+                    }
                     try {
                         val st = Tunnel.TProxyGetStats()
                         if (st != null && st.size >= 4) {
@@ -454,6 +461,12 @@ class AirportService : VpnService() {
 
         @Volatile
         var currentSpeed = 0.0
+
+        // 测速结束后让 monitor 把平滑值清零，避免几千 KB/s 的测速尾巴拖十几秒
+        @Volatile
+        var speedResetReq = false
+
+        fun resetSpeedSmooth() { speedResetReq = true }
 
         @Volatile
         var downSpeed = 0.0

@@ -368,6 +368,86 @@ class Kernel(val ctrlPort: Int, val secret: String) {
          * 把每条连接的速度加起来。单连接容易卡在服务端限速或单流窗口上，测不出真实带宽；
          * 精测阶段独占带宽跑这个，成绩才接近实际使用体验。
          */
+        /**
+         * 全速测速：在 [windowMs] 窗口里持续下载 100MB 级大样本，边下边回报瞬时速度。
+         * 样本按候选列表择优——某条连接能下完就继续用同一个，失败才换下一个，这样在不同网络环境下
+         * 都能自动挑到真正跑得动的样本；6 条连接各分到一个不同的源，避免全押在同一个源上被单站限速。
+         * 返回窗口内平均 KB/s；累计字节与耗时通过 [onTick] 实时给出去。
+         */
+        fun speedLive(proxyPort: Int, conns: Int, windowMs: Int,
+                      onTick: (kbps: Double, bytes: Long, elapsedMs: Int) -> Unit,
+                      shouldStop: () -> Boolean = { false }): Double {
+            val urls = arrayOf(
+                "https://speed.cloudflare.com/__down?bytes=104857600",
+                "https://cachefly.cachefly.net/100mb.test",
+                "https://proof.ovh.net/files/100Mb.dat",
+                "https://sgp-ping.vultr.com/vultr.com.100MB.bin",
+                "http://ipv4.download.thinkbroadband.com/100MB.zip",
+                "https://lg-sin.fdcservers.net/100MBtest.zip"
+            )
+            val total = java.util.concurrent.atomic.AtomicLong(0)
+            val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+            val firstAt = java.util.concurrent.atomic.AtomicLong(-1)
+            val t0 = System.currentTimeMillis()
+            val ths = ArrayList<Thread>()
+            val n = if (conns < 1) 1 else conns
+            for (i in 0 until n) {
+                val t = Thread {
+                    var idx = i % urls.size
+                    while (!stop.get() && !shouldStop()) {
+                        var c: HttpURLConnection? = null
+                        try {
+                            val p = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort))
+                            c = URL(urls[idx]).openConnection(p) as HttpURLConnection
+                            c.connectTimeout = 8000
+                            c.readTimeout = 15000
+                            c.instanceFollowRedirects = true
+                            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AirPort/1.0")
+                            c.inputStream.use { ins ->
+                                val buf = ByteArray(65536)
+                                while (!stop.get() && !shouldStop()) {
+                                    val k = ins.read(buf)
+                                    if (k <= 0) break
+                                    total.addAndGet(k.toLong())
+                                    if (firstAt.get() < 0) firstAt.compareAndSet(-1L, System.currentTimeMillis())
+                                }
+                            }
+                        } catch (t2: Throwable) {
+                            idx = (idx + 1) % urls.size
+                            try { Thread.sleep(200) } catch (ignored: InterruptedException) {}
+                        } finally {
+                            try { c?.disconnect() } catch (ignored: Throwable) {}
+                        }
+                    }
+                }
+                t.isDaemon = true
+                t.start()
+                ths.add(t)
+            }
+            var lastB = 0L
+            var lastT = 0L
+            while (System.currentTimeMillis() - t0 < windowMs && !shouldStop()) {
+                try { Thread.sleep(300) } catch (ignored: InterruptedException) {}
+                val cur = total.get()
+                val now = System.currentTimeMillis() - t0
+                var kb = 0.0
+                if (lastT > 0L && now > lastT) kb = (cur - lastB) / 1024.0 / ((now - lastT) / 1000.0)
+                lastB = cur
+                lastT = now
+                try { onTick(kb, cur, now.toInt()) } catch (ignored: Throwable) {}
+            }
+            stop.set(true)
+            for (t in ths) {
+                try { t.join(1200) } catch (ignored: InterruptedException) {}
+            }
+            val got = total.get()
+            if (got <= 0L) return 0.0
+            val fb = firstAt.get()
+            var span = (System.currentTimeMillis() - (if (fb > 0) fb else t0)) / 1000.0
+            if (span < 1.0) span = 1.0
+            return got / 1024.0 / span
+        }
+
         fun speedMulti(proxyPort: Int, conns: Int, bytesPerConn: Int, timeoutMs: Int, earlyMinKBps: Double = 0.0, abortBelowKBps: Double = 0.0): Double {
             if (conns <= 1) return speed(proxyPort, bytesPerConn, timeoutMs, earlyMinKBps, abortBelowKBps)
             val res = DoubleArray(conns)

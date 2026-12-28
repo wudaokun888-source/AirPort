@@ -23,8 +23,8 @@ class FillButton(ctx: Context) : View(ctx) {
     private val path = Path()
 
     var label: String = "获取免费节点"
-    var accent: Int = 0xFF2F7BFF.toInt()
-    var emptyColor: Int = 0xFFEFF1F5.toInt()
+    var accent: Int = 0xFF007AFF.toInt()
+    var emptyColor: Int = 0xFFE5E5EA.toInt()
     var radiusDp: Float = 12f
     var textSizeSp: Float = 17f
 
