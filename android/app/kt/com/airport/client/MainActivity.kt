@@ -45,6 +45,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private var tabIcons: Array<TabIcon> = arrayOf()
     private var page = 0
     private var chatOpen = false
+    private var pollAlive = false
     private var chatList: LinearLayout? = null
     private var chatSince: Long = 0L
     private val chatMsgs = ArrayList<Wire.Msg>()
@@ -206,7 +207,10 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     override fun onResume() {
         super.onResume()
+        pollAlive = true
         checkRevoke()
+        ui.removeCallbacks(rvTick)
+        if (pollAlive) ui.postDelayed(rvTick, 15000L)
         runAutoTasks()
         syncKeepAwake()
         resumeInstallIfGranted()
@@ -281,6 +285,15 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private val rvBusy = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    /** 前台常驻心跳：每 15 秒看一次下行的授权/撤销指令，作者一操作就实时生效 */
+    private val rvTick = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            checkRevoke()
+            ui.postDelayed(this, 15000L)
+        }
+    }
+
     /** 静默拉一次下行消息，只看有没有撤销指令（聊天页之外也能生效） */
     private fun checkRevoke() {
         if (rvBusy.getAndSet(true)) return
@@ -307,7 +320,16 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }.start()
     }
 
+    override fun onPause() {
+        pollAlive = false
+        ui.removeCallbacks(rvTick)
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        pollAlive = false
+        ui.removeCallbacks(rvTick)
+
         FetchHub.detach(this)
         SpeedTest.detach(this)
         // ticker 是无限自 post 的 runnable，不在这里清掉会一直持有 Activity 造成泄漏
