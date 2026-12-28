@@ -358,7 +358,7 @@ namespace AirPort
                 }
             };
             FormClosed += delegate { poll.Stop(); };
-            Shown += delegate { LayoutChildren(); Reload(true); };
+            Shown += delegate { LayoutChildren(); Reload(true); Notif.MarkRead(); };
 
             poll.Interval = 30000;
             poll.Tick += delegate

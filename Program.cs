@@ -415,7 +415,9 @@ namespace AirPort
                 LoadLastResult();
                 LoadSet();
                 Vip.Load();                   // 本机会员授权（离线，只读本地文件）
+                Notif.Load();                 // 客服未读状态（红点用）
                 ApplyVipToUI();
+                if (dotUnread != null) dotUnread.Visible = Notif.Unread > 0;   // 上次没看完的未读，开机就挂着红点
                 // 截图核对用：直接用某一页启动（NP_START_PAGE=4 就是会员页）
                 string sp = Environment.GetEnvironmentVariable("NP_START_PAGE");
                 int spn = 0;
@@ -2807,6 +2809,9 @@ namespace AirPort
                     if (btnStop != null) btnStop.Enabled = true;
                     UpdatePower();
                     FillList();
+                    // 免费版：代理起来就明确说清楚「本次最长多久、今天还能获取几次」，到点是真会断的
+                    if (!Vip.IsVip && Vip.EnforceFreeLimits)
+                        ShowToast("免费版单次 " + Vip.FreeProxyMinutes + " 分钟 · 今日还可获取 " + Vip.FetchLeft + " 次", Ui.Orange);
                 });
                 Updater.LocalProxyPort = port;   // 更新下载优先走自己的代理，别再裸连 GitHub
                 SetHeroNode(best, true, "127.0.0.1:" + port + (swSys.Checked && set.TakeSystemProxy ? " · 系统代理已开启" : " · 仅本机代理"));

@@ -12,6 +12,9 @@ namespace AirPort
     public partial class MainForm
     {
         PillButton navHome, navNodes, navFetch, navSet, navVip;
+        DotBadge dotUnread;
+        int unreadBallooned;   // 已经为几条未读弹过托盘通知
+        System.Windows.Forms.Timer notifTimer;
         PictureBox logoNav;
         Card cardNav, cardCountry, cardFetch;
         Label lbBrand, lbNavCap, lbCountryCap, lbFetchTip, lbFetchStat, lbPowerHint, lbFetchTitle, lbNavFoot, lbAbout, lbFetchPct;
@@ -75,6 +78,24 @@ namespace AirPort
             navFetch = Nav("获取"); navFetch.Click += delegate { SetPage(2); };
             navSet = Nav("设置"); navSet.Click += delegate { SetPage(3); };
             navVip = Nav("会员"); navVip.Click += delegate { SetPage(4); };
+
+            // 作者在客服里回消息时，「设置」右上角出红点（客服入口就在设置里），托盘再弹一条通知
+            dotUnread = new DotBadge();
+            dotUnread.Size = new Size(Z(8), Z(8));
+            dotUnread.Visible = false;
+            // 挂在「设置」这一项里面，跟着它一起移动，永远不会跑位
+            navSet.Controls.Add(dotUnread);
+            navSet.Resize += delegate { PlaceDot(); };
+            Notif.Changed = delegate { Safe(delegate { UpdateUnreadDot(); }); };
+            notifTimer = new System.Windows.Forms.Timer();
+            notifTimer.Interval = 60000;
+            notifTimer.Tick += delegate { PollUnread(); };
+            notifTimer.Start();
+            // 启动 6 秒后先查一次，不用等满一分钟
+            System.Windows.Forms.Timer firstLook = new System.Windows.Forms.Timer();
+            firstLook.Interval = 6000;
+            firstLook.Tick += delegate { firstLook.Stop(); firstLook.Dispose(); PollUnread(); };
+            firstLook.Start();
 
             lbNavFoot = Mk("节点 0 个 · 自动切换 开", 9.0f, false, Ui.Sub2);
             cardNav.Controls.Add(lbNavFoot);
@@ -292,6 +313,52 @@ namespace AirPort
                 IconArt.Draw(g, new RectangleF(s * 0.06f, s * 0.06f, s * 0.88f, s * 0.88f));
             }
             return bmp;
+        }
+
+        /// <summary>未读红点的显示状态</summary>
+        /// <summary>红点贴在「设置」右上角（相对导航项自身定位）</summary>
+        void PlaceDot()
+        {
+            if (dotUnread == null || navSet == null) return;
+            dotUnread.Location = new Point(Math.Max(0, navSet.Width - Z(16)), Z(7));
+            dotUnread.BringToFront();
+        }
+
+        void UpdateUnreadDot()
+        {
+            if (dotUnread == null) return;
+            dotUnread.Visible = Notif.Unread > 0;
+            PlaceDot();
+            if (dotUnread.Visible)
+            {
+                dotUnread.BringToFront();
+                if (dotUnread.Parent != null) dotUnread.Parent.Invalidate();
+            }
+            if (Notif.Unread == 0) unreadBallooned = 0;
+        }
+
+        /// <summary>后台看一眼有没有作者新消息：有就亮红点＋托盘弹通知（60 秒一轮）</summary>
+        void PollUnread()
+        {
+            Notif.Poll(delegate(int n)
+            {
+                if (n < 0) return;
+                Safe(delegate
+                {
+                    UpdateUnreadDot();
+                    if (n > 0 && n != unreadBallooned)
+                    {
+                        unreadBallooned = n;
+                        try
+                        {
+                            if (tray != null)
+                                tray.ShowBalloonTip(5000, "AirPort · 有新回复",
+                                    "作者回复了你 " + n + " 条消息，点「设置 → 联系客服」查看", ToolTipIcon.Info);
+                        }
+                        catch { }
+                    }
+                });
+            });
         }
 
         void BuildTray()
@@ -1086,6 +1153,7 @@ namespace AirPort
             navFetch.SetBounds(Z(12), ny + Z(100), nw, nh);
             navSet.SetBounds(Z(12), ny + Z(150), nw, nh);
             navVip.SetBounds(Z(12), ny + Z(200), nw, nh);
+            PlaceDot();
             lbNavFoot.SetBounds(Z(16), cardNav.Height - Z(58), NAVW - Z(28), Z(44));
             lbNavFetch.SetBounds(Z(16), cardNav.Height - Z(96), NAVW - Z(28), Z(20));
             pbNav.SetBounds(Z(16), cardNav.Height - Z(72), NAVW - Z(28), Z(6));

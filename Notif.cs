@@ -1,0 +1,122 @@
+// AirPort 未读提醒：作者在「联系客服」里回消息，主界面「设置」上出红点，托盘再弹一条通知。
+// 红点只是提示，读取状态只存在本机 support.ini，不联网上报。
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace AirPort
+{
+    /// <summary>小红点：一个纯圆的控件，放在导航项右上角</summary>
+    class DotBadge : Control
+    {
+        public Color Fill = Ui.Red;
+
+        public DotBadge()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            TabStop = false;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush b = new SolidBrush(Fill))
+                e.Graphics.FillEllipse(b, 0, 0, Width - 1, Height - 1);
+        }
+    }
+
+    static class Notif
+    {
+        /// <summary>已经看到哪个时间点的消息（毫秒）</summary>
+        public static long Seen = 0;
+        /// <summary>当前未读条数，0 表示没有红点</summary>
+        public static int Unread = 0;
+        /// <summary>未读数变化时回调（主界面用来更新红点）</summary>
+        public static Action Changed;
+
+        static string Path
+        {
+            get { return System.IO.Path.Combine(Core.DataDir, "support.ini"); }
+        }
+
+        public static void Load()
+        {
+            try
+            {
+                if (!File.Exists(Path)) return;
+                foreach (string line in File.ReadAllLines(Path, System.Text.Encoding.UTF8))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim();
+                    string v = line.Substring(eq + 1).Trim();
+                    if (k == "seen") long.TryParse(v, out Seen);
+                    else if (k == "unread") int.TryParse(v, out Unread);
+                }
+            }
+            catch { }
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(Core.DataDir);
+                File.WriteAllText(Path, "seen=" + Seen + "\r\nunread=" + Unread + "\r\n",
+                    new System.Text.UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        static void Fire()
+        {
+            if (Changed != null) { try { Changed(); } catch { } }
+        }
+
+        /// <summary>打开客服窗口、看到最新消息后调用</summary>
+        public static void MarkRead()
+        {
+            Seen = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Unread = 0;
+            Save();
+            Fire();
+        }
+
+        /// <summary>后台拉一次，只数「作者发来的、没看过的」条数；结果回到 done 里（可能在后台线程）</summary>
+        public static void Poll(Action<int> done)
+        {
+            Thread t = new Thread(delegate()
+            {
+                int n = -1;
+                try
+                {
+                    string dev = Wire.DeviceCode();
+                    List<WireMsg> got = Wire.Fetch(dev, 24);
+                    n = 0;
+                    foreach (WireMsg m in got)
+                    {
+                        if (m.Mine) continue;          // 自己发出去的不算
+                        if (m.Kind == "pay") continue;  // 付款回执也是自己发的
+                        if (m.Time > Seen) n++;
+                    }
+                }
+                catch { }
+                if (n >= 0)
+                {
+                    bool changed = n != Unread;
+                    Unread = n;
+                    if (changed) { Save(); Fire(); }
+                }
+                if (done != null) { try { done(n); } catch { } }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+    }
+}
