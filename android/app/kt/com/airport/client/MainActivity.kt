@@ -190,6 +190,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             }
         }.apply { isDaemon = true }.start()
         buildUi()
+        if (!Prefs.legalOk(this)) showLegal(true)
         refreshOverview()
         renderNodes()
         startTicker()
@@ -2719,6 +2720,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         col.addView(card(m, 16f))
             col.addView(updateCard(vn ?: ""))
             col.addView(entryCard())
+            col.addView(legalCard())
             col.addView(gap(card(powerCard(), 14f)))
         val about = tv("AirPort " + vn + " · 免费节点自动获取、分流与智能切换\n节点来自公开订阅源，仅用于学习与网络调试", 11, SUB)
         about.setPadding(0, dp(18f), 0, 0)
@@ -2900,6 +2902,118 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         t.setPadding(0, dp(10f), 0, dp(10f))
         row.addView(t)
         return row
+    }
+
+    /** 免责声明与用户协议全文 */
+    private val LEGAL = """免责声明与用户协议
+
+一、软件性质
+AirPort 是一款本地网络调试与代理客户端工具，只在你自己的设备上运行。软件本身不提供、不销售、不运营任何网络线路、服务器或通信服务，也不代理、不转发、不存储任何用户的上网内容。
+
+二、节点来源
+软件内置的订阅地址均来自互联网上公开可访问的第三方免费分享源。这些节点的来源、质量、合法性由第三方负责，作者无法核实也不作任何保证；你可以自行添加、删除或关闭这些源。
+
+三、合规使用
+你应当在所在国家或地区法律法规允许的范围内使用本软件，并对自己的全部使用行为负责。不得利用本软件从事任何违法活动，包括但不限于：传播违法或侵权信息、侵犯他人隐私、攻击他人网络与系统、绕过依法应当遵守的网络管理措施。在中国大陆，未经电信主管部门批准擅自建立或使用跨境通信通道可能违反相关法律法规，是否使用、如何使用由你自行判断并承担全部后果。
+
+四、会员费用
+软件内的会员费用是软件技术服务费（对应本地加速、自动优选、分流规则、无限测速与技术支持等功能），不是任何网络接入服务、线路或流量的对价。
+
+五、无担保与责任限制
+本软件按“现状”提供，不对可用性、连续性、稳定性、适用性作任何明示或默示担保。因使用或无法使用本软件导致的任何直接或间接损失（含数据丢失、业务中断、第三方索赔），作者不承担赔偿责任。
+
+六、其他
+作者有权在不另行通知的情况下调整、暂停或终止软件的任何功能。若你不同意上述任一条款，请立即停止使用并卸载本软件。"""
+
+    /** 设置页里的「免责声明」入口 */
+    private fun legalCard(): View {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.addView(tv("免责声明与用户协议", 15, TXT, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val b = smallBtn("查看全文", CARD2, TXT)
+        b.textSize = 12f
+        head.addView(b)
+        box.addView(head)
+        val sub = tv("本地代理工具，节点来自公开免费源；请在法律允许的范围内使用", 11, SUB)
+        sub.setPadding(0, dp(4f), 0, 0)
+        box.addView(sub)
+        val click = View.OnClickListener { showLegal(false) }
+        box.setOnClickListener(click)
+        b.setOnClickListener(click)
+        return gap(card(box, 14f))
+    }
+
+    private fun appVer(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+    } catch (t: Throwable) {
+        ""
+    }
+
+    /** 免责声明窗口：gate=true 时是首次启动的同意门槛，不同意就退出 App */
+    private fun showLegal(gate: Boolean) {
+        val dlg = android.app.Dialog(this)
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.background = bg(0xFFFFFFFF.toInt(), 20f)
+        root.setPadding(dp(18f), dp(18f), dp(18f), 0)
+
+        val title = tv("免责声明与用户协议", 17, 0xFF101822.toInt(), true)
+        root.addView(title)
+        val tip = tv(
+            if (gate) "首次使用请先阅读并同意以下条款" else "凯迪小拉克 · AirPort " + appVer(),
+            11, 0xFF8A8F98.toInt()
+        )
+        tip.setPadding(0, dp(4f), 0, dp(10f))
+        root.addView(tip)
+
+        val sv = ScrollView(this)
+        sv.isFillViewport = true
+        val body = tv(LEGAL, 12, 0xFF2C3138.toInt())
+        body.setLineSpacing(dp(4f).toFloat(), 1f)
+        body.setPadding(0, 0, dp(6f), 0)
+        sv.addView(body)
+        val slp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        slp.bottomMargin = dp(8f)
+        root.addView(sv, slp)
+
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        val vline = View(this)
+        vline.setBackgroundColor(0xFFE9E9EE.toInt())
+        if (gate) {
+            val no = tv("不同意并退出", 15, 0xFF8A8F98.toInt())
+            no.gravity = Gravity.CENTER
+            val yes = tv("同意并继续", 15, ACCENT, true)
+            yes.gravity = Gravity.CENTER
+            bar.addView(no, LinearLayout.LayoutParams(0, dp(52f), 1f))
+            bar.addView(vline, LinearLayout.LayoutParams(dp(0.6f), dp(30f)))
+            bar.addView(yes, LinearLayout.LayoutParams(0, dp(52f), 1f))
+            no.setOnClickListener {
+                dlg.dismiss()
+                finishAffinity()
+            }
+            yes.setOnClickListener {
+                Prefs.setLegalOk(this, true)
+                dlg.dismiss()
+            }
+        } else {
+            val ok = tv("关闭", 15, ACCENT, true)
+            ok.gravity = Gravity.CENTER
+            bar.addView(ok, LinearLayout.LayoutParams(0, dp(52f), 1f))
+            ok.setOnClickListener { dlg.dismiss() }
+        }
+        root.addView(bar)
+
+        dlg.setContentView(root)
+        dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        dlg.setCanceledOnTouchOutside(!gate)
+        dlg.show()
+        val w = (resources.displayMetrics.widthPixels * 0.9f).toInt()
+        val h = (resources.displayMetrics.heightPixels * 0.74f).toInt()
+        dlg.window?.setLayout(w, h)
     }
 
     /** 一级菜单里的「检查更新」：不用再钻进「启动与更新」里找 */

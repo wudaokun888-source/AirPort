@@ -77,6 +77,10 @@ object Prefs {
     fun setSubUrl(c: Context, v: String) = sp(c).edit().putString("sub_url", v).apply()
 
     // ---- 桌面网速悬浮条 ----
+    // 免责声明/用户协议是否已同意
+    fun legalOk(c: Context) = sp(c).getBoolean("legal_ok", false)
+    fun setLegalOk(c: Context, v: Boolean) = sp(c).edit().putBoolean("legal_ok", v).apply()
+
     fun floatSpeed(c: Context) = sp(c).getBoolean("float_speed", false)
     fun setFloatSpeed(c: Context, v: Boolean) = sp(c).edit().putBoolean("float_speed", v).apply()
     fun floatX(c: Context) = sp(c).getInt("float_x", 30)
