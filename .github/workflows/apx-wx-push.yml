@@ -1,10 +1,9 @@
 name: apx-wx-push
 
-# 云端监听客户消息/付款，直接推到你微信（PushPlus）。
-# 不再依赖云主机常驻进程：GitHub 每 5 分钟唤醒一次，跑完就退出。
+# 备用通道：平时不用（已改由 Cloudflare Worker 每分钟推送）。
+# 只有 Cloudflare 那边出问题时，才到 Actions 页面手动点 Run workflow。
+# 为避免重复推送，这里不设 schedule。
 on:
-  schedule:
-    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
