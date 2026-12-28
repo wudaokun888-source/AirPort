@@ -81,6 +81,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     @Volatile private var speedStopReq = false
     private var speedStopAt = 0
     private var btnToggle: TextView? = null
+    private var ovQuota: TextView? = null   // 免费版额度：贴在「启动代理」下面一行
     private var regionHost: LinearLayout? = null
 
     private var nodeList: LinearLayout? = null
@@ -778,6 +779,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         ovTestRest = null
         ovTestRes = null
         btnToggle = null
+        ovQuota = null
         regionHost = null
         nodeList = null
         nodeHead = null
@@ -996,6 +998,13 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         toggle.setOnClickListener { toggleProxy() }
         btnToggle = toggle
         col.addView(gap(toggle, 12f))
+
+        // 免费版额度：就在「启动代理」正下方一行，运行中逐秒倒计时
+        val quota = tv("", 11, ORANGE)
+        quota.setPadding(dp(4f), dp(8f), dp(4f), 0)
+        quota.visibility = View.GONE
+        ovQuota = quota
+        col.addView(quota)
 
         col.addView(gap(preferRow(), 14f))
 
@@ -1525,6 +1534,22 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }.start()
     }
 
+    /** 免费版额度一行：代理跑着就倒计时本次剩余，没跑就写单次时长 + 今日剩余获取次数 */
+    private fun updateQuotaLine() {
+        val q = ovQuota ?: return
+        if (Prefs.isPro(this)) { q.visibility = View.GONE; return }
+        q.visibility = View.VISIBLE
+        val left = (2 - Prefs.freeUsed(this)).coerceAtLeast(0)
+        val head = if (AirportService.active && Prefs.freeStart(this) > 0) {
+            val used = (System.currentTimeMillis() - Prefs.freeStart(this)) / 1000L
+            val remain = (30 * 60L - used).coerceAtLeast(0L)
+            String.format(Locale.ROOT, "免费版 · 本次剩 %02d:%02d", remain / 60, remain % 60)
+        } else {
+            "免费版 · 单次 30 分钟"
+        }
+        q.text = "$head · 今日还可获取 $left 次"
+    }
+
     private fun refreshOverview() {
         val st = ovState ?: return
         syncPreferRow()
@@ -1576,6 +1601,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         ovDur?.text = if (on) upTime() else "—"
         ovDown?.text = if (on) fmtBytes(AirportService.totalDown) else "0 B"
         ovUp?.text = if (on) fmtBytes(AirportService.totalUp) else "0 B"
+        updateQuotaLine()
         ovInfo?.text = "SOCKS5 198.18.0.1:7891 · MTU 8500 · 分流 " +
                 if (Prefs.smartRoute(this)) "智能" else "全局"
         fillRegions()
