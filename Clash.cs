@@ -187,7 +187,7 @@ namespace AirPort
 
             txtSrcEdit = new TextBox();
             txtSrcEdit.Multiline = true;
-            txtSrcEdit.ScrollBars = ScrollBars.Vertical;
+            txtSrcEdit.ScrollBars = ScrollBars.None;   // 原生竖滚动条的两个箭头在浅色圆角框里很扎眼，用滚轮/光标滚动即可
             txtSrcEdit.BorderStyle = BorderStyle.None;
             txtSrcEdit.BackColor = Color.FromArgb(242, 242, 247);
             txtSrcEdit.ForeColor = Ui.Txt;
@@ -1152,17 +1152,26 @@ namespace AirPort
             {
                 int barH = Z(84);
                 cardBar.SetBounds(x0, h - pad - barH, cw, barH);
+                // 一律「文字按实测宽度 → 6px → 开关 → 24px」排，四组间距完全相同，不会出现某一格贴到上一个开关上
                 int x = Z(18);
-                lbPortTag.SetBounds(x, Z(26), Z(46), Z(30)); x += Z(50);
-                fieldBox.SetBounds(x, Z(26), Z(78), Z(30));
+                int barY = Z(26), barHh = Z(30);
+                lbPortTag.SetBounds(x, barY, Z(46), barHh); x += Z(50);
+                fieldBox.SetBounds(x, barY, Z(78), barHh);
                 txtPort.SetBounds(Z(9), Z(6), Z(60), Z(20));
                 x += Z(96);
-                labelAuto.SetBounds(x, Z(26), Z(72), Z(30)); x += Z(74);
-                swAuto.SetBounds(x, Z(26), Z(51), Z(31)); x += Z(74);
-                labelSys.SetBounds(x, Z(26), Z(72), Z(30)); x += Z(74);
-                swSys.SetBounds(x, Z(26), Z(51), Z(31)); x += Z(74);
-                if (labelBoot != null) { labelBoot.SetBounds(x, Z(26), Z(72), Z(30)); x += Z(74); }
-                if (swBoot != null) swBoot.SetBounds(x, Z(26), Z(68), Z(31));
+                Func<Label, int> lw = delegate (Label lb)
+                {
+                    if (lb == null) return Z(72);
+                    return TextRenderer.MeasureText(lb.Text, lb.Font).Width + Z(2);
+                };
+                int wA = lw(labelAuto);
+                labelAuto.SetBounds(x, barY, wA, barHh); x += wA + Z(6);
+                swAuto.SetBounds(x, barY, Z(51), Z(31)); x += Z(51) + Z(24);
+                int wS = lw(labelSys);
+                labelSys.SetBounds(x, barY, wS, barHh); x += wS + Z(6);
+                swSys.SetBounds(x, barY, Z(51), Z(31)); x += Z(51) + Z(24);
+                if (labelBoot != null) { int wB = lw(labelBoot); labelBoot.SetBounds(x, barY, wB, barHh); x += wB + Z(6); }
+                if (swBoot != null) swBoot.SetBounds(x, barY, Z(68), Z(31));
             }
 
             toast.SetBounds((w - Z(380)) / 2, h - Z(128), Z(380), Z(48));
@@ -1176,20 +1185,22 @@ namespace AirPort
         void LayoutListInner(int cw)
         {
             // 工具栏按可用宽度从右往左排，窗口拉窄时先去掉「自动切换」文字、再压缩标题，不会互相压住
+            // 首行所有控件的竖直中心统一到 Z(22)（排序胶囊 8+28/2），开关与文字才不会各偏一截
+            int rowMid = Z(8) + Z(28) / 2;
             int right = cw - Z(22);
-            if (btnRetest != null) { right -= Z(96); btnRetest.SetBounds(right, Z(8), Z(96), Z(28)); right -= Z(8); }
+            if (btnRetest != null) { right -= Z(96); btnRetest.SetBounds(right, Z(8), Z(96), Z(28)); right -= Z(16); }
             btnSortSpeed.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74) + Z(8);
-            btnSortDelay.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74);
-            int swW = Z(51), lbW = Z(74);
-            int switchX = Math.Max(Z(210), Math.Min(Z(488), right - Z(14) - swW));
-            // 开关按 51x31 撑满首行的高度区间（2..33），第二行小字从 38 起，两者不再有任何竖直重叠
-            if (swAutoList != null) swAutoList.SetBounds(switchX, Z(2), swW, Z(31));
+            btnSortDelay.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74) + Z(20);
+            int swW = Z(51), swH = Z(27), lbW = Z(74);
+            int switchX = right - swW;
+            if (switchX < Z(210)) switchX = Z(210);
+            if (swAutoList != null) swAutoList.SetBounds(switchX, rowMid - swH / 2, swW, swH);
             // 只有标题和「自动切换」都还有位置时才显示这行字，避免文字挤到开关上
             bool showLabel = (switchX - Z(8) - lbW) - Z(22) >= Z(120);
             if (labelAutoList != null)
             {
                 labelAutoList.Visible = showLabel;
-                if (showLabel) labelAutoList.SetBounds(switchX - Z(8) - lbW, Z(7), lbW, Z(22));
+                if (showLabel) labelAutoList.SetBounds(switchX - Z(8) - lbW, Z(8), lbW, Z(28));
             }
             // 标题的右边界严格止于「自动切换」或开关左侧 12px，永不与开关重叠
             int titleRight = (showLabel ? switchX - Z(8) - lbW : switchX) - Z(12);

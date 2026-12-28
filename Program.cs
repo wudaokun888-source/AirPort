@@ -1840,8 +1840,10 @@ namespace AirPort
         {
             Safe(delegate
             {
-                if (btnRetest != null) { btnRetest.Progress = p; btnRetest.Text = txt; btnRetest.Invalidate(); }
-                if (btnInvRetest != null) { btnInvRetest.Progress = p; btnInvRetest.Text = txt; btnInvRetest.Invalidate(); }
+                // 按钮里只放百分比：96px 的胶囊塞「测速中 71%」会贴边挤字
+                string bt = txt != null ? txt.Replace("测速中", "").Trim() : "";
+                if (btnRetest != null) { btnRetest.Progress = p; btnRetest.Text = bt; btnRetest.Invalidate(); }
+                if (btnInvRetest != null) { btnInvRetest.Progress = p; btnInvRetest.Text = bt; btnInvRetest.Invalidate(); }
             });
         }
 
@@ -2023,8 +2025,8 @@ namespace AirPort
             retesting = false;
             NavProgress(-1, null);
             busy = false;
-            if (btnRetest != null) { btnRetest.Enabled = true; btnRetest.Busy = false; btnRetest.Progress = -1f; btnRetest.Text = "测速测延迟"; btnRetest.Invalidate(); }
-            if (btnInvRetest != null) { btnInvRetest.Enabled = true; btnInvRetest.Busy = false; btnInvRetest.Progress = -1f; btnInvRetest.Text = "测速测延迟"; btnInvRetest.Invalidate(); }
+            if (btnRetest != null) { btnRetest.Enabled = true; btnRetest.Busy = false; btnRetest.Progress = -1f; btnRetest.Text = "重新测速"; btnRetest.Invalidate(); }
+            if (btnInvRetest != null) { btnInvRetest.Enabled = true; btnInvRetest.Busy = false; btnInvRetest.Progress = -1f; btnInvRetest.Text = "重新测速"; btnInvRetest.Invalidate(); }
 
             if (total <= 0) { pb.Value = 0; UpdatePower(); return; }
 
@@ -3506,7 +3508,21 @@ namespace AirPort
                 GC.KeepAlive(one);
                 return 0;
             }
-            Application.Run(new MainForm());
+            MainForm mf0 = new MainForm();
+            mf0.Shown += delegate
+            {
+                // 首次启动先过免责声明；不同意就直接退出。
+                // 放到消息队列里再弹，避免在 Shown 里同步 ShowDialog 造成重入
+                mf0.BeginInvoke((MethodInvoker)delegate
+                {
+                    if (!Legal.Ensure(mf0))
+                    {
+                        mf0.Close();
+                        Application.Exit();
+                    }
+                });
+            };
+            Application.Run(mf0);
             GC.KeepAlive(one);
             return 0;
         }
@@ -3940,5 +3956,6 @@ namespace AirPort
     }
 
 }
+
 
 

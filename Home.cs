@@ -60,7 +60,7 @@ namespace AirPort
             btnSortDelay.Click += delegate { sortMode = 1; FillList(); };
             cardList.Controls.Add(btnSortDelay);
 
-            btnRetest = new PillButton(); btnRetest.Text = "测速测延迟"; btnRetest.Small = true; btnRetest.Square = true;
+            btnRetest = new PillButton(); btnRetest.Text = "重新测速"; btnRetest.Small = true; btnRetest.Style = PillButton.Kind.Gray;
             btnRetest.Style = PillButton.Kind.Gray;
             btnRetest.Click += delegate { BeginRetest(); };
             cardList.Controls.Add(btnRetest);
@@ -98,7 +98,7 @@ namespace AirPort
             btnInvExport.Click += delegate { ExportCsv(); };
             cardInv.Controls.Add(btnInvExport);
 
-            btnInvRetest = new PillButton(); btnInvRetest.Text = "测速测延迟"; btnInvRetest.Style = PillButton.Kind.Gray; btnInvRetest.Small = true; btnInvRetest.Square = true;
+            btnInvRetest = new PillButton(); btnInvRetest.Text = "重新测速"; btnInvRetest.Style = PillButton.Kind.Gray; btnInvRetest.Small = true;
             btnInvRetest.Click += delegate { BeginRetest(); };
             cardInv.Controls.Add(btnInvRetest);
 
@@ -291,3 +291,4 @@ namespace AirPort
         }
     }
 }
+

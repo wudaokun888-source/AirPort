@@ -1120,6 +1120,15 @@ namespace AirPort
 
         public int RowHeight = 56;
 
+        // HIG typography：同一行里字体大小不同的文字必须按基线对齐，否则视觉上就是「没对齐」
+        static float Ascent(Font f)
+        {
+            FontFamily ff = f.FontFamily;
+            return ff.GetCellAscent(f.Style) * f.Size / ff.GetEmHeight(f.Style);
+        }
+
+        static float TopOf(Font f, float baseline) { return baseline - Ascent(f); }
+
         public NodeList()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
@@ -1245,14 +1254,15 @@ namespace AirPort
                 if (r.Auto)
                 {
                     Ui.FillRound(g, rowRect, 10f, Color.FromArgb((int)(24 * rowT), Ui.Accent));
-                    float acy = rowRect.Y + rowRect.Height / 2f;
-                    using (SolidBrush ab = new SolidBrush(Color.FromArgb((int)(255 * rowT), Ui.Accent)))
-                        g.FillEllipse(ab, rowRect.X + 12, acy - 3.5f, 7f, 7f);
-                    Ui.Text(g, "自动选择", fName, Color.FromArgb(alpha, Ui.Accent), rowRect.X + 28, y + 10);
+                    // 一行里三种字号（标题 9.5 / 说明 9 / 右侧标记 9）统一压在同一条基线上
+                    float ab = y + 25f;
+                    using (SolidBrush abr = new SolidBrush(Color.FromArgb((int)(255 * rowT), Ui.Accent)))
+                        g.FillEllipse(abr, rowRect.X + 12, ab - 7f, 7f, 7f);
+                    Ui.Text(g, "自动选择", fName, Color.FromArgb(alpha, Ui.Accent), rowRect.X + 28, TopOf(fName, ab));
                     float anw = g.MeasureString("自动选择", fName).Width;
                     Ui.Text(g, "跟随最快节点 · 掉速自动切换", fSub,
-                        Color.FromArgb((int)(alpha * 0.8f), Ui.Accent), rowRect.X + 28 + anw + 8, y + 15);
-                    Ui.TextRight(g, "自动", fSub, Color.FromArgb((int)(alpha * 0.9f), Ui.Accent), rowRect.Right - 14, y + 18);
+                        Color.FromArgb((int)(alpha * 0.8f), Ui.Accent), rowRect.X + 28 + anw + 8, TopOf(fSub, ab));
+                    Ui.TextRight(g, "自动", fSub, Color.FromArgb((int)(alpha * 0.9f), Ui.Accent), rowRect.Right - 14, TopOf(fSub, ab));
                     if (i < rows.Count - 1)
                         using (Pen ap = new Pen(Color.FromArgb((int)(110 * rowT), Ui.Line), 1f))
                             g.DrawLine(ap, rowRect.X + 28, y + RowHeight - 1, rowRect.Right - 12, y + RowHeight - 1);
@@ -1266,8 +1276,11 @@ namespace AirPort
                 else if (i == hoverRow)
                     Ui.FillRound(g, rowRect, 10f, Color.FromArgb((int)(18 * rowT), 120, 120, 128));
 
+                // 两行共用两条基线：左列（国家·城市·代号 / 类型·地址）与右列（速度 / 延迟）必须压在同一基线上
+                float b1 = y + 26f, b2 = y + 45f;
+
                 // 左侧状态点
-                float cy = rowRect.Y + rowRect.Height / 2f;
+                float cy = y + RowHeight / 2f;
                 Color dot;
                 if (r.State == 2) dot = Ui.Red;
                 else if (r.State == 1) dot = Ui.Accent;
@@ -1281,22 +1294,22 @@ namespace AirPort
                 // 国家（大字加粗）> 城市（小一号浅色）> 节点代号（浅灰），三级层次一眼能分出主次
                 if (r.Region != null && r.Region.Length > 0)
                 {
-                    Ui.Text(g, r.Region, fRegion, nameCol, tx, y + 8);
+                    Ui.Text(g, r.Region, fRegion, nameCol, tx, TopOf(fRegion, b1));
                     float rw2 = g.MeasureString(r.Region, fRegion).Width;
                     float nx = tx + rw2 + 7;
                     if (r.City != null && r.City.Length > 0)
                     {
-                        Ui.Text(g, Ui.Clean(r.City), fCity, Color.FromArgb((int)(alpha * 0.75f), Ui.Sub), nx, y + 12);
+                        Ui.Text(g, Ui.Clean(r.City), fCity, Color.FromArgb((int)(alpha * 0.75f), Ui.Sub), nx, TopOf(fCity, b1));
                         nx += g.MeasureString(Ui.Clean(r.City), fCity).Width + 8;
                     }
-                    Ui.Text(g, Ui.Clean(r.Name), fName, Color.FromArgb((int)(alpha * 0.5f), 122, 126, 134), nx, y + 10);
+                    Ui.Text(g, Ui.Clean(r.Name), fName, Color.FromArgb((int)(alpha * 0.5f), 122, 126, 134), nx, TopOf(fName, b1));
                 }
                 else
                 {
-                    Ui.Text(g, Ui.Clean(r.Name), fName, nameCol, tx, y + 10);
+                    Ui.Text(g, Ui.Clean(r.Name), fName, nameCol, tx, TopOf(fName, b1));
                 }
                 Ui.Text(g, r.Type + " · " + r.Server + ":" + r.Port, fSub,
-                    Color.FromArgb(alpha, Ui.Sub), tx, y + 31);
+                    Color.FromArgb(alpha, Ui.Sub), tx, TopOf(fSub, b2));
 
                 // 状态小标签：已忽略（不参与自动选择）/ 网页打不开（测速再快也不用）
                 if (r.Ignored || r.WebOK == 0)
@@ -1305,25 +1318,25 @@ namespace AirPort
                     Color tc = r.Ignored ? Ui.Sub2 : Ui.Red;
                     float sw0 = g.MeasureString(r.Type + " · " + r.Server + ":" + r.Port, fSub).Width;
                     float cw = g.MeasureString(tag, fSub).Width + 10;
-                    RectangleF chip = new RectangleF(tx + sw0 + 9, y + 30, cw, 16);
-                    if (chip.Right < rowRect.Right - 96)
+                    RectangleF chip = new RectangleF(tx + sw0 + 9, b2 - Ascent(fSub) - 3, cw, 16);
+                    if (chip.Right < rowRect.Right - 110)
                     {
                         Ui.FillRound(g, chip, 4f, Color.FromArgb((int)(alpha * (r.Ignored ? 0.10f : 0.13f)), tc));
-                        Ui.Text(g, tag, fSub, Color.FromArgb((int)(alpha * 0.95f), tc), chip.X + 5, chip.Y + 1);
+                        Ui.Text(g, tag, fSub, Color.FromArgb((int)(alpha * 0.95f), tc), chip.X + 5, TopOf(fSub, b2));
                     }
                 }
 
-                // 右侧速度 / 测速中 / 失效
+                // 右侧速度 / 测速中 / 失效：单位列固定贴右，数字右对齐到单位左侧，间距恒定
                 float right = rowRect.Right - 14;
                 if (r.State == 1)
                 {
-                    Ui.TextRight(g, "测速中…", fSub, Color.FromArgb(alpha, Ui.Accent), right, y + 12);
-                    Ui.TextRight(g, "—", fSub, Color.FromArgb(alpha, Ui.Sub2), right, y + 32);
+                    Ui.TextRight(g, "测速中…", fSub, Color.FromArgb(alpha, Ui.Accent), right, TopOf(fSub, b1));
+                    Ui.TextRight(g, "—", fSub, Color.FromArgb(alpha, Ui.Sub2), right, TopOf(fSub, b2));
                 }
                 else if (r.State == 2)
                 {
-                    Ui.TextRight(g, "失效", fName, Color.FromArgb(alpha, Ui.Red), right, y + 10);
-                    Ui.TextRight(g, "连不上", fSub, Color.FromArgb((int)(alpha * 0.8f), Ui.Red), right, y + 32);
+                    Ui.TextRight(g, "失效", fName, Color.FromArgb(alpha, Ui.Red), right, TopOf(fName, b1));
+                    Ui.TextRight(g, "连不上", fSub, Color.FromArgb((int)(alpha * 0.8f), Ui.Red), right, TopOf(fSub, b2));
                 }
                 else
                 {
@@ -1332,17 +1345,19 @@ namespace AirPort
                     Color spc = r.Speed >= 300 ? Ui.Accent : (r.Speed >= 120 ? Ui.Txt : Ui.Sub);
                     if (r.Speed > 0)
                     {
-                        SizeF ssz = g.MeasureString(sp + " KB/s", fUnit);
-                        Ui.TextRight(g, sp, fSp, Color.FromArgb(alpha, spc), right - ssz.Width - 2, y + 10);
-                        Ui.Text(g, "KB/s", fUnit, Color.FromArgb(alpha, Ui.Sub), right - ssz.Width + 2, y + 16);
+                        float unitW = g.MeasureString("KB/s", fUnit).Width;
+                        float unitX = right - unitW;
+                        float numW = g.MeasureString(sp, fSp).Width;
+                        Ui.Text(g, sp, fSp, Color.FromArgb(alpha, spc), unitX - 4 - numW, TopOf(fSp, b1));
+                        Ui.Text(g, "KB/s", fUnit, Color.FromArgb(alpha, Ui.Sub), unitX, TopOf(fUnit, b1));
                     }
                     else
                     {
-                        Ui.TextRight(g, sp, fSp, Color.FromArgb(alpha, Ui.Sub2), right, y + 14);
+                        Ui.TextRight(g, sp, fSp, Color.FromArgb(alpha, Ui.Sub2), right, TopOf(fSp, b1));
                     }
 
                     string dl = r.Delay > 0 ? r.Delay + " ms" : "—";
-                    Ui.TextRight(g, dl, fSub, Color.FromArgb(alpha, Ui.Sub2), right, y + 32);
+                    Ui.TextRight(g, dl, fSub, Color.FromArgb(alpha, Ui.Sub2), right, TopOf(fSub, b2));
                 }
 
                 // 分隔线

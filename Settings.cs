@@ -294,7 +294,8 @@ namespace AirPort
         {
             Label cap = RowLabel(name);
             Label val = Mk("", 9f, true, Ui.Txt);
-            val.TextAlign = ContentAlignment.MiddleLeft;
+            // 数值列右对齐：三行「120 KB/s / 100 个 / 150 个」的右边缘落在同一条竖线上
+            val.TextAlign = ContentAlignment.MiddleRight;
             HSlider sl = new HSlider();
             sl.Min = min; sl.Max = max;
             int cur = get();
@@ -375,6 +376,7 @@ namespace AirPort
             r.Tab = tab; r.Kind = 2; r.Name = name; r.Keys = keys == null ? "" : keys;
             r.Ds = def == null ? "" : def; r.GetS = get; r.SetS = set;
             r.Lb = RowLabel(name);
+            r.H = Ui.Z(64);          // 单行输入改成「标题一行 + 输入框整行」，和下面的多行框左边缘对齐
             r.Txt = PlainBox();
             r.Box = new FieldBox();
             r.Box.Controls.Add(r.Txt);
@@ -393,7 +395,7 @@ namespace AirPort
             r.Lb = RowLabel(name);
             r.Txt = PlainBox();
             r.Txt.Multiline = true;
-            r.Txt.ScrollBars = ScrollBars.Vertical;
+            r.Txt.ScrollBars = ScrollBars.None;   // 圆角浅灰框里嵌原生滚动条很突兀，靠滚轮/光标滚动
             r.Txt.Font = new Font("Consolas", 8.5F);
             r.Txt.Leave += delegate { AutoApply(); };
             r.Box = new FieldBox();
@@ -719,6 +721,20 @@ namespace AirPort
                 lbUpdHint.SetBounds(x + Z(116), y + Z(24), Math.Max(Z(120), w - Z(116)), Z(18));
             }, "更新 版本 检查 升级 新版本 下载 重新启动", btnCheckUpd, lbVerUpd, lbUpdHint);
 
+            // 免责声明：首次启动已经弹过一次，这里随时可以再看全文
+            btnLegal = new PillButton();
+            btnLegal.Text = "查看全文";
+            btnLegal.Style = PillButton.Kind.Tinted;
+            btnLegal.Small = true;
+            btnLegal.Radius = 10f;
+            btnLegal.Click += delegate { Legal.View(this); };
+            lbLegal = Mk("本地代理工具，节点来自公开免费源；请在法律允许的范围内使用", 8.0f, false, Ui.Sub2);
+            AddCustom(3, "免责声明与用户协议", 66, delegate(int x, int y, int w)
+            {
+                btnLegal.SetBounds(x, y, Z(108), Z(32));
+                lbLegal.SetBounds(x + Z(116), y + Z(2), Math.Max(Z(120), w - Z(116)), Z(20));
+            }, "免责 声明 条款 协议 法律 合规 授权 用户协议", btnLegal, lbLegal);
+
             HookSecWheel();
         }
 
@@ -726,6 +742,8 @@ namespace AirPort
         Label lbVerUpd, lbUpdHint;
         PillButton btnCheckUpd;
         PillButton btnTopUpd;
+        PillButton btnLegal;
+        Label lbLegal;
         bool checkingUpdate = false;
 
         bool updatingNow = false;
@@ -1033,11 +1051,12 @@ namespace AirPort
                         break;
                     case 2:
                         {
-                            int boxW = Math.Min(Z(260), Math.Max(Z(140), cw / 2));
-                            r.Lb.SetBounds(x, y + Z(3), Math.Max(Z(60), cw - resetW - gap - boxW - gap), Z(26));
-                            r.Box.SetBounds(x + cw - resetW - gap - boxW, y + Z(1), boxW, Z(26));
-                            r.Txt.SetBounds(Z(8), Z(5), boxW - Z(16), Z(18));
-                            r.Rst.SetBounds(x + cw - resetW, y + Z(1), resetW, Z(26));
+                            // 标题一行、输入框整行，左边缘和下面多行输入框对齐，不再缩在右边半宽处
+                            int bw = Math.Max(Z(120), cw - resetW - gap);
+                            r.Lb.SetBounds(x, y, bw, Z(20));
+                            r.Box.SetBounds(x, y + Z(24), bw, Z(30));
+                            r.Txt.SetBounds(Z(9), Z(6), bw - Z(18), Z(18));
+                            r.Rst.SetBounds(x + cw - resetW, y, resetW, Z(24));
                             y += r.H;
                         }
                         break;
