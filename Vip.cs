@@ -58,6 +58,7 @@ namespace AirPort
 
         static byte[] key;
         static string devCache = "";
+        static string legacyDev = "";
 
         static byte[] Key()
         {
@@ -126,14 +127,26 @@ namespace AirPort
             return g;
         }
 
-        /// <summary>本机设备码（发给商家端核对、发码用，换机才变）</summary>
+        /// <summary>
+        /// 本机设备码（发给商家端核对、发码用，换机才变）。
+        /// 与「联系客服」里显示的那一串必须是同一个值，否则客户给客服发的码和商家端发码用的码对不上。
+        /// </summary>
         public static string DeviceCode
         {
             get
             {
-                if (devCache.Length == 0)
-                    devCache = B32(Hmac("device|" + Seed()), 8);
+                if (devCache.Length == 0) devCache = Wire.DeviceCode();
                 return devCache;
+            }
+        }
+
+        /// <summary>旧版设备码（1.59 及以前会话里用的算法）：只为兼容已发出的激活码，不再显示</summary>
+        public static string LegacyDeviceCode
+        {
+            get
+            {
+                if (legacyDev.Length == 0) legacyDev = B32(Hmac("device|" + Seed()), 8);
+                return legacyDev;
             }
         }
 
@@ -168,10 +181,20 @@ namespace AirPort
         /// <summary>校验授权码：有效返回到期时间戳，无效返回 0</summary>
         public static long Verify(string code)
         {
+            long v = VerifyFor(code, DeviceCode);
+            if (v > 0) return v;
+            // 老版本设备码发出去过的码继续认，避免升级后已买用户掉会员
+            string old = LegacyDeviceCode;
+            if (!string.Equals(old, DeviceCode, StringComparison.OrdinalIgnoreCase)) return VerifyFor(code, old);
+            return 0;
+        }
+
+        static long VerifyFor(string code, string device)
+        {
             string c = Normalize(code);
             if (c.Length != 16) return 0;
             string pre = c.Substring(0, 4), sig = c.Substring(4, 12);
-            string device = DeviceCode.ToUpper();
+            device = device.ToUpper();
             bool digits = true;
             foreach (char ch in pre) if (ch < '0' || ch > '9') { digits = false; break; }
             if (digits)

@@ -416,6 +416,7 @@ namespace AirPort
                 LoadSet();
                 Vip.Load();                   // 本机会员授权（离线，只读本地文件）
                 Notif.Load();                 // 客服未读状态（红点用）
+                UpdateUnreadDot();            // 启动就把红点亮出来，别等下一轮轮询
                 ApplyVipToUI();
                 if (dotUnread != null) dotUnread.Visible = Notif.Unread > 0;   // 上次没看完的未读，开机就挂着红点
                 // 截图核对用：直接用某一页启动（NP_START_PAGE=4 就是会员页）

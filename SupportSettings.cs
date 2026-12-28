@@ -209,8 +209,9 @@ namespace AirPort
                 cy += Ui.Z(32);
                 rowHelp.H = (cy - y);
             };
-            foreach (Control cc in rowHelp.Extra) secPanel.Controls.Add(cc);
-            rows.Add(rowHelp);
+            // 客服入口已整体搬到「会员」页（会员页底部的「联系客服」卡）：
+            // 设置页不再重复放一份，避免两处设备码不一致、红点指不到具体按钮。
+            // 上面这些控件保留构建但不挂到设置页，供后续复用。
 
             // ---------------- 系统更新 ----------------
             lbUpdHead = Mk("系统更新", FS_HDR, false, HdrColor);

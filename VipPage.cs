@@ -9,10 +9,13 @@ namespace AirPort
     // ---------------- 会员页：状态 / 两档套餐 / 收款码付款 / 激活码 ----------------
     public partial class MainForm
     {
-        Card cardVipStatus, cardVipQr, cardVipBuy, cardVipAct;
+        Card cardVipStatus, cardVipQr, cardVipBuy, cardVipAct, cardVipHelp;
         Label lbVipTitle, lbVipState, lbVipDev, lbQrCap, lbVipAmt, lbVipAmtCap;
         Label lbBuyCap, lbPlanNote, lbTxnCap, lbTxnHint, lbActCap, lbActHint;
-        PillButton btnVipCopy, btnPlanYear, btnPlanLife, btnTxn, btnAct;
+        Label lbVipHelpName, lbVipHelpSub, lbVipHelpState;
+        PillButton btnVipCopy, btnPlanYear, btnPlanLife, btnTxn, btnAct, btnVipChat;
+        RoundBadge badgeVipHelp;
+        DotBadge dotVipHelp;
         PictureBox picQr;
         FieldBox fieldTxn, fieldCode;
         TextBox txtTxn, txtCode;
@@ -128,6 +131,34 @@ namespace AirPort
 
             lbActHint = Mk("粘贴收到的激活码，格式 0000-XXXX-XXXX-XXXX，前后带说明文字也能识别。", 8.5f, false, Ui.Sub);
             cardVipAct.Controls.Add(lbActHint);
+
+            // ---- 联系客服：放在会员页，付款/开通/掉会员都在这一页能直接问作者 ----
+            cardVipHelp = new Card(); cardVipHelp.Radius = 16f;
+            Controls.Add(cardVipHelp);
+            badgeVipHelp = new RoundBadge();
+            badgeVipHelp.Glyph = "客";
+            badgeVipHelp.Fill = Ui.Accent;
+            badgeVipHelp.BackColor = Ui.CardBg;
+            cardVipHelp.Controls.Add(badgeVipHelp);
+            lbVipHelpName = Mk("联系客服", 10f, true, Ui.Txt);
+            cardVipHelp.Controls.Add(lbVipHelpName);
+            lbVipHelpSub = Mk("Rich · 人工回复，不是机器人", 9f, false, Ui.Sub);
+            cardVipHelp.Controls.Add(lbVipHelpSub);
+            lbVipHelpState = Mk("在线 · 通常 10 分钟内回复", 9f, false, Ui.Green);
+            cardVipHelp.Controls.Add(lbVipHelpState);
+            btnVipChat = new PillButton();
+            btnVipChat.Text = "开始在线对话";
+            btnVipChat.Style = PillButton.Kind.Primary;
+            btnVipChat.Radius = 12f;
+            btnVipChat.UseOwnFont = true;
+            btnVipChat.Font = Ui.F(9.5f, true);
+            btnVipChat.Click += delegate { OpenChat(""); };
+            cardVipHelp.Controls.Add(btnVipChat);
+            dotVipHelp = new DotBadge();
+            dotVipHelp.Size = new Size(Z(9), Z(9));
+            dotVipHelp.Visible = false;
+            cardVipHelp.Controls.Add(dotVipHelp);
+            dotVipHelp.BringToFront();
 
             vipTimer = new System.Windows.Forms.Timer();
             vipTimer.Interval = 20000;
@@ -292,9 +323,41 @@ namespace AirPort
 
         bool freeLimitToastShown;
 
+        /// <summary>「启用代理」下方那行免费版额度：代理开着就走倒计时，没开就写单次时长</summary>
+        void UpdateFreeHint()
+        {
+            if (lbFreeHint == null) return;
+            bool free = Vip.EnforceFreeLimits && !Vip.IsVip;
+            if (lbFreeHint.Visible != free)
+            {
+                lbFreeHint.Visible = free;
+                LayoutAll();          // 常规提示要跟着上下让位
+            }
+            if (!free)
+            {
+                if (lbFreeHint.Text.Length > 0) lbFreeHint.Text = "";
+                return;
+            }
+            string t;
+            if (kernelUp && Vip.ProxyStartMs > 0)
+            {
+                long used = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Vip.ProxyStartMs;
+                long left = Vip.FreeProxyMinutes * 60000L - used;
+                if (left < 0) left = 0;
+                t = "免费版 · 本次剩 " + (left / 60000).ToString("00") + ":" + ((left / 1000) % 60).ToString("00");
+            }
+            else
+            {
+                t = "免费版 · 单次 " + Vip.FreeProxyMinutes + " 分钟";
+            }
+            t += " · 今日还可获取 " + Vip.FetchLeft + " 次";
+            if (lbFreeHint.Text != t) lbFreeHint.Text = t;
+        }
+
         /// <summary>免费版单次代理 30 分钟：到点自动停，并提示开通会员</summary>
         void CheckFreeProxyLimit()
         {
+            UpdateFreeHint();
             if (!Vip.EnforceFreeLimits || Vip.IsVip) return;
             if (!kernelUp) { freeLimitToastShown = false; return; }
             if (Vip.ProxyStartMs <= 0) return;
@@ -343,14 +406,23 @@ namespace AirPort
             lbVipDev.SetBounds(Z(18), Z(62), Math.Max(Z(120), cw - Z(36) - Z(120)), Z(18));
             btnVipCopy.SetBounds(cw - Z(18) - Z(104), Z(50), Z(104), Z(30));
 
+            // 窗口拉矮时整页压缩：正常间距 12，紧凑 8；收款码卡、激活码卡、客服卡一起收，
+            // 保证最后一张卡完整落在可视区里，任何尺寸都不裁字
+            int normalTotal = Z(44) + Z(96) + Z(12) + Z(300) + Z(12) + Z(94) + Z(12) + Z(88);
+            bool tight = normalTotal + Z(8) > h;
+            int gap = tight ? Z(8) : Z(12);
+            int qh = tight ? Z(256) : Z(300);
+            int actH = tight ? Z(88) : Z(94);
+            int helpH = tight ? Z(76) : Z(88);
+
             // 左：收款码
             int qw = Math.Min(Z(232), Math.Max(Z(200), cw / 3));
-            int qy = Z(152), qh = Z(300);
+            int qy = Z(44) + Z(96) + gap;
             cardVipQr.SetBounds(x0, qy, qw, qh);
             lbQrCap.SetBounds(Z(16), Z(12), qw - Z(32), Z(20));
-            int side = Math.Min(Z(176), qw - Z(48));
-            picQr.SetBounds((qw - side) / 2, Z(36), side, side);
-            int ay = Z(36) + side + Z(6);
+            int side = Math.Min(tight ? Z(140) : Z(176), qw - Z(48));
+            picQr.SetBounds((qw - side) / 2, tight ? Z(32) : Z(36), side, side);
+            int ay = (tight ? Z(32) : Z(36)) + side + Z(6);
             lbVipAmt.SetBounds(Z(16), ay, qw - Z(32), Z(42));
             lbVipAmtCap.SetBounds(Z(16), ay + Z(42), qw - Z(32), Z(18));
 
@@ -358,30 +430,58 @@ namespace AirPort
             int rx = x0 + qw + Z(12), rw = cw - qw - Z(12);
             cardVipBuy.SetBounds(rx, qy, rw, qh);
             int inW = rw - Z(36);
-            lbBuyCap.SetBounds(Z(18), Z(10), inW, Z(24));
-            btnPlanYear.SetBounds(Z(18), Z(42), inW, Z(46));
-            btnPlanLife.SetBounds(Z(18), Z(94), inW, Z(46));
-            lbPlanNote.SetBounds(Z(18), Z(148), inW, Z(18));
-            lbTxnCap.SetBounds(Z(18), Z(176), inW, Z(18));
+            int ry = tight ? Z(8) : Z(10);          // 第一个标题的顶距
+            lbBuyCap.SetBounds(Z(18), ry, inW, Z(22));
+            int planH = tight ? Z(40) : Z(46);
+            int plan1 = ry + Z(22) + Z(2);
+            int plan2 = plan1 + planH + (tight ? Z(4) : Z(6));
+            btnPlanYear.SetBounds(Z(18), plan1, inW, planH);
+            btnPlanLife.SetBounds(Z(18), plan2, inW, planH);
+            int noteY = plan2 + planH + (tight ? Z(6) : Z(8));
+            lbPlanNote.SetBounds(Z(18), noteY, inW, Z(16));
+            int txnCapY = noteY + Z(22);
+            lbTxnCap.SetBounds(Z(18), txnCapY, inW, Z(16));
+            int fieldY = txnCapY + Z(20);
+            int fieldH = tight ? Z(32) : Z(34);
             int btnW = Z(126);
-            fieldTxn.SetBounds(Z(18), Z(198), Math.Max(Z(120), inW - btnW - Z(10)), Z(34));
-            txtTxn.SetBounds(Z(10), Z(9), Math.Max(Z(60), inW - btnW - Z(38)), Z(18));
-            btnTxn.SetBounds(Z(18) + Math.Max(Z(120), inW - btnW - Z(10)) + Z(10), Z(198), btnW, Z(34));
-            lbTxnHint.SetBounds(Z(18), Z(240), inW, Z(24));
+            fieldTxn.SetBounds(Z(18), fieldY, Math.Max(Z(120), inW - btnW - Z(10)), fieldH);
+            txtTxn.SetBounds(Z(10), Z(8), Math.Max(Z(60), inW - btnW - Z(38)), Z(17));
+            btnTxn.SetBounds(Z(18) + Math.Max(Z(120), inW - btnW - Z(10)) + Z(10), fieldY, btnW, fieldH);
+            lbTxnHint.SetBounds(Z(18), fieldY + fieldH + Z(4), inW, Z(22));
 
             // 底部：激活码
-            int actY = qy + qh + Z(12);
-            cardVipAct.SetBounds(x0, actY, cw, Z(94));
-            lbActCap.SetBounds(Z(18), Z(12), Z(200), Z(20));
+            int actY = qy + qh + gap;
+            cardVipAct.SetBounds(x0, actY, cw, actH);
+            int aTop = tight ? Z(8) : Z(12);
+            lbActCap.SetBounds(Z(18), aTop, Z(200), Z(18));
             int actInW = cw - Z(36);
             int abtnW = Z(110);
-            fieldCode.SetBounds(Z(18), Z(36), Math.Max(Z(120), actInW - abtnW - Z(10)), Z(34));
-            txtCode.SetBounds(Z(10), Z(9), Math.Max(Z(60), actInW - abtnW - Z(38)), Z(18));
-            btnAct.SetBounds(Z(18) + Math.Max(Z(120), actInW - abtnW - Z(10)) + Z(10), Z(36), abtnW, Z(34));
-            lbActHint.SetBounds(Z(18), Z(72), actInW, Z(18));
+            int actFieldY = aTop + Z(18) + Z(6);
+            int actFieldH = tight ? Z(32) : Z(34);
+            fieldCode.SetBounds(Z(18), actFieldY, Math.Max(Z(120), actInW - abtnW - Z(10)), actFieldH);
+            txtCode.SetBounds(Z(10), Z(8), Math.Max(Z(60), actInW - abtnW - Z(38)), Z(17));
+            btnAct.SetBounds(Z(18) + Math.Max(Z(120), actInW - abtnW - Z(10)) + Z(10), actFieldY, abtnW, actFieldH);
+            lbActHint.SetBounds(Z(18), actFieldY + actFieldH + Z(3), actInW, Z(17));
+
+            // 联系客服卡：徽标 + 两行说明 + 右侧按钮，18px 内边距、同一基线
+            int helpY = actY + actH + gap;
+            cardVipHelp.SetBounds(x0, helpY, cw, helpH);
+            int badgeY = tight ? Z(10) : Z(14);
+            badgeVipHelp.SetBounds(Z(18), badgeY, Z(34), Z(34));
+            int htx = Z(64), htw = cw - Z(64) - Z(18);
+            int nameY = tight ? Z(8) : Z(10);
+            lbVipHelpName.SetBounds(htx, nameY, Math.Max(Z(80), htw - Z(140)), Z(18));
+            lbVipHelpSub.SetBounds(htx, nameY + Z(18), Math.Max(Z(80), htw), Z(16));
+            lbVipHelpState.SetBounds(htx, nameY + Z(34), Math.Max(Z(80), htw), Z(16));
+            int hbtnH = tight ? Z(32) : Z(34);
+            btnVipChat.SetBounds(cw - Z(18) - Z(128), (helpH - hbtnH) / 2, Z(128), hbtnH);
+            if (dotVipHelp != null)
+                dotVipHelp.SetBounds(btnVipChat.Right - Z(9), btnVipChat.Top - Z(4), Z(9), Z(9));
 
             bool on = page == 4;
             cardVipStatus.Visible = on; cardVipQr.Visible = on; cardVipBuy.Visible = on; cardVipAct.Visible = on;
+            cardVipHelp.Visible = on;
+            if (dotVipHelp != null) dotVipHelp.Visible = on && Notif.Unread > 0;
             if (vipTimer != null)
             {
                 if (on && !vipTimer.Enabled) vipTimer.Start();

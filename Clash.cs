@@ -18,6 +18,7 @@ namespace AirPort
         PictureBox logoNav;
         Card cardNav, cardCountry, cardFetch;
         Label lbBrand, lbNavCap, lbCountryCap, lbFetchTip, lbFetchStat, lbPowerHint, lbFetchTitle, lbNavFoot, lbAbout, lbFetchPct;
+        Label lbFreeHint;          // 免费版额度：本次剩余时间 + 今日剩余获取次数，贴在「启用代理」下方
         Label lbNavFetch;          // 侧栏常驻的获取进度（哪一页都看得见）
         LineProgress pbNav;
         Label lbPreferCap;
@@ -79,13 +80,13 @@ namespace AirPort
             navSet = Nav("设置"); navSet.Click += delegate { SetPage(3); };
             navVip = Nav("会员"); navVip.Click += delegate { SetPage(4); };
 
-            // 作者在客服里回消息时，「设置」右上角出红点（客服入口就在设置里），托盘再弹一条通知
+            // 作者在客服里回消息时：「会员」右上角出红点（客服入口就在会员页），托盘再弹一条通知
             dotUnread = new DotBadge();
             dotUnread.Size = new Size(Z(8), Z(8));
             dotUnread.Visible = false;
-            // 挂在「设置」这一项里面，跟着它一起移动，永远不会跑位
-            navSet.Controls.Add(dotUnread);
-            navSet.Resize += delegate { PlaceDot(); };
+            // 挂在「会员」这一项里面，跟着它一起移动，永远不会跑位
+            navVip.Controls.Add(dotUnread);
+            navVip.Resize += delegate { PlaceDot(); };
             Notif.Changed = delegate { Safe(delegate { UpdateUnreadDot(); }); };
             notifTimer = new System.Windows.Forms.Timer();
             notifTimer.Interval = 60000;
@@ -123,6 +124,11 @@ namespace AirPort
 
             lbPowerHint = Mk("一键开启本地代理，运行中自动切换最快节点", 9.0f, false, Ui.Sub);
             cardHero.Controls.Add(lbPowerHint);
+
+            // 免费版额度提示：就贴在「启用代理」按钮下方，写着本次剩余分钟和今日剩余次数
+            lbFreeHint = Mk("", 9.0f, false, Ui.Orange);
+            lbFreeHint.Visible = false;
+            cardHero.Controls.Add(lbFreeHint);
 
             // ---------------- 下载测速（大开关右下方的小胶囊） ----------------
             btnSpeedTest = new PillButton();
@@ -316,11 +322,11 @@ namespace AirPort
         }
 
         /// <summary>未读红点的显示状态</summary>
-        /// <summary>红点贴在「设置」右上角（相对导航项自身定位）</summary>
+        /// <summary>红点贴在「会员」右上角（相对导航项自身定位）</summary>
         void PlaceDot()
         {
-            if (dotUnread == null || navSet == null) return;
-            dotUnread.Location = new Point(Math.Max(0, navSet.Width - Z(16)), Z(7));
+            if (dotUnread == null || navVip == null) return;
+            dotUnread.Location = new Point(Math.Max(0, navVip.Width - Z(16)), Z(7));
             dotUnread.BringToFront();
         }
 
@@ -334,12 +340,20 @@ namespace AirPort
                 dotUnread.BringToFront();
                 if (dotUnread.Parent != null) dotUnread.Parent.Invalidate();
             }
+            // 会员页「开始在线对话」按钮上的红点：直接指到该点的那个按钮
+            if (dotVipHelp != null)
+            {
+                dotVipHelp.Visible = Notif.Unread > 0 && cardVipHelp != null && cardVipHelp.Visible;
+                if (dotVipHelp.Visible) dotVipHelp.BringToFront();
+            }
             if (Notif.Unread == 0) unreadBallooned = 0;
         }
 
         /// <summary>后台看一眼有没有作者新消息：有就亮红点＋托盘弹通知（60 秒一轮）</summary>
         void PollUnread()
         {
+            // 自检截图时不去问服务器：否则未读会被真实状态刷掉，红点截不出来
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--uishot") >= 0) return;
             Notif.Poll(delegate(int n)
             {
                 if (n < 0) return;
@@ -353,7 +367,7 @@ namespace AirPort
                         {
                             if (tray != null)
                                 tray.ShowBalloonTip(5000, "AirPort · 有新回复",
-                                    "作者回复了你 " + n + " 条消息，点「设置 → 联系客服」查看", ToolTipIcon.Info);
+                                    "作者回复了你 " + n + " 条消息，点「会员 → 联系客服」查看", ToolTipIcon.Info);
                         }
                         catch { }
                     }
@@ -1193,7 +1207,12 @@ namespace AirPort
                 lbSub.SetBounds(Z(24), sy, cw - Z(330), Z(18));
                 int by = sy + Z(18) + Z(12);
                 btnPower.SetBounds(Z(24), by, Z(236), Z(56));
-                lbPowerHint.SetBounds(Z(24), by + Z(62), cw - Z(60), Z(18));
+                // 免费版：按钮正下方一行就是额度（本次剩多少、今天还能获取几次），
+                // 常规提示顺延到下一行，两行都留够行高，不挤在一起
+                bool freeRow = Vip.EnforceFreeLimits && !Vip.IsVip;
+                lbFreeHint.Visible = freeRow;
+                lbFreeHint.SetBounds(Z(24), by + Z(62), cw - Z(60), Z(18));
+                lbPowerHint.SetBounds(Z(24), freeRow ? by + Z(80) : by + Z(62), cw - Z(60), Z(18));
                 // 优先地区下拉放在大开关右边，标签与按钮顶部对齐、输入框与按钮底部对齐
                 int pfx = Z(24) + Z(236) + Z(28);
                 int pfw = Math.Min(Z(190), Math.Max(Z(132), cw - Z(292) - pfx - Z(12)));
