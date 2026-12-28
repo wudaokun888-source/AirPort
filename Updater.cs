@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -20,6 +20,14 @@ namespace AirPort
     /// </summary>
     static class Updater
     {
+        /// <summary>这台机器默认没开 TLS 1.2/1.3，不显式打开的话每次 HTTPS 都会报
+        /// 「未能创建 SSL/TLS 安全通道」，更新就会全线失败（1.46 及以前的下载失败就是这个原因）。</summary>
+        static Updater()
+        {
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)12288; }
+            catch { try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { } }
+        }
+
         public const string Repo = "wudaokun888-source/AirPort";
         /// <summary>当前版本取自程序集（build.ps1 注入）。以前这里是写死的字符串，装上新版还会说自己是旧版，
         /// 于是每次启动都提示有更新、反复下载同一个包。</summary>
@@ -42,6 +50,19 @@ namespace AirPort
         /// <summary>进度窗是否已经打开：防止自动检查和手动检查各开一个，变成两个更新窗口</summary>
         public static volatile bool DialogOpen = false;
 
+        /// <summary>把 .NET 的报文压缩成半句话，进度窗/弹窗里不刷屏</summary>
+        static string ShortErr(string e)
+        {
+            if (e == null) return "失败";
+            if (e.IndexOf("解析") >= 0 || e.IndexOf("resolve", StringComparison.OrdinalIgnoreCase) >= 0) return "域名解析失败";
+            if (e.IndexOf("超时") >= 0 || e.IndexOf("timed out", StringComparison.OrdinalIgnoreCase) >= 0) return "超时";
+            if (e.IndexOf("429") >= 0) return "被限流(429)";
+            if (e.IndexOf("403") >= 0) return "被拒绝(403)";
+            if (e.IndexOf("404") >= 0) return "文件不存在(404)";
+            if (e.IndexOf("中止") >= 0 || e.IndexOf("abort", StringComparison.OrdinalIgnoreCase) >= 0) return "连接被中断";
+            if (e.IndexOf("SSL") >= 0 || e.IndexOf("TLS") >= 0) return "TLS 握手失败";
+            return e.Length > 40 ? e.Substring(0, 40) : e;
+        }
         static IWebProxy ProxyFor(bool useLocal)
         {
             if (!useLocal) return null;
@@ -60,17 +81,13 @@ namespace AirPort
         public const string PageUrl = "https://github.com/" + Repo + "/releases";
 
         /// <summary>GitHub 加速镜像，空串代表直连。顺序不重要：下载前会先并发试一遍，按实测速度排。</summary>
+        // 2026-12-29 实测：hub.gitmirror.com / ghproxy.cc / ghfast.top / gh.llkk.cc / gh-proxy.net 已解析不到（DNS 直接失败），
+        // 留着只会白等几秒探测；ghproxy.net 最快，gh-proxy.com 慢但能通，gh-proxy.cn 时好时坏当兜底。
         static readonly string[] Mirrors = new string[] {
-            "https://gh-proxy.cn",
+            "",
             "https://ghproxy.net",
             "https://gh-proxy.com",
-            "https://ghfast.top",
-            "https://ghproxy.cc",
-            "https://gh.llkk.cc",
-            "https://hub.gitmirror.com",
-            "https://ghps.cc",
-            "https://gh-proxy.net",
-            ""
+            "https://gh-proxy.cn"
         };
 
         static string Via(string host, string url)
@@ -182,16 +199,60 @@ namespace AirPort
             return best;
         }
 
-        /// <summary>下载新版本 exe 到数据目录下的 update 文件夹，返回文件路径。
-        /// 国内直连 GitHub 太慢：先并发测一遍「镜像 × 直连/代理」，再拿最快的前三条线路一起分段下。</summary>
+        /// <summary>从版本号挑出真实的资产文件名：有的版本发的是 AirPort-1.45.exe，有的叫 AirPort.exe。</summary>
         public static string Download(string version, Action<int, string> progress, Func<bool> cancelled, out string reason)
         {
+            string name = ResolveAsset(version);
+            string why = "", file = DownloadOne(version, name, progress, cancelled, out why);
+            if (file != null) { reason = ""; return file; }
+            if (!why.Contains("404") && !why.Contains("文件不存在")) { reason = why; return null; }
+            // 名字猜错了（发版时叫 AirPort.exe 而不是 AirPort-x.y.exe）：换另一个名字再来一遍
+            string other = name == "AirPort.exe" ? ("AirPort-" + version + ".exe") : "AirPort.exe";
+            string why2 = "";
+            string alt = DownloadOne(version, other, progress, cancelled, out why2);
+            if (alt != null) { reason = ""; return alt; }
+            reason = why;
+            return null;
+        }
+
+
+        /// <summary>问一下这个版本到底叫什么文件名：有的版本发的是 AirPort-1.45.exe，有的是 AirPort.exe。
+        /// 先问 GitHub API 拿资产列表（快），问不到就按惯例猜，下载失败还会换另一个名字再试。</summary>
+        static string ResolveAsset(string version)
+        {
+            string dflt = "AirPort-" + version + ".exe";
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/" + Repo + "/releases/tags/v" + version);
+                req.Timeout = 6000;
+                req.ReadWriteTimeout = 6000;
+                req.Proxy = null;
+                req.UserAgent = "AirPort/" + Version;
+                req.Accept = "application/vnd.github+json";
+                string body;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), System.Text.Encoding.UTF8))
+                    body = sr.ReadToEnd();
+                string best = "";
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(body, "\"name\"\\s*:\\s*\"(AirPort[^\"]*\\.exe)\""))
+                {
+                    string n = m.Groups[1].Value;
+                    if (n.IndexOf("Setup", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    if (n.IndexOf(version, StringComparison.Ordinal) >= 0) return n;   // 带版本号的最准确
+                    if (best.Length == 0) best = n;
+                }
+                if (best.Length > 0) return best;
+            }
+            catch { }
+            return dflt;
+        }
+        static string DownloadOne(string version, string name, Action<int, string> progress, Func<bool> cancelled, out string reason)
+        {
             reason = "";
-            string name = "AirPort-" + version + ".exe";
-            string path = "https://github.com/" + Repo + "/releases/download/v" + version + "/" + name;
             string dir = Path.Combine(Core.DataDir, "update");
             Directory.CreateDirectory(dir);
             string outFile = Path.Combine(dir, name);
+            string path = "https://github.com/" + Repo + "/releases/download/v" + version + "/" + name;
             try { ServicePointManager.DefaultConnectionLimit = 64; } catch { }
 
             if (progress != null) progress(0, "正在挑选最快的下载线路…");
@@ -236,7 +297,8 @@ namespace AirPort
                 Core.Log("多线路分段下载失败: " + lastErr);
             }
 
-            // 兜底：逐条线路再试（分段或单连接）
+            // 兜底：逐条线路再试（分段或单连接）；每条失败都记下来，最后一次性告诉用户哪条不通
+            System.Text.StringBuilder fails = new System.Text.StringBuilder();
             foreach (Route r in ranked)
             {
                 if (cancelled()) { reason = "已取消"; return null; }
@@ -253,8 +315,10 @@ namespace AirPort
                 string single = FetchSingle(u, outFile, progress, cancelled, via, ProxyFor(r.Proxy), out lastErr);
                 if (single != null) { CleanOld(dir, outFile); return single; }
                 Core.Log("单连接下载失败（" + via + "）: " + lastErr);
+                if (fails.Length > 0) fails.Append("；");
+                fails.Append(HostName(r.Host) + (r.Proxy ? "(代理)" : "") + " " + ShortErr(lastErr));
             }
-            reason = lastErr;
+            reason = fails.Length > 0 ? ("所有线路都没通（" + fails.ToString() + "）") : lastErr;
             return null;
         }
 

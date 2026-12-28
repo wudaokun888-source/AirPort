@@ -222,7 +222,7 @@ namespace AirPort
 
             using (Font fs = Ui.F(8.6f, false))
             using (SolidBrush sb = new SolidBrush(Ui.Sub))
-                g.DrawString(gate ? "使用前请阅读并同意以下条款" : "凯迪小拉克 · AirPort " + Updater.Version, fs, sb, pad + 1, pad + Ui.Z(28));
+                g.DrawString(gate ? "使用前请阅读并同意以下条款" : "Rich · AirPort " + Updater.Version, fs, sb, pad + 1, pad + Ui.Z(28));
 
             using (Pen p = new Pen(Ui.Line))
                 g.DrawLine(p, pad, pad + Ui.Z(54), ClientSize.Width - pad, pad + Ui.Z(54));
