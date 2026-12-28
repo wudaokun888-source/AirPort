@@ -40,6 +40,7 @@ import java.util.Locale
 class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private var content: LinearLayout? = null
+    private var navBar: View? = null
     private var navItems: Array<TextView> = arrayOf()
     private var tabIcons: Array<TabIcon> = arrayOf()
     private var page = 0
@@ -583,6 +584,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             t
         }
         root.addView(navWrap)
+        navBar = navWrap
         setContentView(root)
         switchPage(if (lastPage in 0..3) lastPage else 0)
     }
@@ -610,6 +612,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         page = i
         lastPage = i
         subOpen = false
+        navBar?.visibility = View.VISIBLE
         paintTabs(i)
         clearRows()
         val c = content ?: return
@@ -680,6 +683,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private fun openSub(title: String, body: View) {
         subOpen = true
+        navBar?.visibility = View.GONE
         paintTabs(-1)
         val c = content ?: return
         c.removeAllViews()
@@ -690,6 +694,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     /** 二级页：body 自己管滚动（聊天页用，输入框要钉在底部） */
     private fun openSubFixed(title: String, body: View) {
         subOpen = true
+        navBar?.visibility = View.GONE
         paintTabs(-1)
         val c = content ?: return
         c.removeAllViews()
@@ -3939,6 +3944,60 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         sc.setBackgroundColor(Color.TRANSPARENT)
         col.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        // 发送一条文本：本地先上屏，再异步投递（发送失败会提示）
+        fun sendText(text: String) {
+            val t = text.trim()
+            if (t.isEmpty()) return
+            val dev = Prefs.deviceCode(this)
+            val model = Build.MANUFACTURER + " " + Build.MODEL
+            val me = Wire.Msg(
+                "me" + System.currentTimeMillis(), System.currentTimeMillis(),
+                Wire.KIND_CHAT, dev, t, model
+            )
+            addChat(me)
+            Thread {
+                val ok = Wire.sendToSeller(dev, Wire.KIND_CHAT, t, model)
+                ui.post { if (!ok) toast("发送失败，检查网络后重试") }
+            }.start()
+        }
+
+        // 常用短语：点一下直接发出。HIG：命中区 44dp、胶囊圆角、次级灰底不抢视觉
+        val chipScroll = android.widget.HorizontalScrollView(this)
+        chipScroll.isHorizontalScrollBarEnabled = false
+        chipScroll.setPadding(0, dp(4f), 0, dp(2f))
+        chipScroll.clipToPadding = false
+        val chipRow = LinearLayout(this)
+        chipRow.orientation = LinearLayout.HORIZONTAL
+        chipScroll.addView(chipRow, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        fun chip(label: String, payload: () -> String) {
+            val c = TextView(this)
+            c.text = label
+            c.textSize = 13f
+            c.setTextColor(TXT)
+            c.gravity = Gravity.CENTER
+            c.minimumHeight = dp(44f)
+            c.minWidth = dp(44f)
+            c.setPadding(dp(14f), 0, dp(14f), 0)
+            c.background = bg(CARD2, 22f)
+            c.isClickable = true
+            c.setOnClickListener { sendText(payload()) }
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.rightMargin = dp(8f)
+            chipRow.addView(c, lp)
+        }
+
+        chip("发送我的设备码") {
+            val d = Prefs.deviceCode(this)
+            toast("已发送设备码 " + d)
+            d
+        }
+        chip("付款了，请发激活码") { "我已付款 9.9 元，请发激活码" }
+        chip("节点连不上") { "节点连不上，一直显示未连接，怎么办？" }
+        chip("怎么用？") { "这个软件怎么用？有使用教程吗？" }
+        chip("在吗") { "在吗" }
+        col.addView(chipScroll)
+
         // 输入区：钉在底部，键盘弹出时随窗口上移，始终可见
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
@@ -3954,17 +4013,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             val text = input.text.toString().trim()
             if (text.isEmpty()) return
             input.setText("")
-            val dev = Prefs.deviceCode(this)
-            val model = Build.MANUFACTURER + " " + Build.MODEL
-            val me = Wire.Msg(
-                "me" + System.currentTimeMillis(), System.currentTimeMillis(),
-                Wire.KIND_CHAT, dev, text, model
-            )
-            addChat(me)
-            Thread {
-                val ok = Wire.sendToSeller(dev, Wire.KIND_CHAT, text, model)
-                ui.post { if (!ok) toast("发送失败，检查网络后重试") }
-            }.start()
+            sendText(text)
         }
 
         input.setOnEditorActionListener { _, actionId, event ->
