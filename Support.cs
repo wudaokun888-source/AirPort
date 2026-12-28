@@ -304,7 +304,7 @@ namespace AirPort
             input.BorderStyle = BorderStyle.None;
             input.BackColor = Color.White;
             input.ForeColor = Ui.Txt;
-            input.Font = Ui.F(11.5f, false);
+            input.Font = Ui.F(13f, false);
             input.KeyDown += delegate(object s, KeyEventArgs e)
             {
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Send(); }
@@ -381,7 +381,7 @@ namespace AirPort
             int w = ClientSize.Width - pad * 2;
 
             closeRect = new Rectangle(ClientSize.Width - Ui.Z(50), Ui.Z(4), Ui.Z(44), Ui.Z(44));
-            cardRect = new Rectangle(pad, Ui.Z(52), w, Ui.Z(112));
+            cardRect = new Rectangle(pad, Ui.Z(48), w, Ui.Z(104));
 
             chipRow = new Rectangle(pad, cardRect.Bottom + Ui.Z(10), w, Ui.Z(30));
             int cx = pad;
@@ -407,7 +407,7 @@ namespace AirPort
 
         int ChipWidth(string s)
         {
-            using (Font f = Ui.F(10.5f, false))
+            using (Font f = Ui.F(11f, false))
             {
                 Size sz = TextRenderer.MeasureText(s, f, new Size(int.MaxValue, Ui.Z(30)), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
                 return sz.Width + Ui.Z(26);
@@ -563,7 +563,7 @@ namespace AirPort
         int MsgHeight(WireMsg m)
         {
             if (m.Kind == "sys") return Ui.Z(26);
-            using (Font f = Ui.F(11.5f, false))
+            using (Font f = Ui.F(13f, false))
             {
                 Size sz = TextRenderer.MeasureText(m.Text, f, new Size(Math.Max(Ui.Z(60), BubbleMaxW - Ui.Z(24)), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
                 return sz.Height + Ui.Z(22) + Ui.Z(14);
@@ -633,7 +633,7 @@ namespace AirPort
             }
 
             // 快捷短语
-            using (Font fc = Ui.F(10.5f, false))
+            using (Font fc = Ui.F(11f, false))
                 for (int i = 0; i < 3; i++)
                 {
                     Rectangle cr = chipRect[i];
@@ -674,7 +674,7 @@ namespace AirPort
                 int h = MsgHeight(m);
                 if (m.Kind == "sys")
                 {
-                    using (Font f = Ui.F(10.5f, false))
+                    using (Font f = Ui.F(11f, false))
                     using (SolidBrush sb = new SolidBrush(Ui.Orange))
                     using (StringFormat sf = new StringFormat())
                     {
@@ -684,7 +684,7 @@ namespace AirPort
                     y += h;
                     continue;
                 }
-                using (Font f = Ui.F(11.5f, false))
+                using (Font f = Ui.F(13f, false))
                 {
                     int maxw = BubbleMaxW - Ui.Z(24);
                     Size sz = TextRenderer.MeasureText(m.Text, f, new Size(Math.Max(Ui.Z(60), maxw), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
@@ -725,7 +725,7 @@ namespace AirPort
             Ui.FillRound(g, inputRect, Ui.Z(23), Color.White);
             Ui.StrokeRound(g, inputRect, Ui.Z(23), Ui.Line, 1f);
             Ui.FillRound(g, sendRect, Ui.Z(23), can ? Ui.Accent : Color.FromArgb(205, 205, 210));
-            using (Font fb = Ui.F(11.5f, true))
+            using (Font fb = Ui.F(13f, true))
             using (SolidBrush sb = new SolidBrush(Color.White))
             using (StringFormat sf = new StringFormat())
             {
