@@ -230,10 +230,17 @@ object Wire {
         val sealed = seal(device, body)
         // 同一个 topic 只发一条：先 ntfy.sh，失败再退到 envs.net。
         // 以前两个镜像都发，客户端两个镜像都读，同一句话会出现两遍，用户会以为消息重复。
-        for (host in DN_HOSTS) {
-            for (attempt in 0..1) {
+        // ntfy 免费实例按 IP 限流，密集发送会 429。退避重试 0s/5s/12s/20s，
+        // 每轮先主镜像再备镜像；发一次就放弃等于这条回复永远到不了客户手机。
+        val waits = longArrayOf(0, 5000, 12000, 20000)
+        for (w in waits) {
+            if (w > 0) try {
+                Thread.sleep(w)
+            } catch (ignored: InterruptedException) {
+                return false
+            }
+            for (host in DN_HOSTS) {
                 if (post(host, device, kind, sealed)) return true
-                try { Thread.sleep(700) } catch (ignored: InterruptedException) {}
             }
         }
         return false

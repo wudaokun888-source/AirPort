@@ -203,7 +203,8 @@ class SellerActivity : Activity() {
                 if (fresh > 0) save()
                 if (used > 0) toast("已自动记账 ¥" + money(PRICE * used))
                 if (fresh > 0) render() else paintBar()
-                if (started) ui.postDelayed({ poll() }, 6000)
+                // ntfy 按 IP 限流，6 秒一拉很容易 429；15 秒一次不影响接单，也不会把配额打满
+                if (started) ui.postDelayed({ poll() }, 15000)
             }
         }.start()
     }

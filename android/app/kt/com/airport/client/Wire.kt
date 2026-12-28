@@ -104,8 +104,26 @@ object Wire {
         return txt
     }
 
-    /** 发一条消息到上行 topic（客户 → 作者）。主镜像 ntfy.sh 发不出去再退到 envs.net */
-    tailrec fun sendToSeller(device: String, kind: String, text: String, model: String = "", host: String = UP_HOST): Boolean = try {
+    /**
+     * 发一条消息到上行 topic（客户 → 作者）。
+     * ntfy.sh 免费实例按 IP 限流，密集请求会回 429；发一次失败就丢消息等于消息永远收不到，
+     * 所以这里按 0s / 4s / 10s / 20s 退避重试，每轮主镜像和备用镜像都试一次。
+     */
+    fun sendToSeller(device: String, kind: String, text: String, model: String = ""): Boolean {
+        val waits = longArrayOf(0, 4000, 10000, 20000)
+        for (w in waits) {
+            if (w > 0) try {
+                Thread.sleep(w)
+            } catch (e: InterruptedException) {
+                return false
+            }
+            if (postOnce(device, kind, text, model, UP_HOST)) return true
+            if (postOnce(device, kind, text, model, UP_FALLBACK)) return true
+        }
+        return false
+    }
+
+    private fun postOnce(device: String, kind: String, text: String, model: String, host: String): Boolean = try {
         val body = JSONObject()
             .put("k", kind)
             .put("d", device)
@@ -127,13 +145,11 @@ object Wire {
         c.setRequestProperty("Cache", "yes")
         c.outputStream.use { it.write(sealed.toByteArray(Charsets.UTF_8)) }
         val ok = c.responseCode in 200..299
-        c.inputStream?.close()
+        try { c.inputStream?.close() } catch (e: Exception) {}
         c.disconnect()
-        if (ok) true
-        else if (host == UP_HOST) sendToSeller(device, kind, text, model, UP_FALLBACK)
-        else false
+        ok
     } catch (e: Exception) {
-        if (host == UP_HOST) sendToSeller(device, kind, text, model, UP_FALLBACK) else false
+        false
     }
 
     /** 判断解出来的文本是否是可正常显示的文本（丢掉二进制垃圾） */

@@ -4405,7 +4405,8 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
                     chatSince = last
                     msgs.forEach { addChat(it) }
                 } else if (last > chatSince) chatSince = last
-                if (loop && chatOpen) ui.postDelayed({ pollChat(true) }, 5000)
+                // ntfy 免费实例按 IP 限流，5 秒一拉会被 429 打死，20 秒一次足够人工客服的节奏
+                if (loop && chatOpen) ui.postDelayed({ pollChat(true) }, 20000)
             }
         }.start()
     }
