@@ -396,7 +396,7 @@ namespace AirPort
             };
 
             logFlushTimer = new System.Windows.Forms.Timer(); logFlushTimer.Interval = 200;
-            logFlushTimer.Tick += delegate { FlushLogBox(); };
+            logFlushTimer.Tick += delegate { FlushLogBox(); CheckFreeProxyLimit(); };
             logFlushTimer.Start();
 
             fadeTimer = new System.Windows.Forms.Timer(); fadeTimer.Interval = 15;
@@ -1314,6 +1314,13 @@ namespace AirPort
         void BeginFetch()
         {
             if (busy) { AppendLog("正在处理中，请稍候"); return; }
+            if (Vip.FetchLeft <= 0)
+            {
+                ShowToast("免费版每天 " + Vip.FreeFetchesPerDay + " 次获取，开通会员不限次数", Ui.Orange);
+                AppendLog("免费版今日获取次数已用完（" + Vip.FreeFetchesPerDay + " 次），可在「会员」页开通");
+                return;
+            }
+            Vip.NoteFetch();
             busy = true;
             fetching = true;
             fetchCancel = false;
@@ -2788,6 +2795,7 @@ namespace AirPort
                 currentNode = best;
                 kernelUp = true;
                 connectAt = DateTime.Now;
+                Vip.NoteProxyStart();
                 hist.Clear();
 
                 Node bestNode = null;
@@ -2857,6 +2865,7 @@ namespace AirPort
             // 界面立刻回到未连接状态，内核在后台收尾，点击零等待
             bool wasSys = swSys.Checked;
             kernelUp = false;
+            Vip.NoteProxyStop();
             Updater.LocalProxyPort = 0;      // 代理停了，更新下载就别再往死端口上撞
             connectAt = DateTime.MinValue;
             currentNode = "";

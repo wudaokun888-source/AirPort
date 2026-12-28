@@ -170,7 +170,7 @@ namespace AirPort
         void ApplyVipToUI()
         {
             if (lbVipState == null) return;
-            lbVipState.Text = Vip.StateLine();
+            lbVipState.Text = Vip.StateLine() + (Vip.IsVip ? "" : " · 今日剩余 " + Vip.FetchLeft + " 次");
             lbVipState.ForeColor = Vip.IsVip ? Ui.Green : Ui.Txt;
             lbVipDev.Text = "设备码 " + Vip.DeviceCode;
             if (Vip.IsVip)
@@ -287,6 +287,24 @@ namespace AirPort
                 }));
                 th.IsBackground = true;
                 th.Start();
+            }
+        }
+
+        bool freeLimitToastShown;
+
+        /// <summary>免费版单次代理 30 分钟：到点自动停，并提示开通会员</summary>
+        void CheckFreeProxyLimit()
+        {
+            if (!Vip.EnforceFreeLimits || Vip.IsVip) return;
+            if (!kernelUp) { freeLimitToastShown = false; return; }
+            if (Vip.ProxyStartMs <= 0) return;
+            if (Vip.ProxyMinutes < Vip.FreeProxyMinutes) return;
+            StopProxy(true);
+            if (!freeLimitToastShown)
+            {
+                freeLimitToastShown = true;
+                ShowToast("免费版单次代理 " + Vip.FreeProxyMinutes + " 分钟，已自动断开；开通会员不限时长", Ui.Orange);
+                ApplyVipToUI();
             }
         }
 

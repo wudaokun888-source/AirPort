@@ -35,8 +35,14 @@ namespace AirPort
         public const string NameYear = "年会员";
         public const string NameLife = "终身会员";
 
-        /// <summary>免费用户是否按安卓端的规则限量。先关着，等确认后一行改开。</summary>
-        public const bool EnforceFreeLimits = false;
+        /// <summary>免费用户按安卓端的规则限量：每天 2 次获取、单次代理 30 分钟</summary>
+        public const bool EnforceFreeLimits = true;
+        public const int FreeFetchesPerDay = 2;
+        public const int FreeProxyMinutes = 30;
+
+        public static string DayKey = "";
+        public static int FetchCount = 0;
+        public static long ProxyStartMs = 0;
 
         static readonly int[] K = new int[]
         {
@@ -217,6 +223,9 @@ namespace AirPort
                     else if (k == "rev") long.TryParse(v, out RevokedAt);
                     else if (k == "usecode") LastUseCode = v;
                     else if (k == "paytxn") LastPayTxn = v;
+                    else if (k == "day") DayKey = v;
+                    else if (k == "fetches") int.TryParse(v, out FetchCount);
+                    else if (k == "proxystart") long.TryParse(v, out ProxyStartMs);
                 }
                 if (Until > 0 && Until <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) Until = 0;
                 if (Until == 0) Plan = "";
@@ -235,7 +244,10 @@ namespace AirPort
                     "plan=" + (Plan == null ? "" : Plan),
                     "rev=" + RevokedAt,
                     "usecode=" + (LastUseCode == null ? "" : LastUseCode),
-                    "paytxn=" + (LastPayTxn == null ? "" : LastPayTxn)
+                    "paytxn=" + (LastPayTxn == null ? "" : LastPayTxn),
+                    "day=" + DayKey,
+                    "fetches=" + FetchCount,
+                    "proxystart=" + ProxyStartMs
                 };
                 File.WriteAllLines(FilePath, lines, new UTF8Encoding(false));
             }
@@ -260,11 +272,58 @@ namespace AirPort
             Save();
         }
 
+        static void RefreshDay()
+        {
+            string d = DateTime.Now.ToString("yyyyMMdd");
+            if (d != DayKey) { DayKey = d; FetchCount = 0; Save(); }
+        }
+
+        /// <summary>今天还能获取几次（会员不限）</summary>
+        public static int FetchLeft
+        {
+            get
+            {
+                if (!EnforceFreeLimits || IsVip) return int.MaxValue;
+                RefreshDay();
+                return Math.Max(0, FreeFetchesPerDay - FetchCount);
+            }
+        }
+
+        public static void NoteFetch()
+        {
+            if (!EnforceFreeLimits || IsVip) return;
+            RefreshDay();
+            FetchCount++;
+            Save();
+        }
+
+        /// <summary>本次代理已跑了几分钟（会员或没开代理时返回 0）</summary>
+        public static double ProxyMinutes
+        {
+            get
+            {
+                if (ProxyStartMs <= 0) return 0;
+                return (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - ProxyStartMs) / 60000.0;
+            }
+        }
+
+        public static void NoteProxyStart()
+        {
+            ProxyStartMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Save();
+        }
+
+        public static void NoteProxyStop()
+        {
+            ProxyStartMs = 0;
+            Save();
+        }
+
         public static string StateLine()
         {
             if (IsVip)
                 return Plan + " · 有效期至 " + FmtDate(Until);
-            return "免费版 · 全部功能可用";
+            return "免费版 · 每天 " + FreeFetchesPerDay + " 次获取、单次代理 " + FreeProxyMinutes + " 分钟";
         }
 
         /// <summary>处理作者端消息里的授权变更，返回是否改动过状态</summary>
