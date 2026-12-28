@@ -72,10 +72,10 @@ namespace AirPort
                 Cursor = closeRect.Contains(e.Location) ? Cursors.Hand : Cursors.Default;
             };
 
-            lbVer = Mk("当前版本　" + Updater.Version + "（电脑端）", 13f, false, Ui.Txt);
-            lbLatest = Mk("线上最新　—", 13f, false, Ui.Sub);
-            lbState = Mk("还没查过。点下面的「检查更新」，会同时问直连、反代和 release 页，取最高版本。", 13f, false, Ui.Sub);
-            lbNote = Mk("下载完会自动替换并重新启动，节点和设置都会保留。", 11f, false, Ui.Sub);
+            lbVer = Mk("当前版本　" + Updater.Version + "（电脑端）", 11f, false, Ui.Txt);
+            lbLatest = Mk("线上最新　—", 11f, false, Ui.Sub);
+            lbState = Mk("还没查过。点下面的「检查更新」，会同时问直连、反代和 release 页，取最高版本。", 11f, false, Ui.Sub);
+            lbNote = Mk("下载完会自动替换并重新启动，节点和设置都会保留。", 10f, false, Ui.Sub);
 
             btnMain = new PillButton();
             btnMain.Text = "检查更新";
@@ -281,14 +281,14 @@ namespace AirPort
             using (SolidBrush b = new SolidBrush(Ui.Bg)) g.FillRectangle(b, ClientRectangle);
 
             int pad = Ui.Z(18);
-            using (Font ft = Ui.F(15f, true))
+            using (Font ft = Ui.F(13f, true))
             using (SolidBrush sb = new SolidBrush(Ui.Txt))
                 g.DrawString("检查更新", ft, sb, pad, Ui.Z(10));
-            using (Font fs = Ui.F(11f, false))
+            using (Font fs = Ui.F(10f, false))
             using (SolidBrush sb = new SolidBrush(Ui.Sub2))
                 g.DrawString("版本检查与安装 · 下载后自动替换并重启", fs, sb, pad, Ui.Z(38));
 
-            using (Font fc = Ui.F(12f, false))
+            using (Font fc = Ui.F(11f, false))
             using (SolidBrush sb = new SolidBrush(Ui.Sub))
             using (StringFormat sf = new StringFormat())
             {

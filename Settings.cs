@@ -144,10 +144,10 @@ namespace AirPort
             cardSet.Visible = false;
             Controls.Add(cardSet);
 
-            lbSetTitle = Mk("设置", 15f, true, Ui.Txt);
+            lbSetTitle = Mk("设置", 12f, true, Ui.Txt);
             cardSet.Controls.Add(lbSetTitle);
 
-            lbSetSub = Mk("筛选、分流、网络、更新与诊断都在这里", 11f, false, Ui.Sub);
+            lbSetSub = Mk("筛选、分流、网络、更新与诊断都在这里", 9.5f, false, Ui.Sub);
             cardSet.Controls.Add(lbSetSub);
 
             btnSetClose = new PillButton();
@@ -155,7 +155,7 @@ namespace AirPort
             btnSetClose.Style = PillButton.Kind.Plain;
             btnSetClose.Small = true;
             btnSetClose.UseOwnFont = true;
-            btnSetClose.Font = Ui.F(11.5f, false);
+            btnSetClose.Font = Ui.F(10f, false);
             btnSetClose.Radius = 10f;
             btnSetClose.Click += delegate { SetPage(0); };
             cardSet.Controls.Add(btnSetClose);
@@ -167,7 +167,7 @@ namespace AirPort
             txtSearch.BorderStyle = BorderStyle.None;
             txtSearch.BackColor = Color.FromArgb(242, 242, 247);
             txtSearch.ForeColor = Ui.Txt;
-            txtSearch.Font = Ui.F(11.5f, false);
+            txtSearch.Font = Ui.F(10f, false);
             txtSearch.TextChanged += delegate { ApplySearch(); };
             boxSearch.Controls.Add(txtSearch);
 
@@ -179,7 +179,7 @@ namespace AirPort
                 b.Style = PillButton.Kind.Gray;
                 b.Small = true;
                 b.UseOwnFont = true;
-                b.Font = Ui.F(12f, false);
+                b.Font = Ui.F(10.5f, false);
                 b.Radius = 10f;
                 b.Click += delegate { SetTab(idx); };
                 cardSet.Controls.Add(b);
@@ -204,7 +204,7 @@ namespace AirPort
             btnSetSave.Text = "应用并关闭";
             btnSetSave.Style = PillButton.Kind.Primary;
             btnSetSave.Radius = 11f;
-            btnSetSave.UseOwnFont = true; btnSetSave.Font = Ui.F(13f, true);
+            btnSetSave.UseOwnFont = true; btnSetSave.Font = Ui.F(10.5f, true);
             btnSetSave.Click += delegate { ApplySetFromUI(); };
             cardSet.Controls.Add(btnSetSave);
 
@@ -212,7 +212,7 @@ namespace AirPort
             btnSetReset.Text = "恢复默认值";
             btnSetReset.Style = PillButton.Kind.Gray;
             btnSetReset.Radius = 11f;
-            btnSetReset.UseOwnFont = true; btnSetReset.Font = Ui.F(13f, false);
+            btnSetReset.UseOwnFont = true; btnSetReset.Font = Ui.F(10.5f, false);
             btnSetReset.Click += delegate
             {
                 set = new Settings();
@@ -226,7 +226,7 @@ namespace AirPort
             btnSetCheck.Text = "清理失效节点";
             btnSetCheck.Style = PillButton.Kind.Tinted;
             btnSetCheck.Radius = 11f;
-            btnSetCheck.UseOwnFont = true; btnSetCheck.Font = Ui.F(13f, false);
+            btnSetCheck.UseOwnFont = true; btnSetCheck.Font = Ui.F(10.5f, false);
             btnSetCheck.Click += delegate
             {
                 if (!kernelUp) { ShowToast("请先启动代理再体检", Ui.Orange); return; }

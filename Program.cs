@@ -250,10 +250,10 @@ namespace AirPort
             };
             cardBar.Controls.Add(swSys);
 
-            labelAuto = Mk("自动切换", 12f, false, Ui.Txt); labelAuto.TextAlign = ContentAlignment.MiddleRight;
+            labelAuto = Mk("自动切换", 10f, false, Ui.Txt); labelAuto.TextAlign = ContentAlignment.MiddleRight;
             cardBar.Controls.Add(labelAuto);
 
-            labelSys = Mk("系统代理", 12f, false, Ui.Txt); labelSys.TextAlign = ContentAlignment.MiddleRight;
+            labelSys = Mk("系统代理", 10f, false, Ui.Txt); labelSys.TextAlign = ContentAlignment.MiddleRight;
             cardBar.Controls.Add(labelSys);
 
             // 开机自启：底部常驻一格，不用进设置页翻
@@ -269,10 +269,10 @@ namespace AirPort
             };
             cardBar.Controls.Add(swBoot);
 
-            labelBoot = Mk("开机自启", 12f, false, Ui.Txt); labelBoot.TextAlign = ContentAlignment.MiddleRight;
+            labelBoot = Mk("开机自启", 10f, false, Ui.Txt); labelBoot.TextAlign = ContentAlignment.MiddleRight;
             cardBar.Controls.Add(labelBoot);
 
-            lbPortTag = Mk("端口", 12f, false, Ui.Sub); lbPortTag.TextAlign = ContentAlignment.MiddleRight;
+            lbPortTag = Mk("端口", 10f, false, Ui.Sub); lbPortTag.TextAlign = ContentAlignment.MiddleRight;
             cardBar.Controls.Add(lbPortTag);
 
             txtPort = new TextBox();
@@ -281,7 +281,7 @@ namespace AirPort
             txtPort.TextAlign = HorizontalAlignment.Center;
             txtPort.BackColor = Color.FromArgb(242, 242, 247);
             txtPort.ForeColor = Ui.Txt;
-            txtPort.Font = Ui.F(12f, false);
+            txtPort.Font = Ui.F(10f, false);
             fieldBox = new FieldBox();
             cardBar.Controls.Add(fieldBox);
             fieldBox.Controls.Add(txtPort);

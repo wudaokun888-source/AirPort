@@ -44,12 +44,12 @@ namespace AirPort
     public partial class MainForm
     {
         // ---- macOS 字阶（HIG typography）：11 分组标题 / 13 正文 / 15 主名与设备码 / 11 说明 / 12 控件 ----
-        const float FS_HDR = 11f;      // 分组标题 = Subheadline 11
-        const float FS_BODY = 13f;     // 正文 = Body 13
-        const float FS_SUB = 11f;      // 次要说明 = Subheadline 11
-        const float FS_NAME = 15f;     // 卡片主名 = Title 3 15
-        const float FS_CODE = 15f;     // 设备码 = Title 3 15
-        const float FS_BTN = 13f;      // 按钮 = Body 13
+        const float FS_HDR = 9.5f;     // 分组标题，与其他功能页的小标题同级
+        const float FS_BODY = 9.5f;    // 正文，与「更新与切换」等页的行文字一致
+        const float FS_SUB = 9f;       // 次要说明，与其他页的灰色提示一致
+        const float FS_NAME = 11f;     // 卡片主名，比正文略大一号即可
+        const float FS_CODE = 11f;     // 设备码，与主名同级
+        const float FS_BTN = 9.5f;     // 按钮，与正文同级
 
         static readonly Color HdrColor = Color.FromArgb(110, 110, 115);   // secondaryLabel
         static readonly Color SubColor = Color.FromArgb(142, 142, 147);   // secondaryLabel 深一档
@@ -92,7 +92,7 @@ namespace AirPort
             b.Style = PillButton.Kind.Gray;
             b.Radius = 9f;
             b.UseOwnFont = true;
-            b.Font = Ui.F(11f, false);
+            b.Font = Ui.F(9.5f, false);
             b.Tag = w;
             return b;
         }
@@ -171,42 +171,42 @@ namespace AirPort
 
                 // ---- 在线客户服务 ----
                 lbHelpTitle.SetBounds(x, cy, w, Ui.Z(18));
-                cy += Ui.Z(26);
-                badgeHelp.SetBounds(x, cy + Ui.Z(2), Ui.Z(44), Ui.Z(44));
-                int tx = x + Ui.Z(58);
-                int tw = w - Ui.Z(58);
-                lbHelpName.SetBounds(tx, cy, tw, Ui.Z(28));
-                lbHelpSub.SetBounds(tx, cy + Ui.Z(26), tw, Ui.Z(18));
-                lbHelpState.SetBounds(tx, cy + Ui.Z(46), tw, Ui.Z(18));
-                lbHelpHours.SetBounds(tx, cy + Ui.Z(66), tw, Ui.Z(18));
-                cy += Ui.Z(90);
+                cy += Ui.Z(22);
+                badgeHelp.SetBounds(x, cy + Ui.Z(1), Ui.Z(40), Ui.Z(40));
+                int tx = x + Ui.Z(52);
+                int tw = w - Ui.Z(52);
+                lbHelpName.SetBounds(tx, cy, tw, Ui.Z(20));
+                lbHelpSub.SetBounds(tx, cy + Ui.Z(19), tw, Ui.Z(17));
+                lbHelpState.SetBounds(tx, cy + Ui.Z(36), tw, Ui.Z(17));
+                lbHelpHours.SetBounds(tx, cy + Ui.Z(53), tw, Ui.Z(17));
+                cy += Ui.Z(70);
 
-                btnChatOpen.SetBounds(x, cy, Math.Min(w, Ui.Z(210)), Ui.Z(34));
-                cy += Ui.Z(34 + 26);
+                btnChatOpen.SetBounds(x, cy, Math.Min(w, Ui.Z(150)), Ui.Z(30));
+                cy += Ui.Z(30 + 22);
 
                 // ---- 我的设备码 ----
                 lbDevHead.SetBounds(x, cy, w, Ui.Z(18));
-                cy += Ui.Z(24);
-                lbDevVal.SetBounds(x, cy, w - Ui.Z(84), Ui.Z(28));
-                btnDevCopy2.SetBounds(x + w - Ui.Z(64), cy - Ui.Z(2), Ui.Z(64), Ui.Z(28));
-                cy += Ui.Z(30);
-                lbDevHint.SetBounds(x, cy, w, Ui.Z(18));
-                cy += Ui.Z(22);
-                lbHelpNote1.SetBounds(x, cy, w, Ui.Z(18));
-                cy += Ui.Z(18 + 26);
+                cy += Ui.Z(21);
+                lbDevVal.SetBounds(x, cy, w - Ui.Z(84), Ui.Z(20));
+                btnDevCopy2.SetBounds(x + w - Ui.Z(60), cy - Ui.Z(3), Ui.Z(60), Ui.Z(26));
+                cy += Ui.Z(23);
+                lbDevHint.SetBounds(x, cy, w, Ui.Z(17));
+                cy += Ui.Z(19);
+                lbHelpNote1.SetBounds(x, cy, w, Ui.Z(17));
+                cy += Ui.Z(17 + 22);
 
                 // ---- 常见问题 ----
                 lbFaqHead.SetBounds(x, cy, w, Ui.Z(18));
-                cy += Ui.Z(24);
+                cy += Ui.Z(21);
                 for (int i = 0; i < 4; i++)
                 {
-                    lbFaqQ[i].SetBounds(x, cy, w - Ui.Z(28), Ui.Z(26));
-                    lbFaqChev[i].SetBounds(x + w - Ui.Z(18), cy, Ui.Z(18), Ui.Z(26));
-                    lbFaqA[i].SetBounds(x, cy + Ui.Z(28), w, Ui.Z(18));
-                    if (i < 3) sepFaq[i].SetBounds(x, cy + Ui.Z(52), w, 1);
-                    cy += Ui.Z(60);
+                    lbFaqQ[i].SetBounds(x, cy, w - Ui.Z(28), Ui.Z(20));
+                    lbFaqChev[i].SetBounds(x + w - Ui.Z(18), cy, Ui.Z(18), Ui.Z(20));
+                    lbFaqA[i].SetBounds(x, cy + Ui.Z(21), w, Ui.Z(17));
+                    if (i < 3) sepFaq[i].SetBounds(x, cy + Ui.Z(44), w, 1);
+                    cy += Ui.Z(50);
                 }
-                cy += Ui.Z(40);
+                cy += Ui.Z(32);
                 rowHelp.H = (cy - y);
             };
             foreach (Control cc in rowHelp.Extra) secPanel.Controls.Add(cc);
@@ -240,19 +240,19 @@ namespace AirPort
                 int w = Math.Max(Ui.Z(220), cw);
                 int cy = y;
                 lbUpdHead.SetBounds(x, cy, w, Ui.Z(18));
-                cy += Ui.Z(24);
+                cy += Ui.Z(21);
 
-                // 版本号与按钮同一中线：文字 20 高、按钮 28 高，各自中心都对到 cy+14
-                lbVerUpd.SetBounds(x, cy + Ui.Z(1), Math.Max(Ui.Z(120), w - Ui.Z(118)), Ui.Z(26));
-                btnCheckUpd.SetBounds(x + w - Ui.Z(102), cy, Ui.Z(102), Ui.Z(28));
-                cy += Ui.Z(34);
+                // 版本号与按钮同一中线：文字 20 高、按钮 26 高，中心都对到 cy+13
+                lbVerUpd.SetBounds(x, cy + Ui.Z(3), Math.Max(Ui.Z(120), w - Ui.Z(112)), Ui.Z(20));
+                btnCheckUpd.SetBounds(x + w - Ui.Z(96), cy, Ui.Z(96), Ui.Z(26));
+                cy += Ui.Z(32);
 
-                lbUpdHint.SetBounds(x, cy, w, Ui.Z(18));
-                cy += Ui.Z(26);
+                lbUpdHint.SetBounds(x, cy, w, Ui.Z(17));
+                cy += Ui.Z(21);
 
-                lbAutoUpd.SetBounds(x, cy + Ui.Z(4), Math.Max(Ui.Z(160), w - Ui.Z(68)), Ui.Z(26));
-                swAutoUpd.SetBounds(x + w - Ui.Z(51), cy + Ui.Z(6), Ui.Z(51), Ui.Z(31));
-                cy += Ui.Z(40);
+                lbAutoUpd.SetBounds(x, cy + Ui.Z(4), Math.Max(Ui.Z(160), w - Ui.Z(60)), Ui.Z(20));
+                swAutoUpd.SetBounds(x + w - Ui.Z(46), cy + Ui.Z(1), Ui.Z(46), Ui.Z(28));
+                cy += Ui.Z(36);
                 rowUpd.H = cy - y;
             };
             foreach (Control cc in rowUpd.Extra) secPanel.Controls.Add(cc);
