@@ -421,7 +421,7 @@ namespace AirPort
                         // 最矮尺寸下滚动到底再出一张：确认“检查更新 / 诊断按钮”在小窗里也能滚到
                         if (sz.Height == Z(640))
                         {
-                            for (int t2 = 3; t2 <= 4; t2++)
+                            for (int t2 = 3; t2 <= 5; t2++)
                             {
                                 SetTab(t2);
                                 for (int w = 0; w < 6; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }

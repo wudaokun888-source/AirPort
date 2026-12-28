@@ -14,7 +14,7 @@ $src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Pr
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver='1.47'
+$ver='1.48'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
@@ -22,9 +22,9 @@ $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
 using System.Reflection;
 [assembly: AssemblyTitle("AirPort")]
 [assembly: AssemblyProduct("AirPort")]
-[assembly: AssemblyCompany("凯迪小拉克")]
+[assembly: AssemblyCompany("Rich")]
 [assembly: AssemblyDescription("AirPort $ver · 免费节点测速与本地代理客户端")]
-[assembly: AssemblyCopyright("Copyright © 凯迪小拉克")]
+[assembly: AssemblyCopyright("Copyright © Rich")]
 [assembly: AssemblyVersion("$ver.0.0")]
 [assembly: AssemblyFileVersion("$ver.0.0")]
 [assembly: AssemblyInformationalVersion("$ver")]

@@ -93,7 +93,7 @@ namespace AirPort
             public Control[] Owns { get { return Extra; } }
         }
 
-        static readonly string[] TabNames = new string[] { "节点筛选", "分流规则", "网络与代理", "更新与切换", "悬浮窗与诊断", "帮助与客服" };
+        static readonly string[] TabNames = new string[] { "节点筛选", "分流规则", "网络与代理", "更新与切换", "悬浮窗与诊断", "帮助与更新" };
 
         Card cardSet, secPanel;
         Label lbSetTitle, lbSetSub, lbSetEmpty;
@@ -695,39 +695,7 @@ namespace AirPort
                 lbKernel.SetBounds(x, y, w, Z(90));
             }, "内核 内核版本 配置 路径 状态 运行", lbKernel);
 
-            // 版本与更新：和安卓一样，直连/反代/atom 都问一遍，问不到就说清原因
-            btnCheckUpd = new PillButton();
-            btnCheckUpd.Text = "查看";
-            btnCheckUpd.Style = PillButton.Kind.Gray;
-            btnCheckUpd.Small = true;
-            btnCheckUpd.Radius = 10f;
-            btnCheckUpd.Click += delegate { UpdatePage.ShowPage(this); };
-
-            lbVerUpd = Mk("当前 " + Updater.Version + "（电脑端）", 8.0f, false, Ui.Sub);
-            lbUpdHint = Mk("版本、更新说明与下载都在这一页；勾上自动检查后每次启动会静默查一次", 8.0f, false, Ui.Sub2);
-            AddSw(3, "启动后自动检查更新", true, delegate { return set.AutoCheckUpdate; }, delegate(bool v) { set.AutoCheckUpdate = v; }, "更新 自动 检查 新版本 升级");
-
-            AddCustom(3, "版本与更新", 66, delegate(int x, int y, int w)
-            {
-                btnCheckUpd.SetBounds(x, y + Z(3), Z(108), Z(32));
-                lbVerUpd.SetBounds(x + Z(116), y + Z(2), Math.Max(Z(120), w - Z(116)), Z(20));
-                lbUpdHint.SetBounds(x + Z(116), y + Z(24), Math.Max(Z(120), w - Z(116)), Z(18));
-            }, "更新 版本 检查 升级 新版本 下载 重新启动", btnCheckUpd, lbVerUpd, lbUpdHint);
-
-            // 免责声明：首次启动已经弹过一次，这里随时可以再看全文
-            btnLegal = new PillButton();
-            btnLegal.Text = "查看全文";
-            btnLegal.Style = PillButton.Kind.Gray;
-            btnLegal.Small = true;
-            btnLegal.Radius = 10f;
-            btnLegal.Click += delegate { Legal.View(this); };
-            lbLegal = Mk("本地代理工具，节点来自公开免费源；请在法律允许的范围内使用", 8.0f, false, Ui.Sub2);
-            AddCustom(3, "免责声明与用户协议", 66, delegate(int x, int y, int w)
-            {
-                btnLegal.SetBounds(x, y + Z(3), Z(108), Z(32));
-                lbLegal.SetBounds(x + Z(116), y + Z(2), Math.Max(Z(120), w - Z(116)), Z(20));
-            }, "免责 声明 条款 协议 法律 合规 授权 用户协议", btnLegal, lbLegal);
-
+            // 版本与更新、免责声明：已并入「帮助与更新」页（见 SupportSettings.cs），这里不再重复
             HookSecWheel();
         }
 
