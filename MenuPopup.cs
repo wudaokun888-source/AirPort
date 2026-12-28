@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -73,7 +73,7 @@ namespace AirPort
             itemH = Ui.Z(34);
             sepH = Ui.Z(9);
             fMain = Ui.F(10.2f, true);
-            fNote = Ui.F(8.6f, false);
+            fNote = Ui.F(9f, false);
 
             float w = 0;
             int h = padT * 2;

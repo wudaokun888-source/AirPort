@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -113,10 +113,19 @@ namespace AirPort
         }
 
         // ---------------- 手机订阅上传 ----------------
-        // 依次尝试 litterbox（72 小时）→ paste.rs（长期），成功返回可直接导入的 URL
+        // 依次尝试 envs.sh（0x0 系，长期有效）→ litterbox（72 小时），成功返回可直接导入的 URL
+        // paste.rs 2026-12 起对任何 POST 都返回 400 Bad Request，已从候选里移除
         public static string UploadSubscription(string yamlPath, out string note)
         {
             note = "";
+            try
+            {
+                string u = PostFileForm("https://envs.sh", yamlPath, "file", "airport.yaml");
+                if (OkUrl(u)) { note = "长期有效，Clash 从 URL 导入"; Log("订阅上传成功(envs.sh): " + u.Trim()); return u.Trim(); }
+                Log("envs.sh 上传失败: " + (u == null ? "无返回" : Snip(u)));
+            }
+            catch (Exception ex) { Log("envs.sh 异常: " + ex.Message); }
+
             try
             {
                 string u = PostFile("https://litterbox.catbox.moe/resources/internals/api.php", yamlPath, true);
@@ -124,14 +133,6 @@ namespace AirPort
                 Log("litterbox 上传失败: " + (u == null ? "无返回" : Snip(u)));
             }
             catch (Exception ex) { Log("litterbox 异常: " + ex.Message); }
-
-            try
-            {
-                string u = PostFile("https://paste.rs", yamlPath, false);
-                if (OkUrl(u)) { note = "长期有效（无 .yaml 后缀，Clash 可直接导入）"; Log("订阅上传成功(paste.rs): " + u.Trim()); return u.Trim(); }
-                Log("paste.rs 上传失败: " + (u == null ? "无返回" : Snip(u)));
-            }
-            catch (Exception ex) { Log("paste.rs 异常: " + ex.Message); }
 
             note = "上传失败，请检查网络后点「重新生成」";
             return "";
@@ -181,6 +182,38 @@ namespace AirPort
             req.UserAgent = "AirPort/1.22";
             if (asMultipart) req.ContentType = "multipart/form-data; boundary=" + boundary;
             else req.ContentType = "text/plain";
+            req.ContentLength = body.Length;
+            using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+            using (HttpWebResponse r = (HttpWebResponse)req.GetResponse())
+            using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8))
+                return sr.ReadToEnd();
+        }
+
+        // 通用的单文件 multipart POST（等价于 curl -F "field=@file"），envs.sh / 0x0 这类服务要这个格式
+        static string PostFileForm(string url, string path, string field, string fileName)
+        {
+            byte[] data = File.ReadAllBytes(path);
+            string boundary = "----np" + DateTime.Now.Ticks.ToString("x");
+            System.IO.MemoryStream ms = new System.IO.MemoryStream();
+            Action<string> w = delegate(string s)
+            {
+                byte[] b = Encoding.UTF8.GetBytes(s);
+                ms.Write(b, 0, b.Length);
+            };
+            w("--" + boundary + "\r\n");
+            w("Content-Disposition: form-data; name=\"" + field + "\"; filename=\"" + fileName + "\"\r\n");
+            w("Content-Type: text/yaml\r\n\r\n");
+            ms.Write(data, 0, data.Length);
+            w("\r\n--" + boundary + "--\r\n");
+            byte[] body = ms.ToArray();
+
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "POST";
+            req.Proxy = null;
+            req.Timeout = 40000;
+            req.ReadWriteTimeout = 40000;
+            req.UserAgent = "curl/8.4.0";
+            req.ContentType = "multipart/form-data; boundary=" + boundary;
             req.ContentLength = body.Length;
             using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
             using (HttpWebResponse r = (HttpWebResponse)req.GetResponse())
@@ -1767,6 +1800,118 @@ namespace AirPort
             if (got <= 0) return 0;
             double sec = Math.Max(0.4, wall.Elapsed.TotalSeconds);
             return (got / 1024.0) / sec;
+        }
+
+        // 首页「下载测速」用：30 秒全速窗口，边下边回报瞬时速度。
+        // 样本都是 100MB 级真样本（cloudflare 的 __down 现在对国内 IP 直接 403，已弃用），
+        // 每条连接读完就接着开下一个，窗口内始终有流量，才压得出线路真实带宽。
+        public class LiveFlag
+        {
+            public volatile bool Stop;
+            readonly List<HttpWebRequest> reqs = new List<HttpWebRequest>();
+            public void Track(HttpWebRequest r) { lock (reqs) reqs.Add(r); }
+            public void Untrack(HttpWebRequest r) { lock (reqs) reqs.Remove(r); }
+            // 停止时把所有在途请求直接掐断，否则读流最多要等 ReadWriteTimeout 才返回
+            public void AbortAll()
+            {
+                HttpWebRequest[] arr;
+                lock (reqs) { arr = reqs.ToArray(); reqs.Clear(); }
+                foreach (HttpWebRequest r in arr) { try { r.Abort(); } catch { } }
+            }
+        }
+
+        static readonly string[] LiveSamples = new string[] {
+            "https://speed.cloudflare.com/__down?bytes=104857600",
+            "https://cachefly.cachefly.net/100mb.test",
+            "https://proof.ovh.net/files/100Mb.dat",
+            "https://sgp-ping.vultr.com/vultr.com.100MB.bin",
+            "http://ipv4.download.thinkbroadband.com/100MB.zip",
+            "https://lg-sin.fdcservers.net/100MBtest.zip"
+        };
+
+        public static double MeasureSpeedLive(int proxyPort, int conns, int windowMs, Action<double, long, int> tick, out long gotBytes, out string err, LiveFlag stopper = null)
+        {
+            err = ""; gotBytes = 0;
+            if (conns < 1) conns = 1;
+            long total = 0;
+            LiveFlag flag = stopper != null ? stopper : new LiveFlag();
+            string lastErr = "";
+            Stopwatch wall = Stopwatch.StartNew();
+            List<Thread> ts = new List<Thread>();
+            try { ServicePointManager.DefaultConnectionLimit = Math.Max(64, conns * 8); } catch { }
+            int cn = conns;
+            for (int i = 0; i < cn; i++)
+            {
+                int slot = i;
+                Thread t = new Thread(delegate()
+                {
+                    int idx = slot;
+                    while (!flag.Stop)
+                    {
+                        string u = LiveSamples[idx % LiveSamples.Length];
+                        idx++;
+                        try
+                        {
+                            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(u);
+                            req.Proxy = new WebProxy("http://127.0.0.1:" + proxyPort);
+                            req.Timeout = 8000;
+                            req.ReadWriteTimeout = 5000;
+                            req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+                            req.KeepAlive = false;
+                            req.ServicePoint.ConnectionLimit = Math.Max(64, cn * 8);
+                            flag.Track(req);
+                            try
+                            {
+                                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                                using (Stream s = resp.GetResponseStream())
+                                {
+                                    byte[] buf = new byte[262144];
+                                    while (!flag.Stop && (stopper == null || !stopper.Stop))
+                                    {
+                                        int n = s.Read(buf, 0, buf.Length);
+                                        if (n <= 0) break;          // 这个样本下完了，接着开下一个
+                                        Interlocked.Add(ref total, n);
+                                    }
+                                }
+                            }
+                            finally { flag.Untrack(req); }
+                        }
+                        catch (Exception ex)
+                        {
+                            lock (flag) { lastErr = ex.Message; }
+                            Thread.Sleep(250);
+                        }
+                    }
+                });
+                t.IsBackground = true; ts.Add(t); t.Start();
+            }
+            long lastB = 0, lastT = 0, firstMs = -1;
+            while (wall.ElapsedMilliseconds < windowMs && (stopper == null || !stopper.Stop))
+            {
+                Thread.Sleep(400);
+                long cur = Interlocked.Read(ref total);
+                long now = wall.ElapsedMilliseconds;
+                if (cur > 0 && firstMs < 0) firstMs = now;
+                double kb = 0;
+                if (lastT > 0)
+                {
+                    double sec = Math.Max(0.15, (now - lastT) / 1000.0);
+                    kb = Math.Max(0, cur - lastB) / 1024.0 / sec;
+                }
+                lastB = cur; lastT = now;
+                if (tick != null) { try { tick(kb, cur, (int)now); } catch { } }
+            }
+            flag.Stop = true;
+            flag.AbortAll();                       // 立刻掐断在途连接，点「停止」要即时生效
+            foreach (Thread t in ts) { try { t.Join(2500); } catch { } }
+            long got = Interlocked.Read(ref total);
+            gotBytes = got;
+            err = lastErr;
+            if (got <= 0) return 0;
+            // 平均速度按「首个字节到达 → 窗口结束」算，扣掉 TLS/首包握手的那一两秒，数字更贴近真实带宽
+            double span = (wall.ElapsedMilliseconds - (firstMs < 0 ? 0 : firstMs)) / 1000.0;
+            if (span < 1.0) span = Math.Max(1.0, wall.Elapsed.TotalSeconds);
+            return (got / 1024.0) / span;
         }
 
         public static void SaveNodes(string path, List<Node> nodes)

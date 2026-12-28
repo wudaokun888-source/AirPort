@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -79,7 +79,7 @@ namespace AirPort
         int testCtrl = 17891;
         const string GROUP = "PROXY";
 
-        Label lbState, lbNode, lbSub, lbSpeedNum, lbSpeedCap, lbStatus, lbProgress,
+        Label lbState, lbNode, lbSub, lbSpeedNum, lbSpeedCap, lbSpeedRes, lbStatus, lbProgress,
               lbListCount, lbListHint, lbPortTag, labelAuto, labelSys, labelAutoList, labelBoot;
         StatusChip chipState;
         bool exiting = false;
@@ -155,7 +155,7 @@ namespace AirPort
             cardHero = new Card(); cardHero.Radius = 18f;
             Controls.Add(cardHero);
 
-            lbState = Mk("●  未连接", 9f, true, Ui.Sub);
+            lbState = Mk("●  未连接", 9.0f, true, Ui.Sub);
             lbState.Visible = false;
             cardHero.Controls.Add(lbState);
 
@@ -164,20 +164,25 @@ namespace AirPort
             chipState.Accent = Ui.Sub2;
             cardHero.Controls.Add(chipState);
 
-            lbNode = Mk("未启动代理", 20f, true, Ui.Txt);
+            lbNode = Mk("未启动代理", 17f, true, Ui.Txt);
             lbNode.AutoEllipsis = true;
             cardHero.Controls.Add(lbNode);
 
-            lbSub = Mk("点左边的大按钮一键连上最快节点", 9f, false, Ui.Sub);
+            lbSub = Mk("", 9.0f, false, Ui.Sub);
             cardHero.Controls.Add(lbSub);
 
-            lbSpeedNum = Mk("0", 27f, true, Ui.Sub);
+            lbSpeedNum = Mk("0", 34f, true, Ui.Sub);
             lbSpeedNum.TextAlign = ContentAlignment.MiddleRight;
             cardHero.Controls.Add(lbSpeedNum);
 
-            lbSpeedCap = Mk("KB/s · 实时速度", 8.5f, false, Ui.Sub);
+            lbSpeedCap = Mk("KB/s · 实时速度", 9.5f, false, Ui.Sub);
             lbSpeedCap.TextAlign = ContentAlignment.MiddleRight;
             cardHero.Controls.Add(lbSpeedCap);
+
+            // 下载测速的简短结果，贴在按钮左边，不占大数字（大数字永远是实时速度）
+            lbSpeedRes = Mk("", 9.0f, true, Ui.Accent);
+            lbSpeedRes.TextAlign = ContentAlignment.MiddleRight;
+            cardHero.Controls.Add(lbSpeedRes);
 
             // 操作卡
             cardBar = new Card(); cardBar.Radius = 16f;
@@ -307,7 +312,7 @@ namespace AirPort
             pb.BackColor = BG;
             Controls.Add(pb);
 
-            lbProgress = Mk("", 8.5f, false, Ui.Sub2);
+            lbProgress = Mk("", 9.0f, false, Ui.Sub2);
             lbProgress.BackColor = BG;
             Controls.Add(lbProgress);
 
@@ -315,10 +320,10 @@ namespace AirPort
             cardList = new Card(); cardList.Radius = 16f;
             Controls.Add(cardList);
 
-            lbListCount = Mk("可用节点", 10.5f, true, Ui.Txt);
+            lbListCount = Mk("可用节点", 12f, true, Ui.Txt);
             cardList.Controls.Add(lbListCount);
 
-            lbListHint = Mk("双击节点可手动切换", 8.5f, false, Ui.Sub);
+            lbListHint = Mk("双击节点可手动切换", 9.0f, false, Ui.Sub);
             lbListHint.TextAlign = ContentAlignment.MiddleRight;
             lbListHint.Visible = false;
             cardList.Controls.Add(lbListHint);
@@ -462,6 +467,17 @@ namespace AirPort
                 if (set.AutoProxy) swSys.Checked = true;
                 // 启动后自动检查新版本：只查不装，发现新版本先问用户
                 AutoCheckUpdateOnce();
+                if (Environment.GetCommandLineArgs().Length > 1 && Environment.GetCommandLineArgs()[1] == "--uitextcheck")
+                {
+                    try
+                    {
+                        LayoutAll();
+                        Application.DoEvents();
+                        DumpTextOverflow();
+                    }
+                    catch { }
+                    Environment.Exit(0);
+                }
                 if (Environment.GetCommandLineArgs().Length > 1 && Environment.GetCommandLineArgs()[1] == "--uicheck")
                 {
                     // 界面链路自检。之前这套代码在启动流程里被单实例闸门挡住：已经有实例在跑时，
@@ -658,6 +674,65 @@ namespace AirPort
             l.Font = Ui.F(size, bold);
             l.AutoSize = false;
             return l;
+        }
+
+        // ---------------- 文字溢出自检（--uitextcheck） ----------------
+        // 用户反馈过「文字显示不全」：布局算完之后，把每个控件里文本实际需要的宽高
+        // 和控件拿到的宽高比一遍，溢出的写进 uitextcheck.log，不用靠肉眼一页页翻。
+        void TextOverflowWalk(Control parent, StringBuilder sb)
+        {
+            foreach (Control c in parent.Controls)
+            {
+                string t = c.Text;
+                // 只看真正显示出来的控件：隐藏页面/旧面板里的控件没有布局过，
+                // 报出来是假报警，会把真问题淹掉
+                if (!string.IsNullOrEmpty(t) && c.Visible && !(c is TextBox) && !(c is ComboBox))
+                {
+                    try
+                    {
+                        Size need = TextRenderer.MeasureText(t, c.Font);
+                        int availW = c.ClientSize.Width;
+                        int availH = c.ClientSize.Height;
+                        string flat = t.Replace("\r", " ").Replace("\n", " ");
+                        if (availW > 0 && need.Width > availW + 2)
+                            sb.AppendLine("宽溢出  " + c.GetType().Name + "  控件=" + availW + "px  需要=" + need.Width + "px  文字=" + flat);
+                        else if (availH > 0 && need.Height > availH + 3 && c is Label)
+                            sb.AppendLine("高溢出  " + c.GetType().Name + "  控件=" + availH + "px  需要=" + need.Height + "px  文字=" + flat);
+                    }
+                    catch { }
+                }
+                TextOverflowWalk(c, sb);
+            }
+        }
+
+        void DumpTextOverflow()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("AirPort UI 文字溢出检查 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            // 四个栏目分开扫：每页控件都是切页时才真正布局的；设置页还要按五个分区各扫一遍
+            string[] nm = new string[] { "概览", "节点", "获取", "设置" };
+            for (int p = 0; p < 4; p++)
+            {
+                try
+                {
+                    SetPage(p);
+                    Application.DoEvents();
+                    sb.AppendLine("---- 第" + (p + 1) + "页 · " + nm[p] + " ----");
+                    TextOverflowWalk(this, sb);
+                    if (p == 3)
+                    {
+                        for (int t = 0; t < TabNames.Length; t++)
+                        {
+                            SetTab(t);
+                            Application.DoEvents();
+                            sb.AppendLine("---- 设置 · " + TabNames[t] + " ----");
+                            TextOverflowWalk(this, sb);
+                        }
+                    }
+                }
+                catch (Exception ex) { sb.AppendLine("第" + (p + 1) + "页异常: " + ex.Message); }
+            }
+            try { File.WriteAllText(Path.Combine(Core.DataDir, "uitextcheck.log"), sb.ToString(), Encoding.UTF8); } catch { }
         }
 
         // ---------------- 窗口外壳 ----------------
@@ -981,6 +1056,8 @@ namespace AirPort
         {
             Safe(delegate
             {
+                // 测速在跑的时候，大数字只归测速面板管，实时速度一律不写，避免两个来源打架
+                if (speedTesting) return;
                 lbSpeedNum.Text = text;
                 lbSpeedNum.ForeColor = c;
             });
@@ -989,6 +1066,7 @@ namespace AirPort
         // ---------------- 实时速度：直接读内核流量，0.4 秒一跳，没有测速延迟 ----------------
         volatile bool speedRun = false;
         volatile bool probingSpeed = false;
+        volatile bool speedResetPending = false;   // 测速结束：下一拍实时速度按真实流量重算，别留测速尾巴
         double lastLiveSpeed = 0;
         double lastProbeKB = 0;   // 当前节点最近一次探测吞吐，切换时用来比较「有没有明显更快的」
         FloatSpeedForm floatForm;
@@ -1020,15 +1098,30 @@ namespace AirPort
                         double sec = now.Subtract(lastT).TotalSeconds;
                         if (sec < 0.05) sec = 0.05;
                         double kb = (dd + du) / 1024.0 / sec;
-                        shown = shown * 0.25 + kb * 0.75;   // 轻微平滑，数字不至于乱跳
-                        if (!probingSpeed)
+                        // 测速刚结束：平滑值里还留着测速的尾巴（几千 KB/s），直接从当前真实流量重新起算
+                        if (speedResetPending) { speedResetPending = false; shown = kb; }
+                        else shown = shown * 0.25 + kb * 0.75;   // 轻微平滑，数字不至于乱跳
+                        // 浮窗跟着真实流量走，测速期间也要跳动（测速时用测速线程的实时值，比内核统计更直接）
+                        if (floatForm != null && floatForm.Visible)
+                            floatForm.SetSpeed(speedTesting ? stCur : shown);
+                        if (!probingSpeed && !speedTesting)
                         {
                             lastLiveSpeed = shown;
-                            double v = shown;
-                            Safe(delegate { SetHeroSpeed(Math.Round(v).ToString("0"), SpeedColor(v)); });
+                            // 下载测速刚结束的十几秒内，大数字保留测速结果，别被实时速度立刻盖掉
+                            bool hold = speedHold && DateTime.Now < speedHoldUntil;
+                            if (!hold)
+                            {
+                                if (speedHold)
+                                {
+                                    speedHold = false;
+                                    Safe(delegate { lbSpeedCap.Text = "KB/s · 实时速度"; });
+                                }
+                                double v = shown;
+                                Safe(delegate { SetHeroSpeed(Math.Round(v).ToString("0"), SpeedColor(v)); });
+                            }
                             if (floatForm != null && floatForm.Visible) floatForm.SetSpeed(shown);
                         }
-                        // 每 2 秒往首页曲线上推一个采样点，40 个点正好覆盖最近 80 秒
+                        // 每 2 秒往首页曲线上推一个采样点，30 个点正好覆盖最近 60 秒
                         chartTick++;
                         if (chartTick >= 5)
                         {
@@ -1047,7 +1140,7 @@ namespace AirPort
         /// <summary>给首页速度曲线追加一个采样点（只追加，不重排布局）</summary>
         void PushPoint(double kb)
         {
-            if (hist.Count >= 40) hist.RemoveAt(0);
+            if (hist.Count >= 30) hist.RemoveAt(0);
             hist.Add((float)Math.Max(0, kb));
             spark.Values = hist.ToArray();
             spark.Invalidate();
@@ -1111,7 +1204,8 @@ namespace AirPort
                 }
                 floatForm.ApplyLook(set.FloatSize, set.FloatOpacity, ParseColor(set.FloatColor, Color.White), set.FloatW, set.FloatH);
                 Point want = new Point(set.FloatX, set.FloatY);
-                bool bad = want.X <= -5000 || want.Y <= -5000 || want.X < -Width || want.Y > Screen.PrimaryScreen.WorkingArea.Bottom - 20
+                bool bad = (set.FloatX == 0 && set.FloatY == 0)   // 从没拖过：默认摆右上角，别压在桌面图标上
+                           || want.X <= -5000 || want.Y <= -5000 || want.X < -Width || want.Y > Screen.PrimaryScreen.WorkingArea.Bottom - 20
                            || want.X > Screen.PrimaryScreen.WorkingArea.Right - 20 || want.Y < -40;
                 if (bad)
                 {
@@ -2444,11 +2538,17 @@ namespace AirPort
 
                 int avg = dcnt > 0 ? dsum / dcnt : 0;
                 int alive = AliveCount();
-                string zone = countrySel == "全部" ? ("全部地区 · " + CountryList().Count + " 国/地区") : (CnName(countrySel) + " · 已选最快");
+                string zone = countrySel == "全部" ? ("全部地区 · " + CountryList().Count + " 国") : (CnName(countrySel) + " · 已选最快");
                 string preferCc = set == null || set.PreferCountry == null ? "" : set.PreferCountry;
-                if (countrySel == "全部" && preferCc.Length > 0) zone = zone + " · 优先" + CnName(preferCc) + "置顶";
-                lbListCount.Text = zone + " · " + rows.Count + " 节点" + (alive < rows.Count ? "（可用 " + alive + "）" : "") + (avg > 0 ? " · " + avg + " ms" : "");
-                lbListHint.Text = rows.Count > 1 ? "首行「自动选择」跟随最快 · 双击节点切换" : "";
+                // 标题只放「范围 + 节点数」，长度可控、不会被省略成「…」；
+                // 可用数 / 优先地区 / 平均延迟 / 双击提示这些状态统一放第二行小字。
+                lbListCount.Text = zone + " · " + rows.Count + " 节点";
+                string hint = "";
+                if (alive < rows.Count) hint = "可用 " + alive;
+                if (countrySel == "全部" && preferCc.Length > 0) hint += (hint.Length > 0 ? " · " : "") + "优先 " + CnName(preferCc);
+                if (avg > 0) hint += (hint.Length > 0 ? " · " : "") + "平均 " + avg + " ms";
+                if (rows.Count > 1) hint += (hint.Length > 0 ? " · " : "") + "双击节点切换";
+                lbListHint.Text = hint;
                 btnSortSpeed.Style = sortMode == 0 ? PillButton.Kind.Tinted : PillButton.Kind.Plain;
                 btnSortDelay.Style = sortMode == 1 ? PillButton.Kind.Tinted : PillButton.Kind.Plain;
                 btnSortSpeed.Invalidate(); btnSortDelay.Invalidate();
@@ -2541,9 +2641,9 @@ namespace AirPort
             {
                 string p = Path.Combine(Core.DataDir, "nodes.csv");
                 if (File.Exists(p)) System.Diagnostics.Process.Start(p);
-                else MessageBox.Show("还没有节点清单，请先「获取免费节点」。");
+                else AlertBox.Show(this, "还没有节点清单，先点「获取」页的「获取免费节点」，拉一次节点清单。", "节点清单为空");
             }
-            catch (Exception ex) { MessageBox.Show(ex.Message); }
+            catch (Exception ex) { AlertBox.Show(this, ex.Message, "打开失败", AlertBox.Kind.Warn); }
         }
 
         // ---------------- 启动 / 停止代理 ----------------
@@ -2752,7 +2852,7 @@ namespace AirPort
             Updater.LocalProxyPort = 0;      // 代理停了，更新下载就别再往死端口上撞
             connectAt = DateTime.MinValue;
             currentNode = "";
-            SetHeroNode("未启动代理", false, "点上面的「启用代理」即可一键连上最快节点");
+            SetHeroNode("未启动代理", false, "");
             SetHeroSpeed("0", Ui.Sub);
             SetDelay(0);
             if (floatForm != null && floatForm.Visible) floatForm.SetSpeed(0);
@@ -2935,10 +3035,16 @@ namespace AirPort
                     }
                     finally { probingSpeed = false; }
                     lastProbeKB = sp;
+                    // 「慢」的判据不能只看绝对阈值：节点卡片上已知它能跑 2.5 MB/s 时，
+                    // 单连接小样本探到 600 KB/s 多半是探测噪声，不该当成节点退化去换。
+                    double known = 0;
+                    foreach (Node nn in nodes) if (nn.Name == currentNode) { known = nn.SpeedKB; break; }
+                    bool degraded = sp > 0 && known > 0 && sp < known * 0.4;
                     if (sp > 0)
                     {
                         fails = 0;
-                        if (sp < set.SwitchBelow) slowHits++; else slowHits = 0;
+                        if (sp < set.SwitchBelow && (known <= 0 || degraded)) slowHits++;
+                        else slowHits = 0;
                     }
                     else if (webOk > 0)
                     {
@@ -2966,6 +3072,12 @@ namespace AirPort
                 }
 
                 bool dead = fails >= 2;
+                // 刚做过下载测速且速度不慢：以用户亲眼看到的实测为准，别再说它「偏慢」
+                if (lastGoodSpeed >= set.SwitchBelow && DateTime.Now.Subtract(lastGoodSpeedAt).TotalMinutes < 10)
+                {
+                    slowHits = 0;
+                    fails = 0;
+                }
                 // 最快优先：连续 N 次真的偏低才换；故障转移：只有彻底不通才换。
                 bool slowNow = slowHits >= Math.Max(1, set.SwitchStrikes) && live < set.SwitchBelow;
                 bool slow = set.SwitchMode == "failover" ? dead : (slowNow || dead);
@@ -3108,7 +3220,7 @@ namespace AirPort
             if (bestSp > 0) Core.Log("没有明显更快的节点（最好 " + Math.Round(bestSp) + " KB/s，要求 ≥ " + Math.Round(accept) + "），保持当前节点");
             else Core.Log("候选都没有吞吐，保持当前节点");
             cooldownUntil = DateTime.Now.AddSeconds(noBetterBackoff);
-            QuietHint("当前节点偏慢，但没有明显更快的替代节点", WARN);
+            // 没有更快的替代节点就安静地继续用当前的：不弹任何「节点偏慢」提示（实际体验没受影响，提示只会误导）
             noBetterBackoff = Math.Min(noBetterBackoff * 2, 600);
             return false;
         }
@@ -3298,7 +3410,10 @@ namespace AirPort
                 InstanceMutex = new System.Threading.Mutex(true, "AirPort.SingleInstance.v1", out createdNew);
                 if (!createdNew)
                 {
-                    MessageBox.Show("AirPort 已经在运行了，请看任务栏托盘里的图标。", "AirPort", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    // 这条路在主界面创建之前就走，缩放系数还没算，这里补一次，弹窗才和高 DPI 屏对得上
+                    try { SetProcessDpiAwareness(1); } catch { }
+                    Ui.InitScale();
+                    AlertBox.Show(null, "AirPort 已经在运行了，到任务栏托盘里点一下图标就能打开主界面。", "AirPort 已在运行");
                     return 0;
                 }
             }
@@ -3341,9 +3456,10 @@ namespace AirPort
             // 返回 0 却不写任何日志，等于假通过）。
             bool guiCheck = args.Length > 0 && args[0] == "--uicheck";
             bool uiShot = args.Length > 0 && args[0] == "--uishot";
+            bool uiText = args.Length > 0 && args[0] == "--uitextcheck";
             System.Threading.Mutex one = null;
             bool created = true;
-            if (!guiCheck && !uiShot)
+            if (!guiCheck && !uiShot && !uiText)
             {
                 one = new System.Threading.Mutex(true, "AirPort_Single_71C4", out created);
                 if (!created)
@@ -3432,7 +3548,7 @@ namespace AirPort
                 Label sub = new Label();
                 sub.AutoSize = false;
                 sub.Text = "版本 " + Updater.Version + " · 将删除下面的程序目录";
-                sub.Font = Ui.F(8.5f, false);
+                sub.Font = Ui.F(9f, false);
                 sub.ForeColor = Ui.Sub;
                 sub.BackColor = Ui.Bg;
                 sub.SetBounds(Ui.Z(26), Ui.Z(50), Ui.Z(440), Ui.Z(18));
@@ -3459,7 +3575,7 @@ namespace AirPort
                 Label hint = new Label();
                 hint.AutoSize = false;
                 hint.Text = "数据目录：" + data + "\n不勾选就保留配置，之后重装可以直接接着用；卸载时会自动还原系统代理。";
-                hint.Font = Ui.F(8.5f, false);
+                hint.Font = Ui.F(9f, false);
                 hint.ForeColor = Ui.Sub;
                 hint.BackColor = Ui.Bg;
                 hint.SetBounds(Ui.Z(26), Ui.Z(140), Ui.Z(448), Ui.Z(58));

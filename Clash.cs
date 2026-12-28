@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -32,6 +32,15 @@ namespace AirPort
         PillButton btnSrcApply;
         Dictionary<string, string> cityOf = new Dictionary<string, string>();
         PillButton btnPower, btnFetchBig;
+        PillButton btnSpeedTest;   // 概览页「下载测速」：对当前节点跑 30 秒全速下载
+        bool speedTesting;         // 测速进行中
+        Core.LiveFlag liveFlag;    // 当前这轮测速的停止标志，点「停止测速」立刻收尾
+        bool speedHold;            // 结果展示期：这段时间首页大数字保留测速结果，不被实时速度盖掉
+        DateTime speedHoldUntil = DateTime.MinValue;
+        double lastGoodSpeed = 0;                 // 最近一次下载测速跑出的速度
+        DateTime lastGoodSpeedAt = DateTime.MinValue;
+        double stCur, stAvg; long stBytes; int stSec, stDelay;
+        string stNode = "", stErr = "";
         List<PillButton> chipList = new List<PillButton>();
         string countrySel = "全部";
         string preferredNode = "";
@@ -58,7 +67,7 @@ namespace AirPort
             lbBrand = Mk("AirPort", 14f, true, Ui.Txt);
             cardNav.Controls.Add(lbBrand);
 
-            lbNavCap = Mk("免费节点 · 自动筛选", 8.5f, false, Ui.Sub2);
+            lbNavCap = Mk("免费节点 · 自动筛选", 9.0f, false, Ui.Sub2);
             cardNav.Controls.Add(lbNavCap);
 
             navHome = Nav("概览"); navHome.Click += delegate { SetPage(0); };
@@ -66,11 +75,11 @@ namespace AirPort
             navFetch = Nav("获取"); navFetch.Click += delegate { SetPage(2); };
             navSet = Nav("设置"); navSet.Click += delegate { SetPage(3); };
 
-            lbNavFoot = Mk("节点 0 个 · 自动切换 开", 8.5f, false, Ui.Sub2);
+            lbNavFoot = Mk("节点 0 个 · 自动切换 开", 9.0f, false, Ui.Sub2);
             cardNav.Controls.Add(lbNavFoot);
 
             // 侧栏底部的获取进度：切到任何一页都能看到百分比
-            lbNavFetch = Mk("获取节点 0%", 8.5f, true, Ui.Accent);
+            lbNavFetch = Mk("获取节点 0%", 9.0f, true, Ui.Accent);
             lbNavFetch.Visible = false;
             cardNav.Controls.Add(lbNavFetch);
 
@@ -90,11 +99,23 @@ namespace AirPort
             btnPower.Click += delegate { PowerClick(); };
             cardHero.Controls.Add(btnPower);
 
-            lbPowerHint = Mk("一键开启本地代理，运行中自动切换最快节点", 8.5f, false, Ui.Sub);
+            lbPowerHint = Mk("一键开启本地代理，运行中自动切换最快节点", 9.0f, false, Ui.Sub);
             cardHero.Controls.Add(lbPowerHint);
 
+            // ---------------- 下载测速（大开关右下方的小胶囊） ----------------
+            btnSpeedTest = new PillButton();
+            btnSpeedTest.Style = PillButton.Kind.Tinted;
+            btnSpeedTest.Small = true;
+            btnSpeedTest.UseOwnFont = true;
+            btnSpeedTest.Font = Ui.F(9.2f, true);
+            btnSpeedTest.Radius = 11f;
+            btnSpeedTest.Text = "下载测速";
+            btnSpeedTest.Click += delegate { SpeedTestClick(); };
+            cardHero.Controls.Add(btnSpeedTest);
+            btnSpeedTest.BringToFront();
+
             // ---------------- 优先连接地区（放在大开关右边） ----------------
-            lbPreferCap = Mk("优先连接地区", 8.5f, false, Ui.Sub);
+            lbPreferCap = Mk("优先连接地区", 8.0f, false, Ui.Sub);
             cardHero.Controls.Add(lbPreferCap);
 
             selPrefer = new PillSelect();
@@ -121,7 +142,7 @@ namespace AirPort
             cardCountry = new Card(); cardCountry.Radius = 14f; cardCountry.UseShadow = false;
             Controls.Add(cardCountry);
 
-            lbCountryCap = Mk("按地区筛选：点国家即刻启用该国最快节点", 8.5f, false, Ui.Sub);
+            lbCountryCap = Mk("按地区筛选：点国家即刻启用该国最快节点", 8.0f, false, Ui.Sub);
             cardCountry.Controls.Add(lbCountryCap);
 
             // ---------------- 测速栏 ----------------
@@ -158,7 +179,7 @@ namespace AirPort
             lbSrcT = Mk("自定义订阅源", 12f, true, Ui.Txt);
             cardSrc.Controls.Add(lbSrcT);
 
-            lbSrcNote2 = Mk("一行一个 Clash 订阅地址，会和内置 16 个源一起抓取；留空则只用内置源", 8.5f, false, Ui.Sub);
+            lbSrcNote2 = Mk("一行一个 Clash 订阅地址，会和内置 16 个源一起抓取；留空则只用内置源", 8.0f, false, Ui.Sub);
             cardSrc.Controls.Add(lbSrcNote2);
 
             boxSrc = new FieldBox();
@@ -170,7 +191,7 @@ namespace AirPort
             txtSrcEdit.BorderStyle = BorderStyle.None;
             txtSrcEdit.BackColor = Color.FromArgb(242, 242, 247);
             txtSrcEdit.ForeColor = Ui.Txt;
-            txtSrcEdit.Font = new Font("Consolas", 8.5F);
+            txtSrcEdit.Font = new Font("Consolas", 9F);
             boxSrc.Controls.Add(txtSrcEdit);
 
             btnSrcApply = new PillButton();
@@ -229,7 +250,7 @@ namespace AirPort
             };
             cardSub.Controls.Add(btnRegenSub);
 
-            lbSubNote = Mk("每次拉取测速完成后会自动生成一条订阅链接，手机上用 Clash 从 URL 导入即可。", 8.5f, false, Ui.Sub);
+            lbSubNote = Mk("每次拉取测速完成后会自动生成一条订阅链接，手机上用 Clash 从 URL 导入即可。", 8.0f, false, Ui.Sub);
             cardSub.Controls.Add(lbSubNote);
 
             // 旧操作条里的按钮已由新界面替代
@@ -252,7 +273,8 @@ namespace AirPort
             b.Radius = 12f;
             b.BackColor = Color.White;
             b.UseOwnFont = true;
-            b.Font = Ui.F(10.5f, true);
+            b.Font = Ui.F(12.2f, true);
+            b.TextShiftY = 2f;      // 视觉居中的位置比几何中心略低，字往下压一点更稳
             cardNav.Controls.Add(b);
             return b;
         }
@@ -486,6 +508,115 @@ namespace AirPort
             else StartProxy();
         }
 
+        // ---------------- 下载测速：30 秒全速窗口，实时跳数字 ----------------
+        static string MbText(double kb)
+        {
+            double mb = kb / 1024.0;
+            if (mb >= 100) return mb.ToString("0");
+            if (mb >= 10) return mb.ToString("0.0");
+            return mb.ToString("0.00");
+        }
+
+        static string ByteText(long b)
+        {
+            double k = b / 1024.0;
+            if (k >= 1024 * 1024) return (k / 1024 / 1024).ToString("0.00") + " GB";
+            if (k >= 1024) return (k / 1024).ToString("0") + " MB";
+            return Math.Round(k).ToString("0") + " KB";
+        }
+
+        void SpeedTestClick()
+        {
+            if (speedTesting) { if (liveFlag != null) { liveFlag.Stop = true; liveFlag.AbortAll(); } return; }   // 计途中再点一次 = 立刻停下看结果
+            if (!kernelUp)
+            {
+                ShowToast("先启用代理再测速", Ui.Orange);
+                return;
+            }
+            speedTesting = true;
+            speedHold = false;
+            stCur = 0; stAvg = 0; stBytes = 0; stSec = 0; stDelay = -1; stErr = "";
+            stNode = currentNode ?? "";
+            liveFlag = new Core.LiveFlag();
+            btnSpeedTest.Enabled = true;              // 保持可点：再点一下就是「停止测速」
+            btnSpeedTest.Text = "停止 15s";
+            btnSpeedTest.Invalidate();
+            if (lbSpeedRes != null) lbSpeedRes.Text = "";
+            lbPowerHint.Text = "测速中：先测延迟，再连续下载 15 秒…";
+            lbSpeedNum.Text = "0";
+            lbSpeedNum.ForeColor = Ui.Sub;
+            lbSpeedCap.Text = "MB/s · 下载测速";
+            probingSpeed = true;      // 测速期间不让实时速度盖掉大数字
+            int cp = ctrlPort, pp = port;
+            string nd = stNode;
+            Thread th = new Thread(delegate()
+            {
+                try
+                {
+                    stDelay = Core.GetDelay(cp, GROUP, 5000);
+                    Safe(delegate { if (speedTesting) lbPowerHint.Text = "测速中：15 秒全速下载…"; });
+                    long got; string er;
+                    double avg = Core.MeasureSpeedLive(pp, 6, 15000, delegate(double kb, long by, int ms)
+                    {
+                        stCur = kb; stBytes = by; stSec = ms / 1000;
+                        Safe(delegate { RenderSpeedTest(); });
+                    }, out got, out er, liveFlag);
+                    stAvg = avg; stBytes = got; stErr = er;
+                }
+                catch (Exception ex) { stErr = ex.Message; }
+                finally
+                {
+                    speedTesting = false;
+                    Safe(delegate { FinishSpeedTest(); });
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        void RenderSpeedTest()
+        {
+            if (!speedTesting) return;
+            lbSpeedNum.Text = MbText(stCur);
+            lbSpeedCap.Text = "MB/s · 下载测速 " + stSec + "s / 15s";
+            btnSpeedTest.Text = "停止 " + stSec + "s";
+            lbPowerHint.Text = "测速中 " + stSec + " 秒 · 已下载 " + ByteText(stBytes) + " · 当前 " + MbText(stCur) + " MB/s";
+        }
+
+        void FinishSpeedTest()
+        {
+            probingSpeed = false;
+            btnSpeedTest.Enabled = true;
+            btnSpeedTest.Text = "下载测速";
+            btnSpeedTest.Invalidate();
+            // 测速一结束就把大数字还给实时速度，结果只留一行小字贴在按钮左边
+            speedHold = false;
+            speedResetPending = true;      // 下一拍按真实流量重算，避免残留几千 KB/s 的测速尾巴
+            if (lbSpeedCap != null) lbSpeedCap.Text = "KB/s · 实时速度";
+            string nm = Ui.Clean(stNode);
+            if (stAvg > 0.5)
+            {
+                if (lbSpeedRes != null)
+                {
+                    lbSpeedRes.ForeColor = Ui.Accent;
+                    lbSpeedRes.Text = MbText(stAvg) + " MB/s · "
+                        + (stDelay > 0 ? stDelay + " ms" : "—");
+                }
+                lbPowerHint.Text = (nm.Length > 0 ? nm + " 全速 " : "全速 ") + MbText(stAvg) + " MB/s · 延迟 "
+                    + (stDelay > 0 ? stDelay + " ms" : "未测到") + " · 下载 " + ByteText(stBytes);
+                ShowToast("测速完成 · " + MbText(stAvg) + " MB/s", Ui.Green);
+                lastGoodSpeed = stAvg;
+                lastGoodSpeedAt = DateTime.Now;      // 刚测过且很快，别马上又判它「偏慢」
+            }
+            else
+            {
+                if (lbSpeedRes != null) { lbSpeedRes.ForeColor = Ui.Sub; lbSpeedRes.Text = "测速失败"; }
+                lbPowerHint.Text = "测速没跑出速度，可能节点不通或当前网络太差"
+                    + (stErr.Length > 0 ? "（" + stErr + "）" : "");
+                ShowToast("测速失败", Ui.Orange);
+            }
+        }
+
         void UpdatePower()
         {
             Safe(delegate
@@ -510,9 +641,11 @@ namespace AirPort
                     btnPower.Enabled = true;
                     btnPower.Text = "启用代理";
                     btnPower.Style = PillButton.Kind.Primary;
+                    speedHold = false;
+                    if (lbSpeedCap != null) lbSpeedCap.Text = "KB/s · 实时速度";
                     lbPowerHint.Text = fetching
                         ? "正在获取并测速节点，现在也能开代理 · 先用已测出的最快节点"
-                        : "一键开启本地代理，运行中自动切换最快节点";
+                        : "";
                 }
                 btnPower.Invalidate();
             });
@@ -573,6 +706,21 @@ namespace AirPort
                 File.WriteAllText(sp, cfg, new UTF8Encoding(false));
                 string note;
                 string url = Core.UploadSubscription(sp, out note);
+                if (url.Length == 0)
+                {
+                    // 公网上传失败时兜底：开本机局域网订阅（手机和电脑同一个 Wi-Fi 就能导入）
+                    try
+                    {
+                        SubServer.SetPayload(cfg);
+                        SubServer.Start();
+                    }
+                    catch (Exception ex) { Core.Log("局域网订阅启动失败: " + ex.Message); }
+                    if (SubServer.Running)
+                    {
+                        url = SubServer.Url;
+                        note = "公网链接生成失败，已切到局域网订阅（手机连同一个 Wi-Fi 可导入）";
+                    }
+                }
                 try
                 {
                     File.WriteAllText(Path.Combine(Core.DataDir, "subscribe.txt"), url + "\r\n" + note, Encoding.UTF8);
@@ -581,7 +729,7 @@ namespace AirPort
                 Safe(delegate
                 {
                     SetSubUrl(url, note);
-                    if (url.Length > 0) ShowToast("订阅链接已生成，可在「测速」页一键复制", Ui.Green);
+                    if (url.Length > 0) ShowToast("订阅链接已生成，可在「获取」页一键复制", Ui.Green);
                     else ShowToast("订阅链接生成失败，可点「重新生成」再试", Ui.Red);
                 });
             }
@@ -866,14 +1014,15 @@ namespace AirPort
 
             // 侧边导航
             cardNav.SetBounds(pad, Z(44), NAVW, h - Z(44) - pad);
-            logoNav.SetBounds(Z(14), Z(13), Z(40), Z(40));
-            lbBrand.SetBounds(Z(62), Z(13), NAVW - Z(72), Z(26));
-            lbNavCap.SetBounds(Z(16), Z(50), NAVW - Z(30), Z(16));
+            // logo 与「免费节点 · 自动筛选」原本压在一起：logo 缩到 36 并上移，标语单独占一行 14px
+            logoNav.SetBounds(Z(14), Z(11), Z(36), Z(36));
+            lbBrand.SetBounds(Z(58), Z(13), NAVW - Z(68), Z(26));
+            lbNavCap.SetBounds(Z(14), Z(52), NAVW - Z(10), Z(20));
             int ny = Z(72), nw = NAVW - Z(24), nh = Z(42);
             navHome.SetBounds(Z(12), ny, nw, nh);
-            navNodes.SetBounds(Z(12), ny + Z(46), nw, nh);
-            navFetch.SetBounds(Z(12), ny + Z(92), nw, nh);
-            navSet.SetBounds(Z(12), ny + Z(138), nw, nh);
+            navNodes.SetBounds(Z(12), ny + Z(50), nw, nh);
+            navFetch.SetBounds(Z(12), ny + Z(100), nw, nh);
+            navSet.SetBounds(Z(12), ny + Z(150), nw, nh);
             lbNavFoot.SetBounds(Z(16), cardNav.Height - Z(58), NAVW - Z(28), Z(44));
             lbNavFetch.SetBounds(Z(16), cardNav.Height - Z(96), NAVW - Z(28), Z(20));
             pbNav.SetBounds(Z(16), cardNav.Height - Z(72), NAVW - Z(28), Z(6));
@@ -903,7 +1052,7 @@ namespace AirPort
 
             if (p0)
             {
-                cardHero.SetBounds(x0, Z(44), cw, Z(216));
+                cardHero.SetBounds(x0, Z(44), cw, Z(224));   // 底部多留 8px：测速按钮不再贴着卡片下边缘
                 chipState.SetBounds(Z(24), Z(16), Z(96), Z(26));
                 // 节点名按实际字体量高度往下排，避免高 DPI 或长名字时和下面那行地区信息压在一起
                 int nameH = Math.Max(Z(34), TextRenderer.MeasureText("US-01 国", lbNode.Font).Height + Z(6));
@@ -920,15 +1069,22 @@ namespace AirPort
                 selPrefer.SetBounds(pfx, by + Z(23), pfw, Z(31));
                 // 窗口拉窄时，速度块整体右移，避免被「优先连接地区」下拉压住
                 int sx = Math.Max(cw - Z(292), pfx + pfw + Z(14));
-                int sw2 = Math.Max(Z(150), cw - sx - Z(8));
-                lbSpeedNum.SetBounds(sx, Z(12), sw2, Z(50));
-                lbSpeedCap.SetBounds(sx, Z(64), sw2, Z(16));
-                lbSparkCap.SetBounds(sx, Z(84), sw2, Z(14));
+                int sw2 = Math.Max(Z(150), cw - sx - Z(24));   // 右侧和左边 24px 内边距对齐，大数字与按钮不再贴着卡片边缘
+                lbSpeedNum.SetBounds(sx, Z(8), sw2, Z(64));
+                lbSpeedCap.SetBounds(sx, Z(74), sw2, Z(16));
+                lbSparkCap.SetBounds(sx, Z(84), sw2, Z(18));
                 lbSparkCap.Visible = false;
-                spark.SetBounds(sx, Z(84), sw2, Z(116));
+                // 曲线压到 74 高，下面 10px 间隔放「下载测速」，和速度大数字同一条视觉轴
+                spark.SetBounds(sx, Z(94), sw2, Z(74));
+                // 「下载测速」收成右侧小胶囊，左边留给测速结果；大数字只显示实时速度
+                int sbw = Math.Min(Z(104), sw2);
+                btnSpeedTest.SetBounds(sx + sw2 - sbw, Z(178), sbw, Z(30));
+                btnSpeedTest.BringToFront();
+                lbSpeedRes.SetBounds(sx, Z(178), Math.Max(Z(60), sw2 - sbw - Z(10)), Z(30));
+                lbSpeedRes.BringToFront();
 
                 int gap = Z(12);
-                int gy = Z(44) + Z(216) + Z(12);
+                int gy = Z(44) + Z(224) + Z(12);
                 int gw = (cw - gap * 2) / 3;
                 cardS1.SetBounds(x0, gy, gw, Z(86));
                 cardS2.SetBounds(x0 + gw + gap, gy, gw, Z(86));
@@ -957,46 +1113,47 @@ namespace AirPort
             }
             else if (p2)
             {
-                cardFetch.SetBounds(x0, Z(44), cw, Z(200));
-                lbFetchTitle.SetBounds(Z(24), Z(16), Z(260), Z(26));
-                btnFetchBig.SetBounds(Z(24), Z(50), Z(210), Z(58));
-                lbFetchTip.SetBounds(Z(252), Z(50), cw - Z(276), Z(58));
-                lbFetchStat.SetBounds(Z(24), Z(118), cw - Z(48), Z(22));
+                // 获取页三张卡（获取 / 手机订阅 / 自定义源）统一 18px 内边距、统一 12px 间距，从左到右对齐
+                cardFetch.SetBounds(x0, Z(44), cw, Z(216));
+                lbFetchTitle.SetBounds(Z(18), Z(16), Z(260), Z(26));
+                btnFetchBig.SetBounds(Z(18), Z(52), Z(210), Z(58));
+                lbFetchTip.SetBounds(Z(246), Z(56), cw - Z(264), Z(54));
+                lbFetchStat.SetBounds(Z(18), Z(114), cw - Z(36), Z(24));
                 pb.Gradient = true;
-                pb.SetBounds(x0 + Z(24), Z(44) + Z(142), cw - Z(48) - Z(78), Z(20));
-                lbFetchPct.SetBounds(x0 + cw - Z(24) - Z(68), Z(44) + Z(138), Z(68), Z(28));
+                pb.SetBounds(x0 + Z(18), Z(44) + Z(150), cw - Z(36) - Z(78), Z(12));
+                lbFetchPct.SetBounds(x0 + cw - Z(18) - Z(68), Z(44) + Z(140), Z(68), Z(30));
                 lbFetchPct.BackColor = Color.White;
-                lbStatus.SetBounds(x0 + Z(24), Z(44) + Z(166), cw - Z(48), Z(22));
-                lbProgress.SetBounds(x0 + Z(24), Z(44) + Z(188), cw - Z(48), Z(14));
+                lbStatus.SetBounds(x0 + Z(18), Z(44) + Z(166), cw - Z(36), Z(22));
+                lbProgress.SetBounds(x0 + Z(18), Z(44) + Z(188), cw - Z(36), Z(28));
                 lbStatus.BackColor = Color.White;
                 lbProgress.BackColor = Color.White;
                 pb.BackColor = Color.White;
 
-                int logY = Math.Max(Z(500), Math.Min(Z(532), h - pad - Z(150)));   // 窗口矮的时候日志卡跟着上移，不越界
-                cardLog.SetBounds(x0, logY, cw, Math.Max(Z(110), h - pad - logY));
-                txtLog.SetBounds(Z(18), Z(12), Math.Max(Z(10), cw - Z(36)), Math.Max(Z(30), h - pad - logY - Z(24)));
-
-                cardSub.SetBounds(x0, Z(256), cw, Z(120));
+                cardSub.SetBounds(x0, Z(272), cw, Z(120));
                 lbSubTitle.SetBounds(Z(18), Z(12), Z(320), Z(24));
                 fieldSub.SetBounds(Z(18), Z(42), cw - Z(36) - Z(152), Z(34));
                 txtSubUrl.SetBounds(Z(10), Z(9), Math.Max(Z(40), cw - Z(36) - Z(152) - Z(20)), Z(20));
-                btnCopySub.SetBounds(cw - Z(18) - Z(140), Z(40), Z(140), Z(38));
+                btnCopySub.SetBounds(cw - Z(18) - Z(140), Z(42), Z(140), Z(34));
                 btnRegenSub.SetBounds(cw - Z(18) - Z(140), Z(82), Z(140), Z(28));
                 lbSubNote.SetBounds(Z(18), Z(84), Math.Max(Z(120), cw - Z(36) - Z(152)), Z(26));
 
-                cardSrc.SetBounds(x0, Z(388), cw, Z(132));
+                cardSrc.SetBounds(x0, Z(404), cw, Z(132));
                 lbSrcT.SetBounds(Z(18), Z(12), Z(220), Z(24));
                 lbSrcNote2.SetBounds(Z(18), Z(36), Math.Max(Z(120), cw - Z(36)), Z(18));
                 boxSrc.SetBounds(Z(18), Z(58), Math.Max(Z(80), cw - Z(36) - Z(96)), Z(62));
                 txtSrcEdit.SetBounds(Z(8), Z(6), Math.Max(Z(40), cw - Z(36) - Z(96) - Z(18)), Z(50));
                 btnSrcApply.SetBounds(cw - Z(18) - Z(88), Z(58), Z(88), Z(34));
+
+                int logY = Z(548);   // 三张卡按 216/120/132 + 12 间距依次排下来，日志卡从 548 起
+                cardLog.SetBounds(x0, logY, cw, Math.Max(Z(110), h - pad - logY));
+                txtLog.SetBounds(Z(18), Z(12), Math.Max(Z(10), cw - Z(36)), Math.Max(Z(30), h - pad - logY - Z(24)));
             }
             else if (p3)
             {
                 int barH = Z(84);
                 cardBar.SetBounds(x0, h - pad - barH, cw, barH);
                 int x = Z(18);
-                lbPortTag.SetBounds(x, Z(26), Z(34), Z(30)); x += Z(38);
+                lbPortTag.SetBounds(x, Z(26), Z(46), Z(30)); x += Z(50);
                 fieldBox.SetBounds(x, Z(26), Z(78), Z(30));
                 txtPort.SetBounds(Z(9), Z(6), Z(60), Z(20));
                 x += Z(96);
@@ -1023,22 +1180,32 @@ namespace AirPort
             if (btnRetest != null) { right -= Z(96); btnRetest.SetBounds(right, Z(8), Z(96), Z(28)); right -= Z(8); }
             btnSortSpeed.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74) + Z(8);
             btnSortDelay.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74);
-            int swW = Z(51), lbW = Z(62);
+            int swW = Z(51), lbW = Z(74);
             int switchX = Math.Max(Z(210), Math.Min(Z(488), right - Z(14) - swW));
-            if (swAutoList != null) swAutoList.SetBounds(switchX, Z(6), swW, Z(31));
-            bool showLabel = switchX - Z(22) - Z(150) >= lbW;
+            // 开关按 51x31 撑满首行的高度区间（2..33），第二行小字从 38 起，两者不再有任何竖直重叠
+            if (swAutoList != null) swAutoList.SetBounds(switchX, Z(2), swW, Z(31));
+            // 只有标题和「自动切换」都还有位置时才显示这行字，避免文字挤到开关上
+            bool showLabel = (switchX - Z(8) - lbW) - Z(22) >= Z(120);
             if (labelAutoList != null)
             {
                 labelAutoList.Visible = showLabel;
-                if (showLabel) labelAutoList.SetBounds(switchX - Z(8) - lbW, Z(10), lbW, Z(22));
+                if (showLabel) labelAutoList.SetBounds(switchX - Z(8) - lbW, Z(7), lbW, Z(22));
             }
-            int cntW = Math.Max(Z(150), Math.Min(Z(392), switchX - Z(22) - (showLabel ? lbW + Z(8) : Z(0)) - (showLabel ? Z(0) : Z(8))));
-            lbListCount.AutoEllipsis = true;
-            lbListCount.SetBounds(Z(22), Z(10), cntW, Z(22));
-            if (lbListHint != null) lbListHint.Visible = false;
-            if (lbListHint != null) lbListHint.SetBounds(right - Z(120), Z(12), Z(116), Z(22));
+            // 标题的右边界严格止于「自动切换」或开关左侧 12px，永不与开关重叠
+            int titleRight = (showLabel ? switchX - Z(8) - lbW : switchX) - Z(12);
+            int cntW = Math.Max(Z(90), titleRight - Z(22));
+            // HIG typography › Conveying hierarchy：一张列表只需要一行主标题。
+            // 标题只留「范围 + 节点数」，其余状态降到下面一行小字，标题就不会被省略成「…」。
+            lbListCount.AutoEllipsis = true;      // 窗口被拉到极窄时保底，正常宽度下不会触发
+            lbListCount.SetBounds(Z(22), Z(7), cntW, Z(22));
+            if (lbListHint != null)
+            {
+                lbListHint.Visible = lbListHint.Text != null && lbListHint.Text.Length > 0;
+                lbListHint.TextAlign = ContentAlignment.MiddleLeft;
+                lbListHint.SetBounds(Z(22), Z(38), cw - Z(56), Z(18));
+            }
             int lh = cardList.Height;
-            nodeList.SetBounds(Z(8), Z(42), cw - Z(16), Math.Max(Z(60), lh - Z(52)));
+            nodeList.SetBounds(Z(8), Z(62), cw - Z(16), Math.Max(Z(60), lh - Z(72)));
         }
 
         void LayoutChips(int cw)
