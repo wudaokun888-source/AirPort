@@ -382,6 +382,19 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private fun lp(w: Int, h: Int): LinearLayout.LayoutParams = LinearLayout.LayoutParams(w, h)
 
+    /** 列表用的单行文字：按绝对基线摆放（TextView 各自居中会让不同字号的上下两行错开几像素） */
+    private fun nodeLine(text: String, size: Int, color: Int, bold: Boolean, baseLocal: Float, h: Float, end: Boolean): TextView {
+        val t = tv(text, size, color, bold)
+        t.includeFontPadding = false
+        t.maxLines = 1
+        t.ellipsize = android.text.TextUtils.TruncateAt.END
+        val pad = (dp(baseLocal) + t.paint.fontMetrics.ascent).toInt()
+        t.setPadding(0, if (pad > 0) pad else 0, 0, 0)
+        t.gravity = (if (end) Gravity.END else Gravity.START) or Gravity.TOP
+        t.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(h))
+        return t
+    }
+
     /** 页首大标题：iOS Large Title，34pt Bold + 轻微负字距 */
     private fun pageTitle(text: String): TextView {
         val t = tv(text, 34, TXT, true)
@@ -1754,8 +1767,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             val isCur = n.name == curName
             val row = LinearLayout(this)
             row.orientation = LinearLayout.HORIZONTAL
-            row.gravity = Gravity.CENTER_VERTICAL
-            row.setPadding(dp(12f), dp(11f), dp(12f), dp(11f))
+            row.gravity = Gravity.TOP
+            row.setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
             row.background = if (isCur)
                 bg(tintOn(CARD, if (AirportService.active) GREEN else ACCENT, 0.10f), 12f)
             else bg(CARD, 12f)
@@ -1763,26 +1776,20 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             val left = LinearLayout(this)
             left.orientation = LinearLayout.VERTICAL
             val title = (if (isCur) "● " else "") + dispName(n)
-            left.addView(
-                tv(
-                    title, 15,
-                    if (isCur) (if (AirportService.active) GREEN else ACCENT) else TXT, true
-                )
-            )
+            // 两列压同一组基线：第一行基线 16dp、第二行 33dp（相对行顶）。字号不同也不会一高一低
+            left.addView(nodeLine(title, 15, if (isCur) (if (AirportService.active) GREEN else ACCENT) else TXT, true, 16f, 22f, false))
             val line2 = "${n.type} · ${n.server}" + if (n.site == -1) "  ·  国外站点打不开" else ""
-            left.addView(tv(line2, 11, if (n.site == -1) RED else SUB))
+            left.addView(nodeLine(line2, 11, if (n.site == -1) RED else SUB, false, 11f, 17f, false))
             row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
             val right = LinearLayout(this)
             right.orientation = LinearLayout.VERTICAL
             right.gravity = Gravity.END
-            val spv = tv(speedLabel(n), 13, speedColorOf(n), true)
-            spv.gravity = Gravity.END
-            val dlv = tv(delayLabel(n), 11, if (delayLabel(n) == "超时") RED else SUB)
-            dlv.gravity = Gravity.END
+            val spv = nodeLine(speedLabel(n), 13, speedColorOf(n), true, 16f, 22f, true)
+            val dlv = nodeLine(delayLabel(n), 11, if (delayLabel(n) == "超时") RED else SUB, false, 11f, 17f, true)
             right.addView(spv)
             right.addView(dlv)
-            row.addView(right)
+            row.addView(right, LinearLayout.LayoutParams(dp(104f), ViewGroup.LayoutParams.WRAP_CONTENT))
 
             rowSpeed[n.name] = spv
             rowDelay[n.name] = dlv
@@ -1836,12 +1843,12 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         row.background = if (sel) bg(tintOn(CARD, if (AirportService.active) GREEN else ACCENT, 0.10f), 12f)
         else bg(CARD, 12f)
         val ico = tv("⚡", 16, if (sel) ACCENT else SUB, true)
-        ico.setPadding(0, 0, dp(8f), 0)
+        ico.setPadding(0, 0, dp(8f), dp(2f))
         row.addView(ico)
         val mid = LinearLayout(this)
         mid.orientation = LinearLayout.VERTICAL
-        mid.addView(tv(if (sel) "自动选择 · 使用中" else "自动选择", 13, if (sel) ACCENT else TXT, true))
-        mid.addView(tv("按实测速度自动挑最快的可用节点", 11, SUB))
+        mid.addView(nodeLine(if (sel) "自动选择 · 使用中" else "自动选择", 13, if (sel) ACCENT else TXT, true, 16f, 22f, false))
+        mid.addView(nodeLine("按实测速度自动挑最快的可用节点", 11, SUB, false, 11f, 17f, false))
         row.addView(mid, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (sel) row.addView(tv("✓", 16, ACCENT, true))
         row.setOnClickListener { pickAuto() }
@@ -2905,9 +2912,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     }
 
     /** 免责声明与用户协议全文 */
-    private val LEGAL = """免责声明与用户协议
-
-一、软件性质
+    private val LEGAL = """一、软件性质
 AirPort 是一款本地网络调试与代理客户端工具，只在你自己的设备上运行。软件本身不提供、不销售、不运营任何网络线路、服务器或通信服务，也不代理、不转发、不存储任何用户的上网内容。
 
 二、节点来源
