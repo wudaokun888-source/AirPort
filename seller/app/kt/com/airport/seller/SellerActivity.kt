@@ -28,6 +28,7 @@ import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -77,6 +78,13 @@ class SellerActivity : Activity() {
     private lateinit var chatInput: EditText
     private lateinit var sc: ScrollView
     private lateinit var content: LinearLayout
+    /** 会话页常驻操作条：固定在标题栏下方，上下翻聊天记录也不跟着滚走 */
+    private lateinit var chatBar: LinearLayout
+    private var chatBarH = 0
+    /** 侧滑返回手势起点 x / 是否在跟踪 */
+    private var swipeX = 0f
+    private var swipeY = 0f
+    private var swipeOn = false
 
     private var page = "dash"          // dash / customers / chat / ledger / codes / me
     private var query = ""
@@ -590,7 +598,7 @@ class SellerActivity : Activity() {
                     if (::composer.isInitialized) {
                         composer.translationY = -imeH.toFloat()
                         val lp = sc.layoutParams as FrameLayout.LayoutParams
-                        lp.topMargin = sbh + dp(44f)
+                        lp.topMargin = sbh + dp(44f) + chatBarH
                         lp.bottomMargin = if (page == "chat") dp(56f) + 1 + navh + imeH
                         else dp(49f) + 1 + navh
                         sc.layoutParams = lp
@@ -618,14 +626,29 @@ class SellerActivity : Activity() {
         bar.setPadding(0, sbh, 0, 0)
         frame.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, sbh + dp(44f)))
 
+        // 会话页常驻功能条（固定在标题栏下面，聊天记录在它下面滚动）
+        chatBar = LinearLayout(this)
+        chatBar.orientation = LinearLayout.VERTICAL
+        chatBar.setBackgroundColor(BGC)
+        chatBar.setPadding(dp(16f), dp(8f), dp(16f), 0)
+        chatBar.visibility = View.GONE
+        val cblp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        cblp.topMargin = sbh + dp(44f)
+        frame.addView(chatBar, cblp)
+
         // 底部标签栏
         tabWrap = FrameLayout(this)
         tabWrap.setBackgroundColor(CARD)
+        tabWrap.clipChildren = false
+        tabWrap.clipToPadding = false
         val tl = View(this)
         tl.setBackgroundColor(LINE)
         tabWrap.addView(tl, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
         tabbar = LinearLayout(this)
         tabbar.orientation = LinearLayout.HORIZONTAL
+        tabbar.clipChildren = false
+        tabbar.clipToPadding = false
         tabbar.setPadding(0, 1, 0, navh)
         tabbar.background = bg(CARD, 0f)
         tabWrap.addView(tabbar, FrameLayout.LayoutParams(
@@ -699,8 +722,10 @@ class SellerActivity : Activity() {
         val chatMode = page == "chat"
         composer.visibility = if (chatMode) View.VISIBLE else View.GONE
         tabWrap.visibility = if (chatMode) View.GONE else View.VISIBLE
+        chatBar.visibility = if (chatMode) View.VISIBLE else View.GONE
+        chatBarH = if (chatMode) measureChatBar() else 0
         val lp = sc.layoutParams as FrameLayout.LayoutParams
-        lp.topMargin = sbh + dp(44f)
+        lp.topMargin = sbh + dp(44f) + chatBarH
         lp.bottomMargin = if (chatMode) dp(56f) + 1 + navh + imeH else dp(49f) + 1 + navh
         sc.layoutParams = lp
         composer.translationY = -imeH.toFloat()
@@ -792,7 +817,8 @@ class SellerActivity : Activity() {
 
     private fun buildTabs() {
         tabbar.removeAllViews()
-        val un = msgs.count { it.from == "buyer" && it.time > (readMark[it.device] ?: 0L) }
+        val un = msgs.filter { it.from == "buyer" && it.time > (readMark[it.device] ?: 0L) }
+            .map { it.device }.distinct().size
         val items = listOf(
             Triple("dash", 0, "工作台"),
             Triple("customers", 1, "客户"),
@@ -805,24 +831,38 @@ class SellerActivity : Activity() {
             val col = LinearLayout(this)
             col.orientation = LinearLayout.VERTICAL
             col.gravity = Gravity.CENTER
+            col.clipChildren = false
+            col.clipToPadding = false
+
+            // 图标套一层小盒子，红点按 Apple HIG 压在图标右上角（不是掉到文字下面）
+            val wrap = FrameLayout(this)
+            wrap.clipChildren = false
+            wrap.clipToPadding = false
             val ico = Ico(icon)
             ico.solid = on
             ico.tint = if (on) BLUE else SUB
-            val ilp = LinearLayout.LayoutParams(dp(26f), dp(24f))
-            col.addView(ico, ilp)
+            val ilp = FrameLayout.LayoutParams(dp(26f), dp(24f))
+            ilp.gravity = Gravity.CENTER
+            wrap.addView(ico, ilp)
+            col.addView(wrap, LinearLayout.LayoutParams(dp(40f), dp(26f)))
+
             val l = tv(label, 10, if (on) BLUE else SUB)
             l.gravity = Gravity.CENTER
-            l.setPadding(0, dp(2f), 0, 0)
+            l.setPadding(0, dp(1f), 0, 0)
             col.addView(l)
+
             if (key == "customers" && un > 0) {
                 val badge = tv(if (un > 9) "9+" else un.toString(), 9, Color.WHITE, true)
                 badge.gravity = Gravity.CENTER
                 badge.background = bg(RED, 8f)
-                badge.setPadding(dp(4f), dp(1f), dp(4f), dp(1f))
-                val blp = LinearLayout.LayoutParams(
+                badge.setPadding(dp(4f), 0, dp(4f), 0)
+                badge.minWidth = dp(16f)
+                badge.minHeight = dp(16f)
+                val blp = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(16f))
-                blp.gravity = Gravity.CENTER_HORIZONTAL
-                col.addView(badge, blp)
+                blp.gravity = Gravity.TOP or Gravity.END
+                blp.topMargin = dp(-1f)
+                wrap.addView(badge, blp)   // 压在图标右上角，与图标同层级
             }
             col.isClickable = true
             col.setOnClickListener { page = key; current = null; render() }
@@ -952,7 +992,8 @@ class SellerActivity : Activity() {
         content.addView(big)
 
         val devs = devices()
-        val unread = msgs.count { it.from == "buyer" && it.time > (readMark[it.device] ?: 0L) }
+        val unreadCust = msgs.filter { it.from == "buyer" && it.time > (readMark[it.device] ?: 0L) }
+            .map { it.device }.distinct().size
         val head = LinearLayout(this)
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
@@ -961,7 +1002,7 @@ class SellerActivity : Activity() {
         dot.setPadding(0, 0, dp(6f), 0)
         head.addView(dot)
         head.addView(tv(
-            if (online) "共 ${devs.size} 位 · 未读 $unread 条" else "连接中断，点右上「刷新」重试",
+            if (online) "共 ${devs.size} 位 · $unreadCust 位有未读" else "连接中断，点右上「刷新」重试",
             13, if (online) SUB else RED))
         content.addView(head)
 
@@ -1095,7 +1136,19 @@ class SellerActivity : Activity() {
         line1.gravity = Gravity.CENTER_VERTICAL
         val code = tv(d, 17, TXT, true)
         line1.addView(code, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val t = tv(if (last != null) fmt(last.time) else "", 12, SUB)
+        // 未读红点：只给真有未读的客户亮，钉在时间左边，一眼看出是谁发来的
+        val unread = list.count { it.from == "buyer" && it.time > (readMark[d] ?: 0L) }
+        if (unread > 0) {
+            val dot = tv(if (unread > 9) "9+" else unread.toString(), 10, Color.WHITE, true)
+            dot.gravity = Gravity.CENTER
+            dot.background = bg(RED, 9f)
+            dot.setPadding(dp(5f), dp(1f), dp(5f), dp(1f))
+            val dlp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(16f))
+            dlp.rightMargin = dp(6f)
+            line1.addView(dot, dlp)
+        }
+        val t = tv(if (last != null) fmt(last.time) else "", 12, if (unread > 0) RED else SUB)
         t.gravity = Gravity.END
         line1.addView(t)
         mid.addView(line1)
@@ -1276,6 +1329,103 @@ class SellerActivity : Activity() {
 
     // ================= 会话 =================
 
+    /**
+     * 会话页常驻功能条：开通会员 / 发送激活码 / 撤销会员 / 恢复会员 / 记一笔 / 常用语。
+     * 固定在标题栏下方，聊天记录在它下面的 ScrollView 里滚，功能条不跟着走。
+     */
+    private fun buildChatBar(dev: String) {
+        chatBar.removeAllViews()
+        fun row(): LinearLayout {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            r.setPadding(0, 0, 0, dp(6f))
+            chatBar.addView(r)
+            return r
+        }
+        var rr = row()
+        fun chip(text: String, fg: Int, bgc: Int, onClick: () -> Unit) {
+            val c = tinted(text, fg, bgc)
+            c.textSize = 12f
+            c.setPadding(dp(11f), dp(7f), dp(11f), dp(7f))
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.rightMargin = dp(7f)
+            rr.addView(c, lp)
+            c.setOnClickListener { onClick() }
+        }
+        chip("开通会员", GREEN, 0x1410B981) { grantDialog(dev) }
+        chip("发送激活码", BLUE, 0x14007AFF) { confirmSendCode(dev) }
+        chip("撤销会员", RED, 0x14FF3B30) { revokeDialog(dev) }
+        chip("恢复会员", GREEN, 0x1410B981) { restoreDialog(dev) }
+
+        rr = row()
+        chip("记一笔 ¥19.9", TXT, 0x11606070) {
+            recordManual(dev, PRICE)
+            toast("已记入账单 ¥" + money(PRICE))
+            render()
+        }
+        chip("常用语", TXT, 0x11606070) { quickReplies(dev) }
+        val g = grantsMap().optJSONObject(dev)
+        val state = tv(
+            if (g != null && g.optString("s") == "revoked") "会员已撤销" else "",
+            11, SUB)
+        state.gravity = Gravity.CENTER_VERTICAL
+        rr.addView(state, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        // 底部发丝分隔线，和下方滚动区分开
+        val hair = View(this)
+        hair.setBackgroundColor(LINE)
+        chatBar.addView(hair, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+    }
+
+    /** 常驻条按当前宽度量一次真实高度，好让聊天滚动区正好接在它下面 */
+    private fun measureChatBar(): Int {
+        val w = resources.displayMetrics.widthPixels
+        chatBar.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        return chatBar.measuredHeight
+    }
+
+    /** 返回上一页：会话 → 客户列表，其他页 → 首页；首页保持不动（不退出程序） */
+    private fun goBack() {
+        when {
+            page == "chat" -> { current = null; page = "customers"; draft = ""; render() }
+            page != "dash" -> { page = "dash"; render() }
+            else -> {}
+        }
+    }
+
+    /** 屏幕左缘右滑返回上一页（不直接退出程序） */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                swipeX = ev.x; swipeY = ev.y
+                swipeOn = true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (swipeOn) {
+                    val dx = ev.x - swipeX
+                    val dy = ev.y - swipeY
+                    if (dx > dp(80f) && kotlin.math.abs(dy) < dx) {
+                        swipeOn = false
+                        goBack()
+                        return true
+                    }
+                    if (kotlin.math.abs(dy) > dp(28f) && kotlin.math.abs(dy) > dx) swipeOn = false
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> swipeOn = false
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onBackPressed() {
+        if (page == "chat" || page != "dash") { goBack(); return }
+        super.onBackPressed()
+    }
+
     private fun renderChat(dev: String) {
         readMark[dev] = System.currentTimeMillis()
         save()
@@ -1319,43 +1469,8 @@ class SellerActivity : Activity() {
             }
         }
 
-        // 操作按钮分两行放，不再塞进横向滚动条：
-        // 以前「撤销会员」被挤到屏幕外，用户根本看不到，也就谈不上撤销/恢复。
-        val chips = LinearLayout(this)
-        chips.orientation = LinearLayout.VERTICAL
-        chips.setPadding(0, dp(10f), 0, dp(2f))
-        fun chipRowMake(): LinearLayout {
-            val r = LinearLayout(this)
-            r.orientation = LinearLayout.HORIZONTAL
-            r.setPadding(0, 0, 0, dp(6f))
-            chips.addView(r)
-            return r
-        }
-        var chipRow = chipRowMake()
-        fun chip(text: String, fg: Int, bgc: Int, onClick: () -> Unit) {
-            val c = tinted(text, fg, bgc)
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            lp.rightMargin = dp(8f)
-            chipRow.addView(c, lp)
-            c.setOnClickListener { onClick() }
-        }
-        chip("直接开通会员", GREEN, 0x1410B981) { grantDialog(dev) }
-        chip("发送激活码", BLUE, 0x14007AFF) { confirmSendCode(dev) }
-        chipRow = chipRowMake()
-        chip("记一笔 ¥19.9", TXT, 0x11606070) {
-            recordManual(dev, PRICE)
-            toast("已记入账单 ¥" + money(PRICE))
-            render()
-        }
-        chip("常用语", TXT, 0x11606070) { quickReplies(dev) }
-        chipRow = chipRowMake()
-        val g = grantsMap().optJSONObject(dev)
-        if (g != null && g.optString("s") == "revoked")
-            chip("恢复会员", GREEN, 0x1410B981) { restoreDialog(dev) }
-        else
-            chip("撤销会员", RED, 0x14FF3B30) { revokeDialog(dev) }
-        content.addView(chips)
+        // 操作按钮搬进常驻功能条（chatBar），聊天记录滚动时不再消失
+        buildChatBar(dev)
 
         if (model.isNotEmpty()) {
             val m = tv(model, 12, SUB)
@@ -1388,8 +1503,7 @@ class SellerActivity : Activity() {
         }
     }
 
-    private fun dayLabel(ms: Long): String {
-        val today = startOf(System.currentTimeMillis(), "day")
+    private fun dayLabel(ms: Long): String {        val today = startOf(System.currentTimeMillis(), "day")
         val d = startOf(ms, "day")
         return when {
             d == today -> "今天"

@@ -694,9 +694,7 @@ function renderLedger() {
       ${i < list.length - 1 ? '<div class="sep"></div>' : ''}`).join('');
   h += `</div>`;
   h += `<div class="btnrow"><button class="btn grey" id="manualBtn">手动记一笔</button></div>`;
-  h += `<div class="sec">安装到主屏</div>
-  <div class="card"><div class="row"><div class="grow"><div class="d" style="font-size:14px">Safari 打开本页 → 底部分享「↑」→ 添加到主屏幕</div><div class="s">也可在电脑上打开同目录的 AirPort-seller-ios.mobileconfig，传到手机点开安装，主屏同样出现「AirPort 商家」</div></div></div></div>`;
-  h += `<div class="sec">说明</div><div class="card"><div class="row"><div class="grow"><div class="d" style="font-size:13px">客户激活成功会回报一条记录，自动按实际金额记账。账目只存在这台设备上，卸载或清空 Safari 数据会一起清掉。</div></div></div></div>`;
+  h += `<div class="sec">说明</div><div class="card"><div class="row"><div class="grow"><div class="d" style="font-size:13px;line-height:1.55">客户激活成功会回报一条记录，自动按实际金额记账。账目只在本机保存。</div></div></div></div>`;
   h += `</div>`;
   $('#body').innerHTML = h;
   $('#segLedger').querySelectorAll('button').forEach(b => b.onclick = () => { ledgerMode = b.dataset.m; render(); });
@@ -756,6 +754,8 @@ function renderMe() {
     <div class="sep"></div>
     <div class="row link" id="rowClear"><div class="grow"><div class="t" style="color:var(--red)">清空本机数据</div><div class="d">消息、账单、客户记录一并清掉</div></div><div class="chev">›</div></div>
   </div>`;
+  h += `<div class="sec">安装到主屏</div>
+  <div class="card"><div class="row"><div class="grow"><div class="d" style="font-size:14px">Safari 打开本页 → 底部分享「↑」→ 添加到主屏幕</div><div class="s">也可在电脑上打开同目录的 AirPort-seller-ios.mobileconfig，传到手机点开安装，主屏同样出现「AirPort 商家」</div></div></div></div>`;
   h += `<div class="sec">说明</div><div class="card"><div class="pad">
     <div class="sub" style="font-size:13.5px;line-height:1.6">这是商家端 iPhone 版，和安卓商家端同一套通道、同一套签名。客户消息经公共中转到达，不经过任何自建服务器；签名私钥用口令加密存在本机页面里，不输入口令无法开通或撤销会员。</div>
   </div></div>`;
