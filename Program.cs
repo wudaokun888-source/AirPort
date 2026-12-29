@@ -91,6 +91,9 @@ namespace AirPort
         NodeList nodeList;
         LineProgress pb;
         Card cardHero, cardBar, cardList, cardLog;
+        Card cardChatAlert;                     // 概览页顶部「客服有新消息」提醒条
+        Label lbAlertT, lbAlertS, lbAlertChev;
+        DotBadge dotAlert;
         Toast toast;
         WinButton btnWinMin, btnWinMax, btnWinClose;
         IconButton btnGear;
@@ -152,6 +155,30 @@ namespace AirPort
             BuildSettingsUI();
 
             // 主信息卡
+            // 概览页第一条：客服有新消息就在首屏顶上亮一条，点进直接到对话
+            cardChatAlert = new Card();
+            cardChatAlert.Radius = 14f;
+            cardChatAlert.UseShadow = false;
+            cardChatAlert.Visible = false;
+            cardChatAlert.Cursor = Cursors.Hand;
+            Controls.Add(cardChatAlert);
+            dotAlert = new DotBadge();
+            dotAlert.Size = new Size(Z(8), Z(8));
+            cardChatAlert.Controls.Add(dotAlert);
+            lbAlertT = Mk("客服有新消息", 11f, true, Ui.Txt);
+            lbAlertT.Cursor = Cursors.Hand;
+            cardChatAlert.Controls.Add(lbAlertT);
+            lbAlertS = Mk("点这里查看作者回复", 9f, false, Ui.Sub);
+            lbAlertS.Cursor = Cursors.Hand;
+            cardChatAlert.Controls.Add(lbAlertS);
+            lbAlertChev = Mk("›", 12f, false, Ui.Sub2);
+            lbAlertChev.Cursor = Cursors.Hand;
+            cardChatAlert.Controls.Add(lbAlertChev);
+            EventHandler alertGo = delegate { SetPage(4); };
+            cardChatAlert.Click += alertGo;
+            lbAlertT.Click += alertGo;
+            lbAlertS.Click += alertGo;
+            lbAlertChev.Click += alertGo;
             cardHero = new Card(); cardHero.Radius = 18f;
             Controls.Add(cardHero);
 

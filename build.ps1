@@ -1,4 +1,4 @@
-# 编译 AirPort（Windows，无需 Visual Studio）
+﻿# 编译 AirPort（Windows，无需 Visual Studio）
 # 内核 mihomo.exe.gz 作为资源编译进 exe，运行时解压到 %LOCALAPPDATA%\AirPort\core\mihomo.exe
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -10,11 +10,11 @@ $refs = @('System.dll','System.Core.dll','System.Windows.Forms.dll','System.Draw
         ForEach-Object { "/r:$fw\$_" }
 
 # MakeIcon.cs 是单独生成 app.ico 的小工具，自带 Main，不能一起编进主程序
-$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs','FloatSpeed.cs','MenuPopup.cs','AlertBox.cs','Legal.cs','Support.cs','SupportSettings.cs','UpdatePage.cs','Vip.cs','Vault.cs','VipPage.cs','Notif.cs') |
+$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs','FloatSpeed.cs','MenuPopup.cs','AlertBox.cs','Legal.cs','Support.cs','SupportSettings.cs','UpdatePage.cs','Vip.cs','Vault.cs','Sig.cs','Guard.cs','VipPage.cs','Notif.cs') |
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver='1.62'
+$ver='1.65'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
@@ -64,3 +64,15 @@ if ($env:AIRPORT_CERT_PFX -and (Test-Path $env:AIRPORT_CERT_PFX)) {
 
 
 
+
+# ===== 完整性签名 =====
+# 私钥放在仓库外（C:\Users\wudao\.apx_seller.key），发布版必须签名成功，
+# 否则 Guard 会判定「未签名」并锁死会员功能。
+$signer = Join-Path $here 'tools\signexe.exe'
+if (-not (Test-Path $signer)) {
+    & $csc /nologo /optimize+ "/out:$signer" (Join-Path $here 'tools\signexe.cs')
+    if ($LASTEXITCODE -ne 0) { throw "签名工具编译失败" }
+}
+& $signer $out
+if ($LASTEXITCODE -ne 0) { throw "完整性签名失败（会员功能会不可用）" }
+Write-Host "完整性签名完成"

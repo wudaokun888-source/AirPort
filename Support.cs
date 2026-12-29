@@ -22,6 +22,7 @@ namespace AirPort
         public bool Mine;      // 本机发出去的
         public string Plan = "";   // grant 消息里带的档位
         public long Until = 0;     // grant 消息里带的到期时间
+        public string Sig = "";    // 作者私钥签名（无签名一律不认）
     }
 
     static class Wire
@@ -164,13 +165,13 @@ namespace AirPort
         }
 
         /// <summary>给作者发一条聊天消息</summary>
-        public static void Send(string dev, string kind, string text)
+        public static bool Send(string dev, string kind, string text)
         {
-            Send(dev, kind, text, "");
+            return Send(dev, kind, text, "");
         }
 
         /// <summary>带额外字段的消息（如付款/激活回执里的档位 p、金额 a）</summary>
-        public static void Send(string dev, string kind, string text, string extra)
+        public static bool Send(string dev, string kind, string text, string extra)
         {
             string json = "{\"k\":\"" + kind + "\",\"d\":\"" + dev + "\",\"m\":\"" + Esc(text) + "\",\"n\":\"user\",\"t\":"
                         + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
@@ -202,7 +203,7 @@ namespace AirPort
                         using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                         {
                             using (Stream rs = resp.GetResponseStream()) { byte[] buf = new byte[512]; rs.Read(buf, 0, buf.Length); }
-                            return;
+                            return true;
                         }
                     }
                     catch (Exception ex)
@@ -213,6 +214,7 @@ namespace AirPort
                 }
             }
             if (last != null) throw last;
+            return false;
         }
 
         /// <summary>拉取作者回复（最近 hours 小时内的缓存）</summary>
@@ -249,6 +251,7 @@ namespace AirPort
                         m.Text = Field(plain, "m");
                         long t = 0; long.TryParse(Field(plain, "t"), out t);
                         m.Time = t;
+                        m.Sig = Field(plain, "sg");
                         if (m.Kind == "grant")
                         {
                             string plan = Field(plain, "p");
@@ -265,7 +268,7 @@ namespace AirPort
                         }
                         else if (m.Kind == "restore")
                         {
-                            m.Text = "作者已恢复本机的会员授权。";
+                            if (m.Text.Length == 0) m.Text = "作者已恢复本机的会员授权。";
                         }
                         if (m.Text.Length == 0) continue;
                         // 两个镜像都可能回同一条，按 内容+时间 去重，免得气泡重复
@@ -326,6 +329,8 @@ namespace AirPort
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Send(); }
             };
             Controls.Add(input);
+            // 输入框有焦点时滚轮事件不会冒泡到窗体，单独接一次，保证鼠标停在输入框上也能翻历史
+            input.MouseWheel += delegate(object s, MouseEventArgs e) { ScrollBy(-e.Delta / 120 * Ui.Z(56)); };
             input.TextChanged += delegate { UpdateSendState(); };
             input.HandleCreated += delegate { try { SendMessage(input.Handle, 0x1501, (IntPtr)1, "说点什么…"); } catch { } };
             if (!string.IsNullOrEmpty(prefill)) input.Text = prefill;
@@ -358,7 +363,7 @@ namespace AirPort
                 }
             };
             FormClosed += delegate { poll.Stop(); };
-            Shown += delegate { LayoutChildren(); Reload(true); Notif.MarkRead(); };
+            Shown += delegate { LayoutChildren(); ScrollToBottom(); Reload(true); Notif.MarkRead(); };
 
             poll.Interval = 30000;
             poll.Tick += delegate
@@ -553,6 +558,7 @@ namespace AirPort
                         loading = false;
                         hint = "";
                         int added = 0;
+                        bool atBottom = scroll >= MaxScroll() - Ui.Z(10);   // 用户正在看旧记录时不打断，只有贴底才跟随新消息
                         foreach (WireMsg m in got)
                         {
                             if (m.Time <= lastTime) continue;
@@ -563,7 +569,8 @@ namespace AirPort
                             added++;
                         }
                         if (Wire.LastError.IndexOf("429") >= 0) skipTicks = 4;
-                        if (added > 0) { SaveCache(); ScrollToBottom(); }
+                        if (added > 0) { SaveCache(); if (first || atBottom) ScrollToBottom(); else Invalidate(); }
+                        else if (first) ScrollToBottom();   // 没有新消息也要停在最新一条，不然打开就停在顶部旧记录
                         else Invalidate();
                     }));
                 }

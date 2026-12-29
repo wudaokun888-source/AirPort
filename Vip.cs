@@ -228,7 +228,12 @@ namespace AirPort
 
         public static bool IsVip
         {
-            get { return Until > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }
+            // 门禁 1/3：程序完整性 + 有效授权期，两者同时成立才算会员
+            get
+            {
+                if (!Guard.Intact) return false;
+                return Until > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            }
         }
 
         static string FilePath
@@ -418,23 +423,47 @@ namespace AirPort
             return "免费版 · 每天 " + FreeFetchesPerDay + " 次获取、单次代理 " + FreeProxyMinutes + " 分钟";
         }
 
-        /// <summary>处理作者端消息里的授权变更，返回是否改动过状态</summary>
+        /// <summary>
+        /// 处理作者端消息里的授权变更，返回是否改动过状态。
+        /// 只认作者私钥签过名的报文：明文 grant 一律丢弃，撤销同理（否则知道 topic 的人能踢人下线）。
+        /// </summary>
         public static bool ApplyMessages(List<WireMsg> list)
         {
             if (list == null) return false;
             bool changed = false;
             long newestRevoke = RevokedAt;
+            string dev = DeviceCode;
             foreach (WireMsg m in list)
             {
                 if (m.Kind == "grant" && m.Until > 0)
                 {
+                    if (!Sig.VerifyGrant(dev, m.Plan, m.Until, m.Time, m.Sig))
+                    {
+                        try { Core.Log("[sig] 授权报文验签失败，已忽略 until=" + m.Until); } catch { }
+                        continue;
+                    }
                     if (m.Until <= newestRevoke) continue;
                     SetGrant(m.Plan, m.Until);
                     changed = true;
                 }
                 else if (m.Kind == "revoke")
                 {
+                    if (!Sig.VerifyRevoke(dev, m.Time, m.Sig))
+                    {
+                        try { Core.Log("[sig] 撤销报文验签失败，已忽略"); } catch { }
+                        continue;
+                    }
                     if (m.Time > newestRevoke) { newestRevoke = m.Time; changed = true; }
+                }
+                else if (m.Kind == "restore")
+                {
+                    if (!Sig.VerifyRestore(dev, m.Time, m.Sig)) continue;
+                    if (m.Time > RevokedAt)
+                    {
+                        RevokedAt = 0;
+                        Save();
+                        changed = true;
+                    }
                 }
             }
             if (newestRevoke > RevokedAt)

@@ -288,41 +288,42 @@ namespace AirPort
                 ShowToast("激活码是 16 位，检查一下有没有漏字符", Ui.Orange);
                 return;
             }
-            long until = Vip.Verify(norm);
-            if (until <= 0)
+            if (Vip.RevokedAt > 0)
             {
-                ShowToast("激活码无效或不属于本机（设备码 " + Vip.DeviceCode + "）", Ui.Red);
+                ShowToast("本机授权已被作者收回，请联系作者", Ui.Red);
                 return;
             }
-            if (Vip.RevokedAt > 0 && until <= Vip.RevokedAt)
-            {
-                ShowToast("这枚激活码已被作者收回，无法使用", Ui.Red);
-                return;
-            }
-            string plan = until >= Vip.Lifetime ? Vip.NameLife : Vip.NameYear;
-            Vip.SetGrant(plan, until);
-            ApplyVipToUI();
-            ShowToast(until >= Vip.Lifetime ? "已开通终身会员" : "开通成功，有效期至 " + Vip.FmtDate(until), Ui.Green);
-            // 回执给作者：商家端收到 use 即自动记账，同一枚码只报一次
+            // 客户端没有作者私钥：本地算不出、也不该算出会员。
+            // 激活码只作为「订单码」提交给作者，会员由作者确认后签名下发。
             string dev = Vip.DeviceCode;
             string pretty = Vip.Fmt(norm);
-            string key = dev + "|" + pretty;
-            if (Vip.LastUseCode != key)
+            ShowToast("正在提交给作者…", Ui.Sub);
+            Thread th = new Thread(new ThreadStart(delegate
             {
-                double price = until >= Vip.Lifetime ? Vip.PriceLife : Vip.PriceYear;
-                Thread th = new Thread(new ThreadStart(delegate
+                bool ok;
+                try { ok = Wire.Send(dev, "act", pretty); }
+                catch (Exception ex)
                 {
-                    try
+                    try { Core.Log("[vip] 激活申请发送失败: " + ex.Message); } catch { }
+                    ok = false;
+                }
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
                     {
-                        Wire.Send(dev, "use", pretty, "\"p\":\"" + plan + "\",\"a\":" + price.ToString("0.0") + ",\"os\":\"windows\"");
-                        Vip.LastUseCode = key;
-                        Vip.Save();
-                    }
-                    catch (Exception ex) { try { Core.Log("[vip] 激活回执发送失败: " + ex.Message); } catch { } }
-                }));
-                th.IsBackground = true;
-                th.Start();
-            }
+                        if (ok)
+                        {
+                            ShowToast("已提交给作者，确认后几秒内自动开通", Ui.Green);
+                            if (txtCode != null) txtCode.Text = "";
+                            VipPoll();            // 立刻拉一次下行，作者已经在线的秒开
+                        }
+                        else ShowToast("提交失败，请检查网络后重试", Ui.Red);
+                    });
+                }
+                catch { }
+            }));
+            th.IsBackground = true;
+            th.Start();
         }
 
         bool freeLimitToastShown;

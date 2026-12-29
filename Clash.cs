@@ -341,6 +341,27 @@ namespace AirPort
             dotUnread.BringToFront();
         }
 
+        /// <summary>概览页提醒条该不该出现：有未读的作者消息才亮</summary>
+        bool ChatAlertOn()
+        {
+            try { return Notif.Unread > 0; }
+            catch { return false; }
+        }
+
+        /// <summary>提醒条内部排版：左侧小圆点 + 两行文字 + 右侧箭头，尺寸沿用概览卡片的内边距</summary>
+        void LayoutChatAlert(int cw)
+        {
+            if (cardChatAlert == null) return;
+            int pad = Z(16);
+            int dw = Z(8);
+            if (dotAlert != null) dotAlert.SetBounds(pad, Z(24), dw, dw);
+            int tx = pad + dw + Z(10);
+            int chevW = Z(14);
+            int tw = cw - tx - chevW - Z(16);
+            lbAlertT.SetBounds(tx, Z(8), tw, Z(20));
+            lbAlertS.SetBounds(tx, Z(29), tw, Z(18));
+            lbAlertChev.SetBounds(cw - Z(16) - chevW, Z(17), chevW, Z(22));
+        }
         void UpdateUnreadDot()
         {
             if (dotUnread == null) return;
@@ -359,6 +380,17 @@ namespace AirPort
                 cardVipHelp.Invalidate();
             }
             if (Notif.Unread == 0) unreadBallooned = 0;
+            // 概览页顶部「客服有新消息」提醒条：有未读就出现、读完收起，出现/收起都重新排版让位
+            if (cardChatAlert != null)
+            {
+                bool wantAlert = ChatAlertOn() && page == 0;
+                if (cardChatAlert.Visible != wantAlert)
+                {
+                    cardChatAlert.Visible = wantAlert;
+                    LayoutAll();
+                    if (wantAlert) cardChatAlert.BringToFront();
+                }
+            }
         }
 
         /// <summary>后台看一眼有没有作者新消息：有就亮红点＋托盘弹通知（60 秒一轮）</summary>
@@ -1208,10 +1240,18 @@ namespace AirPort
             lbStatus.Visible = p2; pb.Visible = p2; lbProgress.Visible = p2; lbFetchPct.Visible = p2;
             cardLog.Visible = p2;
             cardInv.Visible = invOpen && (p0 || p1);
+            if (cardChatAlert != null) cardChatAlert.Visible = p0 && ChatAlertOn();
 
             if (p0)
             {
-                cardHero.SetBounds(x0, Z(44), cw, Z(224));   // 底部多留 8px：测速按钮不再贴着卡片下边缘
+                int topY = Z(44);
+                if (cardChatAlert != null && cardChatAlert.Visible)
+                {
+                    cardChatAlert.SetBounds(x0, Z(44), cw, Z(56));
+                    LayoutChatAlert(cw);
+                    topY = Z(44) + Z(56) + Z(12);
+                }
+                cardHero.SetBounds(x0, topY, cw, Z(224));   // 底部多留 8px：测速按钮不再贴着卡片下边缘
                 chipState.SetBounds(Z(24), Z(16), Z(96), Z(26));
                 // 节点名按实际字体量高度往下排，避免高 DPI 或长名字时和下面那行地区信息压在一起
                 int nameH = Math.Max(Z(34), TextRenderer.MeasureText("US-01 国", lbNode.Font).Height + Z(6));
@@ -1248,7 +1288,7 @@ namespace AirPort
                 lbSpeedRes.BringToFront();
 
                 int gap = Z(12);
-                int gy = Z(44) + Z(224) + Z(12);
+                int gy = topY + Z(224) + Z(12);
                 int gw = (cw - gap * 2) / 3;
                 cardS1.SetBounds(x0, gy, gw, Z(86));
                 cardS2.SetBounds(x0 + gw + gap, gy, gw, Z(86));
