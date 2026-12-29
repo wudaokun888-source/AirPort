@@ -360,9 +360,10 @@ const P256 = (() => {
 
 /* ================= 私钥（口令加密存放，随页面走，不落明文） ================= */
 const KEYBOX = {
-  salt: 'CBWy+25cpvJdg18LQUoLVQ==',
-  iv: 'j0AFh5bemUeSzxM3',
-  ct: 'TPfxMDwGtcJjcf3vu2UQoYM/UnsjxIzEAYZkSy0L1G1oZV1IkL1yZm7pnJyV65eyjg6xXFVRAWR6nKG+WedkpnOJy0TM8X8J3gHDO4MAVWA='
+  salt: 'xu/Ws47/ZONBxiK0okGUTQ==',
+  iv: 'XEnoLiMLSrlQdVh8',
+  ct: 'L/gu0ozSd8ST1IRDvtiqi/sWxq2wOrsvwH4NLKc0bLohz5CJcQIAE3/XGskFuRe1JceTNDcjLBdCw5SRJxKwmlE2TazERRYmUiImdaSJj7I=',
+  iter: 200000
 };
 let PRIV = null;
 
