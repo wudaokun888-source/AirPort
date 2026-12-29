@@ -123,6 +123,10 @@ object Prefs {
     fun chatSeen(c: Context) = sp(c).getLong("chat_seen", 0L)
     fun setChatSeen(c: Context, v: Long) = sp(c).edit().putLong("chat_seen", v).apply()
 
+    /** 作者回复的未读标记：底部「设置」tab 与设置里的「联系客服」同时亮红点 */
+    fun chatUnread(c: Context) = sp(c).getBoolean("chat_unread", false)
+    fun setChatUnread(c: Context, v: Boolean) = sp(c).edit().putBoolean("chat_unread", v).apply()
+
     /** 上次弹「作者回复」通知的时间，同一分钟内只弹一次 */
     fun chatNotifyAt(c: Context) = sp(c).getLong("chat_notify_at", 0L)
     fun setChatNotifyAt(c: Context, v: Long) = sp(c).edit().putLong("chat_notify_at", v).apply()

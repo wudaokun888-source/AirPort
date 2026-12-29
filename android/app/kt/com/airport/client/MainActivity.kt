@@ -47,6 +47,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private var navBar: View? = null
     private var navItems: Array<TextView> = arrayOf()
     private var tabIcons: Array<TabIcon> = arrayOf()
+    /** 设置页「联系客服」那一行的未读红点（页面重建后重新绑定） */
+    private var serviceDot: View? = null
     private var page = 0
     private var chatOpen = false
     /** 启动免责声明门槛窗口（gate），随 Activity 销毁一起收掉 */
@@ -339,6 +341,9 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     /** 作者有新回复：设置 tab 上点红点，再发一条系统通知（同一分钟只发一次） */
     private fun markUnread(text: String) {
         tabIcons.getOrNull(3)?.badge = true
+        Prefs.setChatUnread(this, true)
+        // 正在看设置目录时，把「联系客服」那一行的红点就地补上（不重建整页，避免列表跳回顶部）
+        if (page == 3) serviceDot?.visibility = View.VISIBLE
         val now = System.currentTimeMillis()
         if (now - Prefs.chatNotifyAt(this) < 60_000L) return
         Prefs.setChatNotifyAt(this, now)
@@ -671,6 +676,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         navWrap.addView(nav, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val tabs = arrayOf("概览", "节点", "获取", "设置")
         tabIcons = Array(tabs.size) { i -> TabIcon(this, i) }
+        if (Prefs.chatUnread(this)) tabIcons.getOrNull(3)?.badge = true
         navItems = Array(tabs.size) { i ->
             val item = LinearLayout(this)
             item.orientation = LinearLayout.VERTICAL
@@ -2978,6 +2984,16 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         return scroll(col)
     }
 
+    /** 未读小红点：直径 8dp，紧贴前面的文字 6dp */
+    private fun unreadDot(): View {
+        val d = View(this)
+        d.background = bg(0xFFE5484D.toInt(), 4f)
+        val lp = LinearLayout.LayoutParams(dp(8f), dp(8f))
+        lp.leftMargin = dp(6f)
+        d.layoutParams = lp
+        return d
+    }
+
     /** 一级入口卡片：联系客服 */
     private fun serviceEntryCard(): View {
         val box = LinearLayout(this)
@@ -2989,7 +3005,16 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         row.minimumHeight = dp(56f)          // HIG：行级命中区 ≥44pt
         val colv = LinearLayout(this)
         colv.orientation = LinearLayout.VERTICAL
-        colv.addView(tv("联系客服", 15, TXT, true))
+        // 标题 + 未读红点：红点紧跟文字（HIG：未读指示属于条目本身）
+        val titleRow = LinearLayout(this)
+        titleRow.orientation = LinearLayout.HORIZONTAL
+        titleRow.gravity = Gravity.CENTER_VERTICAL
+        titleRow.addView(tv("联系客服", 15, TXT, true))
+        val sDot = unreadDot()
+        sDot.visibility = if (Prefs.chatUnread(this)) View.VISIBLE else View.GONE
+        titleRow.addView(sDot)
+        serviceDot = sDot
+        colv.addView(titleRow)
         val sub = tv("在线对话 · 常见问题 · 我的设备码", 11, SUB)
         sub.setPadding(0, dp(3f), 0, 0)
         colv.addView(sub)
@@ -3046,6 +3071,11 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val hours = tv("服务时间 09:00–23:00，其余时间留言次日上午回复", 12, SUB)
         hours.setPadding(0, dp(4f), 0, 0)
         hero.addView(hours)
+        if (Prefs.chatUnread(this)) {
+            val un = tv("作者回复了一条新消息，点下面开始对话查看", 12, 0xFFE5484D.toInt(), true)
+            un.setPadding(0, dp(8f), 0, 0)
+            hero.addView(un)
+        }
 
         val go = button("开始在线对话", ACCENT, Color.WHITE)
         go.textSize = 16f
@@ -3151,6 +3181,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val t = tv(titles.getOrElse(setSub) { "" }, 16, TXT, true)
         t.setPadding(0, dp(10f), 0, dp(10f))
         row.addView(t)
+        if (setSub == 8 && Prefs.chatUnread(this)) row.addView(unreadDot())
         return row
     }
 
@@ -4505,7 +4536,9 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         loadChatHist()
         chatOpen = true
         Prefs.setChatSeen(this, System.currentTimeMillis())
+        Prefs.setChatUnread(this, false)
         tabIcons.getOrNull(3)?.badge = false
+        serviceDot?.visibility = View.GONE
         try {
             (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(911)
         } catch (ignored: Throwable) {
