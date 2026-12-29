@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -50,87 +50,11 @@ namespace AirPort
         /// <summary>存档校验失败（被改过 / 跨机器拷贝 / 时钟回拨）</summary>
         public static bool Tampered = false;
 
-        static readonly int[] K = new int[]
-        {
-            141, 43, 218, 32, 96, 10, 144, 210, 214, 59, 145, 92, 123, 221, 66, 165,
-            137, 46, 137, 156, 105, 203, 34, 195, 180, 173, 234, 179, 182, 212, 146, 179
-        };
-
         const string Alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        const string DevSeed = "AirPort-2026-Kaidy-Lac";
         const long TimedEpoch = 1767225600000L;   // 2026-01-01 00:00 UTC
         static readonly Regex Pattern = new Regex("([0-9]{4})-?([A-Z0-9]{4})-?([A-Z0-9]{4})-?([A-Z0-9]{4})");
 
-        static byte[] key;
         static string devCache = "";
-        static string legacyDev = "";
-
-        static byte[] Key()
-        {
-            if (key == null)
-            {
-                byte[] b = new byte[K.Length];
-                for (int i = 0; i < K.Length; i++) b[i] = (byte)(K[i] ^ 0x5A);
-                key = b;
-            }
-            return key;
-        }
-
-        static byte[] Hmac(string msg)
-        {
-            using (HMACSHA256 h = new HMACSHA256(Key()))
-                return h.ComputeHash(Encoding.UTF8.GetBytes(msg));
-        }
-
-        static string B32(byte[] data, int len)
-        {
-            StringBuilder sb = new StringBuilder();
-            int buf = 0, bits = 0;
-            foreach (byte b in data)
-            {
-                buf = (buf << 8) | (b & 0xFF);
-                bits += 8;
-                while (bits >= 5 && sb.Length < len)
-                {
-                    sb.Append(Alphabet[(buf >> (bits - 5)) & 0x1F]);
-                    bits -= 5;
-                }
-                if (sb.Length >= len) break;
-            }
-            return sb.ToString();
-        }
-
-        static string B32Num(int v, int len)
-        {
-            StringBuilder sb = new StringBuilder();
-            for (int i = len - 1; i >= 0; i--) sb.Append(Alphabet[(v >> (i * 5)) & 0x1F]);
-            return sb.ToString();
-        }
-
-        static int B32Dec(string s)
-        {
-            int v = 0;
-            foreach (char ch in s)
-            {
-                int i = Alphabet.IndexOf(ch);
-                if (i < 0) return -1;
-                v = (v << 5) | i;
-            }
-            return v;
-        }
-
-        static string Seed()
-        {
-            string g = "";
-            try
-            {
-                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography"))
-                    if (k != null) g = k.GetValue("MachineGuid") as string;
-            }
-            catch { }
-            if (string.IsNullOrEmpty(g)) g = Environment.MachineName + "|" + Environment.UserName;
-            return g;
-        }
 
         /// <summary>
         /// 本机设备码（发给商家端核对、发码用，换机才变）。
@@ -145,15 +69,8 @@ namespace AirPort
             }
         }
 
-        /// <summary>旧版设备码（1.59 及以前会话里用的算法）：只为兼容已发出的激活码，不再显示</summary>
-        public static string LegacyDeviceCode
-        {
-            get
-            {
-                if (legacyDev.Length == 0) legacyDev = B32(Hmac("device|" + Seed()), 8);
-                return legacyDev;
-            }
-        }
+        /// <summary>旧版设备码已停用：老算法连同密钥一起搬进了内核，不再在托管层保留</summary>
+        public static string LegacyDeviceCode { get { return ""; } }
 
         public static string Normalize(string input)
         {
@@ -183,40 +100,13 @@ namespace AirPort
             return sb.ToString();
         }
 
-        /// <summary>校验授权码：有效返回到期时间戳，无效返回 0</summary>
+        /// <summary>校验授权码：有效返回到期时间戳，无效返回 0（签名与密钥都在内核里算）</summary>
         public static long Verify(string code)
-        {
-            long v = VerifyFor(code, DeviceCode);
-            if (v > 0) return v;
-            // 老版本设备码发出去过的码继续认，避免升级后已买用户掉会员
-            string old = LegacyDeviceCode;
-            if (!string.Equals(old, DeviceCode, StringComparison.OrdinalIgnoreCase)) return VerifyFor(code, old);
-            return 0;
-        }
-
-        static long VerifyFor(string code, string device)
         {
             string c = Normalize(code);
             if (c.Length != 16) return 0;
-            string pre = c.Substring(0, 4), sig = c.Substring(4, 12);
-            device = device.ToUpper();
-            bool digits = true;
-            foreach (char ch in pre) if (ch < '0' || ch > '9') { digits = false; break; }
-            if (digits)
-            {
-                // v3：前 4 位是期号 → 终身
-                string expect = B32(Hmac("v3|" + device + "|" + pre), 12);
-                if (string.Equals(sig, expect, StringComparison.OrdinalIgnoreCase)) return Lifetime;
-                return 0;
-            }
-            // v4：前 4 位是小时数 → 限时（年卡）
-            string e2 = B32(Hmac("v4|" + device + "|" + pre), 12);
-            if (string.Equals(sig, e2, StringComparison.OrdinalIgnoreCase))
-            {
-                int h = B32Dec(pre);
-                if (h > 0) return TimedEpoch + h * 3600000L;
-            }
-            return 0;
+            ApCore.Init(Core.DataDir);
+            return ApCore.VerifyCode(c, DeviceCode);
         }
 
         public static string FmtDate(long ms)
@@ -228,12 +118,8 @@ namespace AirPort
 
         public static bool IsVip
         {
-            // 门禁 1/3：程序完整性 + 有效授权期，两者同时成立才算会员
-            get
-            {
-                if (!Guard.Intact) return false;
-                return Until > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            }
+            // 门禁判定全部在内核里：完整性 + 有效期 + 未被撤销 + 无调试器
+            get { return ApCore.GateOk(); }
         }
 
         static string FilePath
@@ -243,6 +129,7 @@ namespace AirPort
 
         public static void Load()
         {
+            ApCore.Init(Core.DataDir);
             try
             {
                 byte[] plain = Vault.Read();
@@ -288,6 +175,14 @@ namespace AirPort
                 if (now > MaxSeenMs) MaxSeenMs = now;
                 if (Until > 0 && Until <= now) Until = 0;
                 if (Until == 0) Plan = "";
+                // 以内核解析结果为准（存档加解密、回拨检测、撤销标记都在内核里）
+                long nu = ApCore.Until();
+                if (nu > Until) Until = nu;
+                string np = ApCore.PlanName();
+                if (!string.IsNullOrEmpty(np)) Plan = np;
+                if (ApCore.Tampered()) Tampered = true;
+                DayKey = DateTime.Now.ToString("yyyyMMdd");
+                if (!IsVip) FetchCount = Math.Max(0, FreeFetchesPerDay - ApCore.FetchLeft());
                 try { Core.Log("[vip] load ok day=" + DayKey + " fetches=" + FetchCount + " until=" + Until); } catch { }
             }
             catch (Exception ex) { try { Core.Log("[vip] 会员状态读取失败: " + ex.Message); } catch { } }
@@ -375,23 +270,22 @@ namespace AirPort
             if (d != DayKey) { DayKey = d; FetchCount = 0; Save(); }
         }
 
-        /// <summary>今天还能获取几次（会员不限）</summary>
+        /// <summary>今天还能获取几次（会员不限）；计数在内核里，改存档改不动</summary>
         public static int FetchLeft
         {
             get
             {
                 if (!EnforceFreeLimits || IsVip) return int.MaxValue;
-                RefreshDay();
-                return Math.Max(0, FreeFetchesPerDay - FetchCount);
+                return Math.Max(0, ApCore.FetchLeft());
             }
         }
 
         public static void NoteFetch()
         {
             if (!EnforceFreeLimits || IsVip) return;
-            RefreshDay();
-            FetchCount++;
-            Save();
+            ApCore.NoteFetch();
+            DayKey = DateTime.Now.ToString("yyyyMMdd");
+            FetchCount = Math.Max(0, FreeFetchesPerDay - ApCore.FetchLeft());
         }
 
         /// <summary>本次代理已跑了几分钟（会员或没开代理时返回 0）</summary>
@@ -399,19 +293,41 @@ namespace AirPort
         {
             get
             {
-                if (ProxyStartMs <= 0) return 0;
+                long ms = ApCore.ProxyElapsedMs();
+                if (ms <= 0 && ProxyStartMs <= 0) return 0;
+                if (ms > 0) return ms / 60000.0;
                 return (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - ProxyStartMs) / 60000.0;
             }
         }
 
+        /// <summary>开始一次代理：返回本次允许的分钟数（会员返回 -1 表示不限）</summary>
+        public static int ProxyAllowMinutes()
+        {
+            int sec = ApCore.ProxyBegin();
+            ProxyStartMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (sec < 0) return -1;
+            return Math.Max(1, (int)Math.Ceiling(sec / 60.0));
+        }
+
+        /// <summary>免费版本次代理时长是否已用尽（会员或关闭限制时恒为 false）</summary>
+        public static bool FreeProxyExpired()
+        {
+            if (!EnforceFreeLimits || IsVip) return false;
+            long ms = ApCore.ProxyElapsedMs();
+            if (ms <= 0) return false;
+            return ms >= FreeProxyMinutes * 60000L;
+        }
+
         public static void NoteProxyStart()
         {
+            ApCore.ProxyBegin();          // 内核开始计时，免费额度到期由内核判定
             ProxyStartMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Save();
         }
 
         public static void NoteProxyStop()
         {
+            ApCore.ProxyEnd();
             ProxyStartMs = 0;
             Save();
         }
@@ -442,7 +358,8 @@ namespace AirPort
                         try { Core.Log("[sig] 授权报文验签失败，已忽略 until=" + m.Until); } catch { }
                         continue;
                     }
-                    if (m.Until <= newestRevoke) continue;
+                    // 只挡「早于撤销时间」的旧授权；撤销之后重新开通的授权必须放行
+                    if (m.Time < newestRevoke) continue;
                     SetGrant(m.Plan, m.Until);
                     changed = true;
                 }
@@ -474,25 +391,48 @@ namespace AirPort
             return changed;
         }
 
-        /// <summary>内置收款码图片（编进 exe 的资源）</summary>
+        /// <summary>年会员档位的收款码</summary>
         public static Image QrImage()
         {
-            try
+            return QrImage(true);
+        }
+
+        /// <summary>按档位取内置收款码（年会员 ¥19.9 / 终身会员 ¥49.9 各一张，编进 exe 资源）</summary>
+        public static Image QrImage(bool year)
+        {
+            string want = year ? "pay_qr_year.png" : "pay_qr_life.png";
+            Assembly asm = null;
+            try { asm = Assembly.GetExecutingAssembly(); }
+            catch { }
+            if (asm != null)
             {
-                Assembly asm = Assembly.GetExecutingAssembly();
-                foreach (string name in asm.GetManifestResourceNames())
+                try
                 {
-                    if (name.EndsWith("pay_qr.png", StringComparison.OrdinalIgnoreCase))
+                    foreach (string name in asm.GetManifestResourceNames())
                     {
-                        using (Stream s = asm.GetManifestResourceStream(name))
-                            if (s != null) return Image.FromStream(s);
+                        if (name.EndsWith(want, StringComparison.OrdinalIgnoreCase))
+                        {
+                            using (Stream s = asm.GetManifestResourceStream(name))
+                                if (s != null) return Image.FromStream(s);
+                        }
+                    }
+                    // 兜底：旧版单张收款码
+                    foreach (string name in asm.GetManifestResourceNames())
+                    {
+                        if (name.EndsWith("pay_qr.png", StringComparison.OrdinalIgnoreCase))
+                        {
+                            using (Stream s = asm.GetManifestResourceStream(name))
+                                if (s != null) return Image.FromStream(s);
+                        }
                     }
                 }
+                catch { }
             }
-            catch { }
             try
             {
-                string p = Path.Combine(Application.StartupPath, "pay_qr.png");
+                string p = Path.Combine(Application.StartupPath, want);
+                if (File.Exists(p)) return Image.FromFile(p);
+                p = Path.Combine(Application.StartupPath, "pay_qr.png");
                 if (File.Exists(p)) return Image.FromFile(p);
             }
             catch { }

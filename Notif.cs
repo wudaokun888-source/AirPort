@@ -1,4 +1,4 @@
-﻿// AirPort 未读提醒：作者在「联系客服」里回消息，主界面「设置」上出红点，托盘再弹一条通知。
+// AirPort 未读提醒：作者在「联系客服」里回消息，主界面「设置」上出红点，托盘再弹一条通知。
 // 红点只是提示，读取状态只存在本机 support.ini，不联网上报。
 using System;
 using System.Collections.Generic;
@@ -51,6 +51,8 @@ namespace AirPort
         public static Action<int> OnArrive;
         /// <summary>正在看对话时静音：不累计未读，免得边看边亮红点</summary>
         public static bool Muted;
+        /// <summary>会员授权发生变化时回调（会员页/概览立刻刷新，不用等用户手动重开页面）</summary>
+        public static Action OnMemberChanged;
 
         static Thread listener;
 
@@ -67,18 +69,19 @@ namespace AirPort
                 if (m.Kind != "chat")
                 {
                     // 授权类报文（grant / revoke / restore）必须当场生效：
-                    // 作者在商家端点撤销，客户这边要立刻掉会员，不能等下次开会员页或重启。
-                    bool changed = false;
-                    try { changed = Vip.ApplyMessages(new List<WireMsg> { m }); }
-                    catch { }
-                    if (changed)
+                    // 以前这里直接 return，只有"重新打开会员页"才会去拉一次，
+                    // 用户付完钱看不到会员状态，以为没开通。
+                    try
                     {
+                        List<WireMsg> one = new List<WireMsg>();
+                        one.Add(m);
+                        bool changed = Vip.ApplyMessages(one);
                         if (m.Time > Seen) { Seen = m.Time; }
-                        Unread++;
-                        Save();
-                        Fire();
+                        Unread++; Save(); Fire();
                         if (OnArrive != null) { try { OnArrive(Unread); } catch { } }
+                        if (changed && OnMemberChanged != null) { try { OnMemberChanged(); } catch { } }
                     }
+                    catch { }
                     return;
                 }
                 if (m.Time <= Seen) return;       // 已经看过的不重复计数

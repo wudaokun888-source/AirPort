@@ -1,4 +1,4 @@
-﻿// AirPort 安装程序：单文件安装包，内置主程序，安装到用户目录并注册卸载信息
+// AirPort 安装程序：单文件安装包，内置主程序，安装到用户目录并注册卸载信息
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -18,7 +18,7 @@ namespace AirPortSetup
     {
         public const string App = "AirPort";
         public const string Version = "1.23";
-        public const string Author = "凯迪小拉克";
+        public const string Author = "Rich";
         public const string Desc = "免费节点 · 自动筛选 · 本地代理";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AirPort";
         public const string DataDir = @"AirPort";

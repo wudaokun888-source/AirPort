@@ -266,26 +266,28 @@ namespace AirPort
             if (plain.Length == 0 || plain[0] != '{') return null;
             WireMsg m = new WireMsg();
             m.Kind = Field(plain, "k");
-            // 授权类报文（grant / revoke / restore）外层只带 kind，正文、时间与签名都在内层 JSON 里，
-            // 以前靠字符串里恰好扫到内层字段才验得过，正文还会露出 JSON 原文；这里显式拆内层。
-            string body = plain;
-            string inner = Field(plain, "m");
-            if (inner.Length > 2 && inner[0] == '{' && inner.IndexOf("\"t\"") > 0)
+            m.Text = Field(plain, "m");
+            long t = 0; long.TryParse(Field(plain, "t"), out t);
+            m.Time = t;
+            m.Sig = Field(plain, "sg");
+            // 授权类报文的真正载荷在正文的内层 JSON（外层只有 k/m/t 外壳）：
+            // 签名、档位、到期时间都必须从内层取，否则验签永远失败、到期永远 0，
+            // 结果就是"作者明明开通了，客户端还显示免费版"。
+            string body = m.Text.Trim();
+            bool nested = body.Length > 2 && body[0] == '{' && Field(body, "sg").Length > 0;
+            if (nested)
             {
-                body = inner;
+                m.Sig = Field(body, "sg");
+                long bt = 0;
+                if (long.TryParse(Field(body, "t"), out bt) && bt > 0) m.Time = bt;
+                // 外层 m 是整段 JSON，真正的正文在内层 m；不换出来气泡里就是一串 JSON
                 m.Text = Field(body, "m");
             }
-            else
-            {
-                m.Text = inner;
-            }
-            long t = 0; long.TryParse(Field(body, "t"), out t);
-            m.Time = t;
-            m.Sig = Field(body, "sg");
+            string payload = nested ? body : plain;
             if (m.Kind == "grant")
             {
-                string plan = Field(body, "p");
-                long until = 0; long.TryParse(Field(body, "u"), out until);
+                string plan = Field(payload, "p");
+                long until = 0; long.TryParse(Field(payload, "u"), out until);
                 m.Plan = plan;
                 m.Until = until;
                 string when = until >= 4102444800000 ? "永久有效" : (until > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "");
@@ -315,12 +317,16 @@ namespace AirPort
             {
                 long since = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 120000;
                 int backoff = 0;
+                int hostTurn = 0;
                 while (alive == null || alive())
                 {
                     bool got = false;
+                    string errMsg = "";
                     try
                     {
-                        string url = DownHost + "/" + DownTopic(dev) + "/sse?since=" + (since / 1000);
+                        // 两个镜像轮着用：一边 429 就换另一边，避免整条通道被限流卡死
+                        string host = (hostTurn % 2 == 0) ? DownHost : "https://ntfy.sh";
+                        string url = host + "/" + DownTopic(dev) + "/sse?since=" + (since / 1000);
                         HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                         req.Timeout = 20000;
                         req.ReadWriteTimeout = 600000;
@@ -349,10 +355,14 @@ namespace AirPort
                             }
                         }
                     }
-                    catch (Exception ex) { try { Core.Log("[support] sse err: " + ex.Message); } catch { } }
+                    catch (Exception ex) { errMsg = ex.Message; hostTurn++; try { Core.Log("[support] sse err: " + ex.Message); } catch { } }
                     if (alive != null && !alive()) break;
-                    if (!got) backoff = Math.Min(backoff + 1, 5);
-                    try { Thread.Sleep(2000 * Math.Max(1, backoff)); } catch { }
+                    if (!got) backoff = Math.Min(backoff + 1, 6);
+                    int wait = 2000 * Math.Max(1, backoff);
+                    // 429 是按 IP 限流：退避久一点（60~120 秒），否则越重连越被挡，客户端会一直收不到消息
+                    if (errMsg != null && (errMsg.Contains("429") || errMsg.Contains("Too Many")))
+                        wait = 60000 + (Math.Min(backoff, 3) * 20000);
+                    try { Thread.Sleep(wait); } catch { }
                 }
             });
             t.IsBackground = true;
@@ -365,6 +375,51 @@ namespace AirPort
     {
         readonly List<WireMsg> msgs = new List<WireMsg>();
         static readonly string[] Quick = new string[] { "发送我的设备码", "付款了，请发激活码", "节点连不上" };
+        /// <summary>已打开的客服窗：本机发出的付款/申请也要立刻出现在对话里</summary>
+        static SupportForm open;
+
+        /// <summary>
+        /// 把本机发出的一条消息写进客服对话（付款通知、激活申请这类非 chat 报文也看得见）。
+        /// 之前只发上行、不落本地，用户点完「已付款 · 通知作者」在对话里找不到这句话，以为没发出去。
+        /// </summary>
+        public static void AppendLocal(string kind, string text, bool mine)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            try
+            {
+                string dev = Wire.DeviceCode();
+                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AirPort");
+                Directory.CreateDirectory(dir);
+                string p = System.IO.Path.Combine(dir, "support-" + dev + ".log");
+                long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                string line = t + "\t" + kind + "\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(text)) + "\t" + (mine ? "1" : "0");
+                File.AppendAllText(p, line + "\r\n", Encoding.UTF8);
+            }
+            catch { }
+            try
+            {
+                SupportForm f = open;
+                if (f != null && !f.IsDisposed)
+                {
+                    try { f.BeginInvoke(new Action(delegate { f.PushLocal(kind, text, mine); })); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        void PushLocal(string kind, string text, bool mine)
+        {
+            WireMsg m = new WireMsg();
+            m.Kind = kind;
+            m.Text = text;
+            m.Mine = mine;
+            m.Time = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            msgs.Add(m);
+            SaveCache();
+            ScrollToBottom();
+            Invalidate();
+        }
+
         string cachePath;
         readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer();
         readonly TextBox input;
@@ -438,7 +493,8 @@ namespace AirPort
                     Invalidate(chipRow.IsEmpty ? ClientRectangle : new Rectangle(chipRow.X, chipRow.Y, chipRow.Width, chipRow.Height));
                 }
             };
-            FormClosed += delegate { poll.Stop(); Notif.Muted = false; Notif.MarkRead(); };
+            open = this;
+            FormClosed += delegate { open = null; poll.Stop(); Notif.Muted = false; Notif.MarkRead(); };
             Shown += delegate { LayoutChildren(); ScrollToBottom(); Notif.Muted = true; Reload(true); Notif.MarkRead(); };
 
             poll.Interval = 30000;
@@ -478,7 +534,7 @@ namespace AirPort
             int w = ClientSize.Width - pad * 2;
 
             closeRect = new Rectangle(ClientSize.Width - Ui.Z(50), Ui.Z(4), Ui.Z(44), Ui.Z(44));
-            cardRect = new Rectangle(pad, Ui.Z(48), w, Ui.Z(92));
+            cardRect = new Rectangle(pad, Ui.Z(48), w, Ui.Z(96));
 
             chipRow = new Rectangle(pad, cardRect.Bottom + Ui.Z(10), w, Ui.Z(28));
             int cx = pad;
@@ -728,7 +784,7 @@ namespace AirPort
                     g.DrawString("在线 · 通常 10 分钟内回复", fs, sb, new RectangleF(tx + Ui.Z(9), cardRect.Y + Ui.Z(54), tw - Ui.Z(9), Ui.Z(18)));
                 using (Font fs = Ui.F(8.5f, false))
                 using (SolidBrush sb = new SolidBrush(Ui.Sub2))
-                    g.DrawString("服务时间 每天 09:00 – 23:00，其余时间留言，次日上午回复", fs, sb, new RectangleF(tx, cardRect.Y + Ui.Z(72), tw, Ui.Z(16)));
+                    g.DrawString("服务时间 每天 09:00 – 23:00，其余时间留言，次日上午回复", fs, sb, new RectangleF(tx, cardRect.Y + Ui.Z(76), tw, Ui.Z(16)));
             }
 
             // 快捷短语
@@ -793,15 +849,18 @@ namespace AirPort
                     bool red = m.Kind == "revoke";
                     int x = mine ? msgRect.Right - Ui.Z(12) - bw : msgRect.X + Ui.Z(12);
                     Rectangle br = new Rectangle(x, y, bw, bh);
-                    if (br.Bottom > msgRect.Y - Ui.Z(40) && br.Y < msgRect.Bottom + Ui.Z(40))
+                    // TextRenderer 走 GDI，不认 GDI+ 的 SetClip：一旦整体画出去就会糊到上面的名片卡上，
+                    // 所以先自己裁到消息区，再按裁剪后的矩形画（气泡文字用同一套度量，不会重排）
+                    if (br.Bottom > msgRect.Y + Ui.Z(4) && br.Y < msgRect.Bottom - Ui.Z(4))
                     {
+                        Rectangle dr = Rectangle.Intersect(br, new Rectangle(msgRect.X + 2, msgRect.Y + 2, msgRect.Width - 4, msgRect.Height - 4));
                         Color fill = mine ? Ui.Accent : (red ? Color.FromArgb(255, 240, 240) : Color.FromArgb(242, 242, 247));
                         Ui.FillRound(g, br, Ui.Z(16), fill);
                         if (!mine) Ui.StrokeRound(g, br, Ui.Z(16), red ? Ui.Red : Ui.Line, 1f);
                         Color tc = mine ? Color.White : (red ? Ui.Red : Ui.Txt);
                         // 气泡文字必须用 GDI（TextRenderer）画，跟 MeasureText 同一套度量，
                         // 换 GDI+ 的 DrawString 会重新排版，行数变多就把末行压掉了
-                        TextRenderer.DrawText(g, m.Text, f, new Rectangle(br.X + Ui.Z(11), br.Y + Ui.Z(9), br.Width - Ui.Z(22), br.Height - Ui.Z(14)),
+                        TextRenderer.DrawText(g, m.Text, f, Rectangle.Intersect(new Rectangle(br.X + Ui.Z(11), br.Y + Ui.Z(9), br.Width - Ui.Z(22), br.Height - Ui.Z(14)), dr),
                                               tc, TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
                     }
                 }

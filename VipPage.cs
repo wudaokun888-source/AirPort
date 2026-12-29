@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Threading;
@@ -49,7 +49,7 @@ namespace AirPort
             // ---- 左：收款码 ----
             cardVipQr = new Card(); cardVipQr.Radius = 16f;
             Controls.Add(cardVipQr);
-            lbQrCap = Mk("微信扫码付款", 9.5f, true, Ui.Txt);
+            lbQrCap = Mk("微信扫码付款", 8.5f, false, Ui.Sub);
             cardVipQr.Controls.Add(lbQrCap);
             picQr = new PictureBox();
             picQr.SizeMode = PictureBoxSizeMode.Zoom;
@@ -67,7 +67,7 @@ namespace AirPort
             // ---- 右：套餐 + 交易单号 ----
             cardVipBuy = new Card(); cardVipBuy.Radius = 16f;
             Controls.Add(cardVipBuy);
-            lbBuyCap = Mk("选择套餐", 9.5f, true, Ui.Txt);
+            lbBuyCap = Mk("选择套餐", 8.5f, false, Ui.Sub);
             cardVipBuy.Controls.Add(lbBuyCap);
 
             btnPlanYear = PlanButton("年会员　¥19.9");
@@ -78,10 +78,10 @@ namespace AirPort
             btnPlanLife.Click += delegate { SelectPlan(false); };
             cardVipBuy.Controls.Add(btnPlanLife);
 
-            lbPlanNote = Mk("年会员 ¥19.9 · 自开通起 365 天", 9f, false, Ui.Sub);
+            lbPlanNote = Mk("年会员 ¥19.9 · 365 天", 8f, false, Ui.Sub);
             cardVipBuy.Controls.Add(lbPlanNote);
 
-            lbTxnCap = Mk("付款后提交交易单号", 9.5f, true, Ui.Txt);
+            lbTxnCap = Mk("付款后提交交易单号", 8.5f, false, Ui.Sub);
             cardVipBuy.Controls.Add(lbTxnCap);
 
             fieldTxn = new FieldBox();
@@ -102,13 +102,13 @@ namespace AirPort
             btnTxn.Click += delegate { SubmitPay(); };
             cardVipBuy.Controls.Add(btnTxn);
 
-            lbTxnHint = Mk("微信支付凭证里的交易单号，核对到账后自动开通，通常几分钟。", 8.5f, false, Ui.Sub);
+            lbTxnHint = Mk("微信支付凭证里的交易单号，核对后自动开通。", 8f, false, Ui.Sub);
             cardVipBuy.Controls.Add(lbTxnHint);
 
             // ---- 底部：激活码 ----
             cardVipAct = new Card(); cardVipAct.Radius = 16f;
             Controls.Add(cardVipAct);
-            lbActCap = Mk("已有激活码", 9.5f, true, Ui.Txt);
+            lbActCap = Mk("已有激活码", 8.5f, false, Ui.Sub);
             cardVipAct.Controls.Add(lbActCap);
 
             fieldCode = new FieldBox();
@@ -130,7 +130,7 @@ namespace AirPort
             btnAct.Click += delegate { ActivateCode(); };
             cardVipAct.Controls.Add(btnAct);
 
-            lbActHint = Mk("粘贴收到的激活码，格式 0000-XXXX-XXXX-XXXX，前后带说明文字也能识别。", 8.5f, false, Ui.Sub);
+            lbActHint = Mk("粘贴 16 位激活码，带说明文字也能识别。", 8f, false, Ui.Sub);
             cardVipAct.Controls.Add(lbActHint);
 
             // ---- 联系客服：放在会员页，付款/开通/掉会员都在这一页能直接问作者 ----
@@ -161,7 +161,12 @@ namespace AirPort
             btnVipChat.Radius = 12f;
             btnVipChat.UseOwnFont = true;
             btnVipChat.Font = Ui.F(9.5f, true);
-            btnVipChat.Click += delegate { OpenChat(""); };
+            btnVipChat.Click += delegate
+            {
+                try { Core.Log("[vip] 点击开始在线对话"); } catch { }
+                try { OpenChat(""); }
+                catch (Exception ex) { try { Core.Log("[vip] openchat err: " + ex.Message); } catch { } }
+            };
             cardVipHelp.Controls.Add(btnVipChat);
 
             vipTimer = new System.Windows.Forms.Timer();
@@ -194,12 +199,24 @@ namespace AirPort
             btnPlanLife.Style = year ? PillButton.Kind.Tinted : PillButton.Kind.Primary;
             btnPlanYear.Invalidate();
             btnPlanLife.Invalidate();
+            // 两个档位各一张收款码：年会员 ¥19.9 / 终身会员 ¥49.9
+            if (picQr != null)
+            {
+                Image old = picQr.Image;
+                Image q = Vip.QrImage(year);
+                if (q != null) picQr.Image = q;
+                if (old != null && !ReferenceEquals(old, q))
+                {
+                    try { old.Dispose(); } catch { }
+                }
+                picQr.Invalidate();
+            }
             if (lbVipAmt != null)
                 lbVipAmt.Text = year ? "¥19.9" : "¥49.9";
             if (lbVipAmtCap != null)
                 lbVipAmtCap.Text = year ? "年会员 · 365 天" : "终身会员 · 永久有效";
             if (lbPlanNote != null)
-                lbPlanNote.Text = year ? "年会员 ¥19.9 · 自开通起 365 天" : "终身会员 ¥49.9 · 一次买断，永久有效";
+                lbPlanNote.Text = year ? "年会员 ¥19.9 · 365 天" : "终身会员 ¥49.9 · 永久有效";
         }
 
         void ApplyVipToUI()
@@ -211,7 +228,7 @@ namespace AirPort
             if (Vip.IsVip)
             {
                 btnAct.Text = "已开通";
-                lbActHint.Text = "当前已是" + Vip.Plan + "，有效期至 " + Vip.FmtDate(Vip.Until) + "。";
+                lbActHint.Text = "当前已是" + Vip.Plan + " · 有效期至 " + Vip.FmtDate(Vip.Until);
             }
             else
             {
@@ -251,6 +268,7 @@ namespace AirPort
             string dev = Vip.DeviceCode;
             string text = "电脑端购会员 · " + planName + " ¥" + price.ToString("0.0")
                         + "（Windows）\n设备码 " + dev + "\n微信交易单号 " + txn;
+            string txtTxnSnap = txn;
             Vip.LastPayTxn = txn;
             Vip.Save();
             btnTxn.Enabled = false;
@@ -267,7 +285,9 @@ namespace AirPort
                     if (ok)
                     {
                         ShowToast("已通知作者，核对到账后自动为你开通", Ui.Green);
-                        lbTxnHint.Text = "已提交 " + planName + " ¥" + price.ToString("0.0") + " · 交易单号 " + txn + "，开通后本页状态会自动更新。";
+                        lbTxnHint.Text = "已提交 " + planName + " ¥" + price.ToString("0.0") + "，等待作者核对开通。";
+                        // 付款通知也要落进客服对话，否则用户点完在聊天记录里找不到这句话
+                        SupportForm.AppendLocal("pay", "已付款 · " + planName + " ¥" + price.ToString("0.0") + "\n微信交易单号 " + txtTxnSnap + "\n等待作者核对开通", true);
                     }
                     else
                     {
@@ -477,7 +497,7 @@ namespace AirPort
             fieldTxn.SetBounds(Z(18), fieldY, Math.Max(Z(120), inW - btnW - Z(10)), fieldH);
             txtTxn.SetBounds(Z(10), Z(8), Math.Max(Z(60), inW - btnW - Z(38)), Z(17));
             btnTxn.SetBounds(Z(18) + Math.Max(Z(120), inW - btnW - Z(10)) + Z(10), fieldY, btnW, fieldH);
-            lbTxnHint.SetBounds(Z(18), fieldY + fieldH + Z(4), inW, Z(22));
+            lbTxnHint.SetBounds(Z(18), fieldY + fieldH + Z(4), inW, Z(28));
 
             // 底部：激活码
             int actY = qy + qh + gap;

@@ -69,8 +69,7 @@ namespace AirPort
         bool autoSwitch = true;
         bool autoFollow = false;   // 「自动选择」模式：始终跟随最快节点
         Thread monitor;
-        volatile bool monitorRun = false;
-        DateTime cooldownUntil = DateTime.MinValue;
+        volatile bool monitorRun = false;        DateTime cooldownUntil = DateTime.MinValue;
         int noBetterBackoff = 120;                 // 没有更好节点时先 2 分钟、再 5 分钟、最多 10 分钟再看一次
         DateTime lastQuietHint = DateTime.MinValue; // 同类提示 10 分钟内只弹一次，不刷屏
         int port = 7897;
@@ -442,6 +441,7 @@ namespace AirPort
                 LoadLastResult();
                 LoadSet();
                 Vip.Load();                   // 本机会员授权（离线，只读本地文件）
+            try { Core.Log("[core] ready=" + ApCore.Ready + " intact=" + Guard.Intact + " hardened=" + ApCore.Hardened() + " selftest=" + ApCore.SelfTest() + " vip=" + Vip.IsVip + " fetchLeft=" + Vip.FetchLeft); } catch { }
                 Notif.Load();                 // 客服未读状态（红点用）
                 UpdateUnreadDot();            // 启动就把红点亮出来，别等下一轮轮询
                 ApplyVipToUI();
@@ -3045,6 +3045,18 @@ namespace AirPort
             List<DateTime> switchLog = new List<DateTime>();
             while (monitorRun && kernelUp)
             {
+                // 免费版单次时长到点：真的断开，不是只弹个提示（计时由内核给，改界面改不动）
+                if (Vip.FreeProxyExpired())
+                {
+                    monitorRun = false;
+                    Safe(delegate
+                    {
+                        ShowToast("免费版单次 " + Vip.FreeProxyMinutes + " 分钟已用完，代理已断开", Ui.Orange);
+                        AppendLog("免费版单次 " + Vip.FreeProxyMinutes + " 分钟已用完，代理已自动断开；开通会员可无限时长");
+                    });
+                    Safe(delegate { StopProxy(false); });
+                    return;
+                }
                 if (!Core.KernelAlive())
                 {
                     if (!ReviveKernel())

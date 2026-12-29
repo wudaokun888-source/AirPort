@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -87,7 +87,7 @@ namespace AirPort
             // 挂在「会员」这一项里面，跟着它一起移动，永远不会跑位
             navVip.Controls.Add(dotUnread);
             navVip.Resize += delegate { PlaceDot(); };
-            Notif.Changed = delegate { Safe(delegate { UpdateUnreadDot(); }); };
+            Notif.Changed = delegate { Safe(delegate { UpdateUnreadDot(); ApplyVipToUI(); }); };   // 授权变了会员页立即重画
             StartMsgWatch();                 // 常驻长连接：作者一回复，几秒内就亮红点、弹气泡
             notifTimer = new System.Windows.Forms.Timer();
             notifTimer.Interval = 300000;    // 兜底校对（长连接断了才有用），5 分钟一次，避免免费推送服务按 IP 限流
@@ -417,7 +417,48 @@ namespace AirPort
                     }
                 });
             };
+            // 授权报文一到就刷新界面：会员页的状态行、概览的免费次数提示都要跟着变，
+            // 不能让用户以为"付了钱没生效"。
+            Notif.OnMemberChanged = delegate
+            {
+                Safe(delegate
+                {
+                    try { ApplyVipToUI(); } catch { }
+                    try { UpdateUnreadDot(); } catch { }
+                    try { ShowToast(Vip.IsVip ? "会员已生效：" + Vip.StateLine() : "会员授权已变更",
+                        Vip.IsVip ? Ui.Green : Ui.Orange); } catch { }
+                });
+            };
             Notif.StartListen();
+            CatchUpGrant();
+        }
+
+        /// <summary>
+        /// 启动时补一次：如果作者在用户离线期间开通过会员（或撤销过），
+        /// 开机就把授权落库，别等用户点进会员页才发现状态没变。
+        /// </summary>
+        void CatchUpGrant()
+        {
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--uishot") >= 0) return;
+            Thread th = new Thread(new ThreadStart(delegate
+            {
+                List<WireMsg> got = null;
+                try { got = Wire.Fetch(Wire.DeviceCode(), 20); }
+                catch { }
+                if (got == null || got.Count == 0) return;
+                bool changed = false;
+                try { changed = Vip.ApplyMessages(got); } catch { }
+                if (!changed) return;
+                Safe(delegate
+                {
+                    try { ApplyVipToUI(); } catch { }
+                    try { UpdateUnreadDot(); } catch { }
+                    try { ShowToast(Vip.IsVip ? "会员已生效：" + Vip.StateLine() : "会员授权已变更",
+                        Vip.IsVip ? Ui.Green : Ui.Orange); } catch { }
+                });
+            }));
+            th.IsBackground = true;
+            th.Start();
         }
 
         /// <summary>兜底：长连接断掉又连不上时，低频拉一次确认未读数（5 分钟一次，不会触发限流）</summary>

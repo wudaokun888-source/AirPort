@@ -10,11 +10,11 @@ $refs = @('System.dll','System.Core.dll','System.Windows.Forms.dll','System.Draw
         ForEach-Object { "/r:$fw\$_" }
 
 # MakeIcon.cs 是单独生成 app.ico 的小工具，自带 Main，不能一起编进主程序
-$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs','FloatSpeed.cs','MenuPopup.cs','AlertBox.cs','Legal.cs','Support.cs','SupportSettings.cs','UpdatePage.cs','Vip.cs','Vault.cs','Sig.cs','Guard.cs','VipPage.cs','Notif.cs') |
+$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs','FloatSpeed.cs','MenuPopup.cs','AlertBox.cs','Legal.cs','Support.cs','SupportSettings.cs','UpdatePage.cs','Vip.cs','Vault.cs','Sig.cs','Guard.cs','ApCore.cs','VipPage.cs','Notif.cs') |
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver='1.66'
+$ver='1.67'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
@@ -36,9 +36,20 @@ $gz = Join-Path $here 'mihomo.exe.gz'
 if (Test-Path $gz) { $res = @("/resource:$gz,mihomo.exe.gz") }
 else { Write-Host "警告：未找到 mihomo.exe.gz，产物将不含内核" }
 # 收款码编进 exe：会员页要显示的固定收款码，外部文件丢了也不影响
+$qrYear = Join-Path $here 'pay_qr_year.png'
+if (Test-Path $qrYear) { $res += "/resource:$qrYear,AirPort.pay_qr_year.png" }
+else { Write-Host "警告：未找到 pay_qr_year.png，年会员档位会没有收款码" }
+$qrLife = Join-Path $here 'pay_qr_life.png'
+if (Test-Path $qrLife) { $res += "/resource:$qrLife,AirPort.pay_qr_life.png" }
+else { Write-Host "警告：未找到 pay_qr_life.png，终身会员档位会没有收款码" }
+# 兼容旧版单张收款码
 $qr = Join-Path $here 'pay_qr.png'
 if (Test-Path $qr) { $res += "/resource:$qr,AirPort.pay_qr.png" }
-else { Write-Host "警告：未找到 pay_qr.png，会员页会没有收款码" }
+
+# 授权内核编进 exe：启动时按资源重写到程序目录，dll 被替换也会被覆盖回去
+$coreDll = Join-Path $here 'apxcore.dll'
+if (Test-Path $coreDll) { $res += "/resource:$coreDll,AirPort.apxcore.dll" }
+else { throw "未找到 apxcore.dll（授权内核），先放回工程目录再编译" }
 
 $out = Join-Path $here 'AirPort.exe'
 & $csc /nologo /target:winexe /platform:anycpu /optimize+ "/win32icon:$here\app.ico" "/out:$out" @res @refs @src
