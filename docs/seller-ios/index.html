@@ -694,6 +694,8 @@ function renderLedger() {
       ${i < list.length - 1 ? '<div class="sep"></div>' : ''}`).join('');
   h += `</div>`;
   h += `<div class="btnrow"><button class="btn grey" id="manualBtn">手动记一笔</button></div>`;
+  h += `<div class="sec">安装到主屏</div>
+  <div class="card"><div class="row"><div class="grow"><div class="d" style="font-size:14px">Safari 打开本页 → 底部分享「↑」→ 添加到主屏幕</div><div class="s">也可在电脑上打开同目录的 AirPort-seller-ios.mobileconfig，传到手机点开安装，主屏同样出现「AirPort 商家」</div></div></div></div>`;
   h += `<div class="sec">说明</div><div class="card"><div class="row"><div class="grow"><div class="d" style="font-size:13px">客户激活成功会回报一条记录，自动按实际金额记账。账目只存在这台设备上，卸载或清空 Safari 数据会一起清掉。</div></div></div></div>`;
   h += `</div>`;
   $('#body').innerHTML = h;
