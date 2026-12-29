@@ -179,6 +179,31 @@ class SellerActivity : Activity() {
         ledger.sortByDescending { it.time }
     }
 
+    // ---------- 设备授权记录：撤销后要能按原档位恢复，所以开通时就把「档位+到期」记住 ----------
+    private fun grantsMap(): JSONObject = try {
+        JSONObject(prefs.getString("grants", "{}") ?: "{}")
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    private fun saveGrants(o: JSONObject) {
+        prefs.edit().putString("grants", o.toString()).apply()
+    }
+
+    private fun rememberGrant(dev: String, plan: String, until: Long, state: String = "granted") {
+        val o = grantsMap()
+        o.put(dev, JSONObject().put("p", plan).put("u", until).put("s", state))
+        saveGrants(o)
+    }
+
+    private fun markGrantState(dev: String, state: String) {
+        val o = grantsMap()
+        val d = o.optJSONObject(dev) ?: JSONObject()
+        d.put("s", state)
+        o.put(dev, d)
+        saveGrants(o)
+    }
+
     private fun save() {
         val arr = JSONArray()
         for (m in msgs) arr.put(JSONObject().put("id", m.id).put("t", m.time).put("k", m.kind)
@@ -1294,11 +1319,19 @@ class SellerActivity : Activity() {
             }
         }
 
-        val chips = HorizontalScrollView(this)
-        chips.isHorizontalScrollBarEnabled = false
-        val chipRow = LinearLayout(this)
-        chipRow.orientation = LinearLayout.HORIZONTAL
-        chipRow.setPadding(0, dp(10f), 0, dp(2f))
+        // 操作按钮分两行放，不再塞进横向滚动条：
+        // 以前「撤销会员」被挤到屏幕外，用户根本看不到，也就谈不上撤销/恢复。
+        val chips = LinearLayout(this)
+        chips.orientation = LinearLayout.VERTICAL
+        chips.setPadding(0, dp(10f), 0, dp(2f))
+        fun chipRowMake(): LinearLayout {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            r.setPadding(0, 0, 0, dp(6f))
+            chips.addView(r)
+            return r
+        }
+        var chipRow = chipRowMake()
         fun chip(text: String, fg: Int, bgc: Int, onClick: () -> Unit) {
             val c = tinted(text, fg, bgc)
             val lp = LinearLayout.LayoutParams(
@@ -1308,16 +1341,20 @@ class SellerActivity : Activity() {
             c.setOnClickListener { onClick() }
         }
         chip("直接开通会员", GREEN, 0x1410B981) { grantDialog(dev) }
-
         chip("发送激活码", BLUE, 0x14007AFF) { confirmSendCode(dev) }
+        chipRow = chipRowMake()
         chip("记一笔 ¥19.9", TXT, 0x11606070) {
             recordManual(dev, PRICE)
             toast("已记入账单 ¥" + money(PRICE))
             render()
         }
         chip("常用语", TXT, 0x11606070) { quickReplies(dev) }
-        chip("撤销会员", RED, 0x14FF3B30) { revokeDialog(dev) }
-        chips.addView(chipRow)
+        chipRow = chipRowMake()
+        val g = grantsMap().optJSONObject(dev)
+        if (g != null && g.optString("s") == "revoked")
+            chip("恢复会员", GREEN, 0x1410B981) { restoreDialog(dev) }
+        else
+            chip("撤销会员", RED, 0x14FF3B30) { revokeDialog(dev) }
         content.addView(chips)
 
         if (model.isNotEmpty()) {
@@ -1501,6 +1538,7 @@ class SellerActivity : Activity() {
                                 "已为你开通 " + name + "，到期 " + Pay.fmtDate(until),
                                 Wire.grantBody(dev, planName, until)
                             )
+                            rememberGrant(dev, planName, until)
                         }
                         recordManual(dev, price, name.substringBefore(" ·"))
                         toast("已开通 " + name + "，并记一笔 ¥" + money(price))
@@ -1526,8 +1564,49 @@ class SellerActivity : Activity() {
                 Triple("取消", false) {},
                 Triple("确认撤销", true) {
                     run {
-                        val txt = "作者已撤销本机的终身会员授权。如需恢复，请在会话里联系作者重新开通。"
+                        val txt = "作者已撤销本机的会员授权。如需恢复，请在会话里联系作者。"
                         push(dev, Wire.KIND_REVOKE, txt, Wire.revokeBody(dev, txt))
+                        markGrantState(dev, "revoked")
+                    }
+                }
+            ))
+    }
+
+    /// 恢复会员 = 按原档位重新下发一次带签名的开通报文。
+    /// 以前「恢复」只发一个不带档位的 restore，客户端把撤销标记清掉了、可到期时间还是 0，
+    /// 所以用户那边看着还是免费版。重新开通一次才是真的恢复。
+    private fun restoreDialog(dev: String) {
+        val g = grantsMap().optJSONObject(dev)
+        // 旧版本开通时没记账（没有 p/u），就从会话里最近一条「直接开通会员」记录推断档位
+        var plan = g?.optString("p").orEmpty()
+        var until = g?.optLong("u") ?: 0L
+        if (plan.isEmpty() || until == 0L) {
+            val last = msgs.filter { it.device == dev && it.kind == Wire.KIND_GRANT }.maxByOrNull { it.time }
+            if (last != null) {
+                if (plan.isEmpty()) plan = if (last.text.contains("终身")) "终身会员" else "年会员"
+                if (until == 0L) until = if (plan.contains("终身")) Pay.LIFETIME else System.currentTimeMillis() + 365 * 86400000L
+            }
+        }
+        if (plan.isEmpty()) {
+            grantDialog(dev)
+            return
+        }
+        if (until <= System.currentTimeMillis()) {
+            until = if (plan.contains("终身")) Pay.LIFETIME else System.currentTimeMillis() + 365 * 86400000L
+        }
+        iosAlert("恢复 " + dev + " 的会员", "$dev\n\n原档位：" + plan + "\n到期：" + Pay.fmtDate(until) +
+            "\n\n恢复后对方 App 联网几秒内自动变回会员，不需要输激活码。",
+            listOf(
+                Triple("取消", true) {},
+                Triple("确认恢复", false) {
+                    run {
+                        push(
+                            dev, Wire.KIND_GRANT,
+                            "已为你恢复 " + plan + "，到期 " + Pay.fmtDate(until),
+                            Wire.grantBody(dev, plan, until)
+                        )
+                        rememberGrant(dev, plan, until)
+                        toast("已恢复 " + plan)
                     }
                 }
             ))

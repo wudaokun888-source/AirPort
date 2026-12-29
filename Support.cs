@@ -1,4 +1,4 @@
-// AirPort 联系客服：与安卓端同一套通道（ntfy 密文），作者人工回复
+﻿// AirPort 联系客服：与安卓端同一套通道（ntfy 密文），作者人工回复
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -266,14 +266,26 @@ namespace AirPort
             if (plain.Length == 0 || plain[0] != '{') return null;
             WireMsg m = new WireMsg();
             m.Kind = Field(plain, "k");
-            m.Text = Field(plain, "m");
-            long t = 0; long.TryParse(Field(plain, "t"), out t);
+            // 授权类报文（grant / revoke / restore）外层只带 kind，正文、时间与签名都在内层 JSON 里，
+            // 以前靠字符串里恰好扫到内层字段才验得过，正文还会露出 JSON 原文；这里显式拆内层。
+            string body = plain;
+            string inner = Field(plain, "m");
+            if (inner.Length > 2 && inner[0] == '{' && inner.IndexOf("\"t\"") > 0)
+            {
+                body = inner;
+                m.Text = Field(body, "m");
+            }
+            else
+            {
+                m.Text = inner;
+            }
+            long t = 0; long.TryParse(Field(body, "t"), out t);
             m.Time = t;
-            m.Sig = Field(plain, "sg");
+            m.Sig = Field(body, "sg");
             if (m.Kind == "grant")
             {
-                string plan = Field(plain, "p");
-                long until = 0; long.TryParse(Field(plain, "u"), out until);
+                string plan = Field(body, "p");
+                long until = 0; long.TryParse(Field(body, "u"), out until);
                 m.Plan = plan;
                 m.Until = until;
                 string when = until >= 4102444800000 ? "永久有效" : (until > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "");

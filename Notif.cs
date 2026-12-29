@@ -1,4 +1,4 @@
-// AirPort 未读提醒：作者在「联系客服」里回消息，主界面「设置」上出红点，托盘再弹一条通知。
+﻿// AirPort 未读提醒：作者在「联系客服」里回消息，主界面「设置」上出红点，托盘再弹一条通知。
 // 红点只是提示，读取状态只存在本机 support.ini，不联网上报。
 using System;
 using System.Collections.Generic;
@@ -64,7 +64,23 @@ namespace AirPort
             string dev = Wire.DeviceCode();
             listener = Wire.Listen(dev, delegate(WireMsg m)
             {
-                if (m.Kind != "chat") return;     // 会员授权类报文由会员页自己处理
+                if (m.Kind != "chat")
+                {
+                    // 授权类报文（grant / revoke / restore）必须当场生效：
+                    // 作者在商家端点撤销，客户这边要立刻掉会员，不能等下次开会员页或重启。
+                    bool changed = false;
+                    try { changed = Vip.ApplyMessages(new List<WireMsg> { m }); }
+                    catch { }
+                    if (changed)
+                    {
+                        if (m.Time > Seen) { Seen = m.Time; }
+                        Unread++;
+                        Save();
+                        Fire();
+                        if (OnArrive != null) { try { OnArrive(Unread); } catch { } }
+                    }
+                    return;
+                }
                 if (m.Time <= Seen) return;       // 已经看过的不重复计数
                 if (Muted) { Seen = m.Time; Save(); return; }   // 正开着对话看，直接算已读
                 Unread++;

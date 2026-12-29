@@ -4196,16 +4196,18 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
 
     private fun qrFile(): java.io.File = java.io.File(filesDir, "pay_qr.png")
 
-    private fun loadQr(): android.graphics.Bitmap? {
+    /** 按档位取内置收款码：年会员 ¥19.9 与终身会员 ¥49.9 各一张 */
+    private fun loadQr(annually: Boolean = true): android.graphics.Bitmap? {
         // 内置码优先；旧版本用户自己存过的 pay_qr.png 直接清掉，避免乱码/错码
         val legacy = qrFile()
         if (legacy.exists()) legacy.delete()
-        return qrFromAsset()
+        val pick = if (annually) "pay_qr_year.png" else "pay_qr_life.png"
+        return qrFromAsset(pick) ?: qrFromAsset("pay_qr.png")
     }
 
-    /** 内置在 APK 里的收款码（assets/pay_qr.png，打包时生成） */
-    private fun qrFromAsset(): android.graphics.Bitmap? = try {
-        assets.open("pay_qr.png").use { android.graphics.BitmapFactory.decodeStream(it) }
+    /** 内置在 APK 里的收款码（assets/pay_qr_year.png / pay_qr_life.png） */
+    private fun qrFromAsset(name: String = "pay_qr.png"): android.graphics.Bitmap? = try {
+        assets.open(name).use { android.graphics.BitmapFactory.decodeStream(it) }
     } catch (e: Exception) {
         null
     }
@@ -4329,7 +4331,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         card.gravity = Gravity.CENTER
         card.background = bg(Color.WHITE, 20f)
         card.setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
-        val bmp = loadQr()
+        val bmp = loadQr(annually)
         if (bmp != null) {
             val iv = ImageView(this)
             iv.setImageBitmap(bmp)
@@ -4350,7 +4352,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         if (bmp != null) {
             val payBtn = button("一键付款 · 存码并打开微信", 0xFF1F9E52.toInt(), Color.WHITE)
             payBtn.textSize = 16f
-            payBtn.setOnClickListener { wxScanWithQr() }
+            payBtn.setOnClickListener { wxScanWithQr(annually) }
             col.addView(gap(payBtn, 10f))
             val hint = tv("微信：+ → 扫一扫 → 右上角「相册」→ 选第 1 张 → 付 " + priceNum, 11, SUB)
             hint.gravity = Gravity.CENTER
@@ -4452,8 +4454,8 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
     }
 
     /** 一键付款：把内置收款码存进相册，再打开微信（微信里从相册选图扫码） */
-    private fun wxScanWithQr() {
-        val bmp = loadQr()
+    private fun wxScanWithQr(annually: Boolean = true) {
+        val bmp = loadQr(annually)
         val saved = if (bmp != null) saveQrToGallery(bmp) else false
         val pkg = "com.tencent.mm"
         val installed = try {
