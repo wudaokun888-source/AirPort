@@ -45,6 +45,11 @@ namespace AirPort
         public static int FetchCount = 0;
         public static long ProxyStartMs = 0;
 
+        /// <summary>存档里记录过的最大时间戳：用来发现系统时间回拨</summary>
+        public static long MaxSeenMs = 0;
+        /// <summary>存档校验失败（被改过 / 跨机器拷贝 / 时钟回拨）</summary>
+        public static bool Tampered = false;
+
         static readonly int[] K = new int[]
         {
             141, 43, 218, 32, 96, 10, 144, 210, 214, 59, 145, 92, 123, 221, 66, 165,
@@ -228,15 +233,29 @@ namespace AirPort
 
         static string FilePath
         {
-            get { return Path.Combine(Core.DataDir, "vip.ini"); }
+            get { return Path.Combine(Core.DataDir, "vip.ini"); }   // 仅迁移旧存档时用到
         }
 
         public static void Load()
         {
             try
             {
-                if (!File.Exists(FilePath)) return;
-                foreach (string line in File.ReadAllLines(FilePath, Encoding.UTF8))
+                byte[] plain = Vault.Read();
+                if (plain == null)
+                {
+                    // 存档校验失败：被改过 / 从别的机器拷来的 / 被时钟回滚过 → 一律按免费版处理
+                    if (Vault.LooksTampered())
+                    {
+                        Tampered = true;
+                        Until = 0; Plan = ""; RevokedAt = 0;
+                        try { Core.Log("[vip] 授权存档校验失败，已按免费版处理"); } catch { }
+                        return;
+                    }
+                    TryMigrateLegacyIni();
+                    return;
+                }
+                string body = Encoding.UTF8.GetString(plain);
+                foreach (string line in body.Split('\n'))
                 {
                     int eq = line.IndexOf('=');
                     if (eq <= 0) continue;
@@ -250,31 +269,79 @@ namespace AirPort
                     else if (k == "day") DayKey = v;
                     else if (k == "fetches") int.TryParse(v, out FetchCount);
                     else if (k == "proxystart") long.TryParse(v, out ProxyStartMs);
+                    else if (k == "maxseen") long.TryParse(v, out MaxSeenMs);
                 }
-                if (Until > 0 && Until <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) Until = 0;
+                long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                // 时钟回拨检测：把系统时间往回调去续免费额度是很常见的破解手法
+                if (MaxSeenMs > now + 86400000L)
+                {
+                    Tampered = true;
+                    Until = 0; Plan = ""; FetchCount = FreeFetchesPerDay; ProxyStartMs = 0;
+                    try { Core.Log("[vip] 检测到系统时间回拨，已按免费额度用尽处理"); } catch { }
+                    return;
+                }
+                if (now > MaxSeenMs) MaxSeenMs = now;
+                if (Until > 0 && Until <= now) Until = 0;
                 if (Until == 0) Plan = "";
                 try { Core.Log("[vip] load ok day=" + DayKey + " fetches=" + FetchCount + " until=" + Until); } catch { }
             }
             catch (Exception ex) { try { Core.Log("[vip] 会员状态读取失败: " + ex.Message); } catch { } }
         }
 
+        /// <summary>
+        /// 老版本把授权明写在 vip.ini 里，升级后一次性搬进加密仓并删掉明文文件。
+        /// 只搬一次：搬完 ini 就不存在了，之后谁再造一个 ini 也不会被读。
+        /// </summary>
+        static void TryMigrateLegacyIni()
+        {
+            string ini = Path.Combine(Core.DataDir, "vip.ini");
+            try
+            {
+                if (!File.Exists(ini)) return;
+                long u = 0; string plan = "", day = ""; int fetches = 0; long px = 0, rev = 0;
+                foreach (string line in File.ReadAllLines(ini, Encoding.UTF8))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim();
+                    string v = line.Substring(eq + 1).Trim();
+                    if (k == "until") long.TryParse(v, out u);
+                    else if (k == "plan") plan = v;
+                    else if (k == "day") day = v;
+                    else if (k == "fetches") int.TryParse(v, out fetches);
+                    else if (k == "proxystart") long.TryParse(v, out px);
+                    else if (k == "rev") long.TryParse(v, out rev);
+                }
+                Until = u; Plan = plan; RevokedAt = rev;
+                if (day.Length > 0) DayKey = day;
+                FetchCount = fetches; ProxyStartMs = px;
+                long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                MaxSeenMs = now;
+                if (Until > 0 && Until <= now) { Until = 0; Plan = ""; }
+                Save();
+                try { File.Delete(ini); } catch { }
+                try { Core.Log("[vip] 旧版明文授权已迁入加密仓"); } catch { }
+            }
+            catch (Exception ex) { try { Core.Log("[vip] 迁移旧授权失败: " + ex.Message); } catch { } }
+        }
+
         public static void Save()
         {
             try
             {
-                Directory.CreateDirectory(Core.DataDir);
-                string[] lines = new string[]
-                {
-                    "until=" + Until,
-                    "plan=" + (Plan == null ? "" : Plan),
-                    "rev=" + RevokedAt,
-                    "usecode=" + (LastUseCode == null ? "" : LastUseCode),
-                    "paytxn=" + (LastPayTxn == null ? "" : LastPayTxn),
-                    "day=" + DayKey,
-                    "fetches=" + FetchCount,
-                    "proxystart=" + ProxyStartMs
-                };
-                File.WriteAllLines(FilePath, lines, new UTF8Encoding(false));
+                long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (now > MaxSeenMs) MaxSeenMs = now;
+                StringBuilder sb = new StringBuilder();
+                sb.Append("until=").Append(Until).Append('\n');
+                sb.Append("plan=").Append(Plan == null ? "" : Plan).Append('\n');
+                sb.Append("rev=").Append(RevokedAt).Append('\n');
+                sb.Append("usecode=").Append(LastUseCode == null ? "" : LastUseCode).Append('\n');
+                sb.Append("paytxn=").Append(LastPayTxn == null ? "" : LastPayTxn).Append('\n');
+                sb.Append("day=").Append(DayKey).Append('\n');
+                sb.Append("fetches=").Append(FetchCount).Append('\n');
+                sb.Append("proxystart=").Append(ProxyStartMs).Append('\n');
+                sb.Append("maxseen=").Append(MaxSeenMs).Append('\n');
+                Vault.Write(Encoding.UTF8.GetBytes(sb.ToString()));
             }
             catch { }
         }

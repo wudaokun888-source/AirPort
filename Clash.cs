@@ -355,6 +355,7 @@ namespace AirPort
             if (cardVipHelp != null)
             {
                 dotHelpOn = Notif.Unread > 0 && page == 4;
+                SyncHelpUnread();
                 cardVipHelp.Invalidate();
             }
             if (Notif.Unread == 0) unreadBallooned = 0;

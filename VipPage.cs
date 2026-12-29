@@ -399,6 +399,31 @@ namespace AirPort
             th.Start();
         }
 
+        /// <summary>
+        /// 有未读时把「联系客服」这张卡自己的说明行改成未读提示：
+        /// 卡片里直接写清楚是哪一条未读、要去点哪个按钮，不必先点进去才知道。
+        /// 只换文案不增高，避免通知到达时整页跳动。
+        /// </summary>
+        public void SyncHelpUnread()
+        {
+            if (lbVipHelpState == null || lbVipHelpSub == null) return;
+            bool un = Notif.Unread > 0;
+            if (un)
+            {
+                lbVipHelpSub.Text = "在线 · 人工回复 · 通常 10 分钟内回复";
+                lbVipHelpSub.ForeColor = Ui.Sub;
+                lbVipHelpState.Text = "作者回复了一条新消息 · 点右侧「开始在线对话」查看";
+                lbVipHelpState.ForeColor = Ui.Red;
+            }
+            else
+            {
+                lbVipHelpSub.Text = "Rich · 人工回复，不是机器人";
+                lbVipHelpSub.ForeColor = Ui.Sub;
+                lbVipHelpState.Text = "在线 · 通常 10 分钟内回复";
+                lbVipHelpState.ForeColor = Ui.Green;
+            }
+        }
+
         void LayoutVip(int x0, int cw, int h)
         {
             // BuildClash 里 FillCountries 会先触发一次 LayoutAll，那时会员页还没建出来
@@ -468,12 +493,16 @@ namespace AirPort
             lbActHint.SetBounds(Z(18), actFieldY + actFieldH + Z(3), actInW, Z(17));
 
             // 联系客服卡：徽标 + 两行说明 + 右侧按钮，18px 内边距、同一基线
+            SyncHelpUnread();
             int helpY = actY + actH + gap;
             cardVipHelp.SetBounds(x0, helpY, cw, helpH);
-            int badgeY = tight ? Z(10) : Z(14);
+            int badgeY = (helpH - Z(34)) / 2;       // 徽标与三行文字整块居中，不偏上
             badgeVipHelp.SetBounds(Z(18), badgeY, Z(34), Z(34));
             int htx = Z(64), htw = cw - Z(64) - Z(18);
-            int nameY = tight ? Z(8) : Z(10);
+            // 说明行不能钻进右侧按钮里：宽度截到按钮左边界前 12px，长文案也不压按钮
+            int hTw = Math.Max(Z(120), (cw - Z(18) - Z(128) - Z(12)) - htx);
+            if (hTw < htw) htw = hTw;
+            int nameY = (helpH - Z(50)) / 2;        // 三行文字（18+16+16）整块垂直居中
             lbVipHelpName.SetBounds(htx, nameY, Math.Max(Z(80), htw - Z(140)), Z(18));
             lbVipHelpSub.SetBounds(htx, nameY + Z(18), Math.Max(Z(80), htw), Z(16));
             lbVipHelpState.SetBounds(htx, nameY + Z(34), Math.Max(Z(80), htw), Z(16));
