@@ -243,8 +243,18 @@ class AirportService : VpnService() {
             }
             active = true
             connectedAt = System.currentTimeMillis()
-            if (Prefs.freeStart(this@AirportService) <= 0L) {
-                Prefs.setFreeStart(this@AirportService, System.currentTimeMillis())
+            if (!Prefs.isPro(this@AirportService)) {
+                // 免费版：每天累计 30 分钟。这里只是把「本轮开始」记上，暂停再开不会重置额度
+                if (Prefs.freeLeftSec(this@AirportService) <= 0L) {
+                    lastError = "免费版今日 30 分钟已用完"
+                    Prefs.setFreeExpired(this@AirportService, true)
+                    tun?.close()
+                    k.stop()
+                    notifyForeground(lastError)
+                    stopSelf()
+                    return
+                }
+                Prefs.freeBegin(this@AirportService)
             }
             NetFloat.attach(this)
             slog("vpn up, node=" + pick.name)
@@ -302,18 +312,17 @@ class AirportService : VpnService() {
                     }
 
                     // 免费版单次时长上限 30 分钟，到点自动断开
-                    val fsStart = Prefs.freeStart(this@AirportService)
-                    if (!Prefs.isPro(this@AirportService) && fsStart > 0L && connectedAt > 0) {
-                        val used = System.currentTimeMillis() - fsStart
-                        val limitMs = 30L * 60L * 1000L
-                        if (used >= limitMs) {
-                            slog("free 30min limit reached, shutting down")
+                    if (!Prefs.isPro(this@AirportService) && connectedAt > 0) {
+                        val left = Prefs.freeLeftSec(this@AirportService)
+                        if (left <= 0L) {
+                            slog("free daily 30min used up, shutting down")
                             Prefs.setFreeExpired(this@AirportService, true)
+                            Prefs.freeEnd(this@AirportService)
                             shuttingDown()
                             stopSelf()
                             break
-                        } else if (used >= limitMs - 60_000L && tick % 30 == 0) {
-                            notifyForeground("免费版剩 1 分钟 · " + speedText())
+                        } else if (left <= 60L && tick % 30 == 0) {
+                            notifyForeground("免费版今日剩 1 分钟 · " + speedText())
                         }
                     }
 
@@ -414,6 +423,7 @@ class AirportService : VpnService() {
     }
 
     private fun shuttingDown() {
+        try { if (!Prefs.isPro(this)) Prefs.freeEnd(this) } catch (ignored: Throwable) {}
         stopping = true
         active = false
         NetFloat.detach()

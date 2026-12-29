@@ -33,14 +33,14 @@ object Prefs {
     }
 
     // ---- 保留节点数量（与电脑端一致）----
-    fun minNodes(c: Context) = sp(c).getInt("min_nodes", 30).coerceIn(20, 200)
-    fun setMinNodes(c: Context, v: Int) = sp(c).edit().putInt("min_nodes", v.coerceIn(20, 200)).apply()
+    fun minNodes(c: Context) = sp(c).getInt("min_nodes", 30).coerceIn(20, 150)
+    fun setMinNodes(c: Context, v: Int) = sp(c).edit().putInt("min_nodes", v.coerceIn(20, 150)).apply()
     fun maxNodes(c: Context): Int {
         val mn = minNodes(c)
-        return sp(c).getInt("max_nodes", 50).coerceIn(mn, 200)
+        return sp(c).getInt("max_nodes", 50).coerceIn(mn, 150)
     }
     fun setMaxNodes(c: Context, v: Int) =
-        sp(c).edit().putInt("max_nodes", v.coerceIn(minNodes(c), 200)).apply()
+        sp(c).edit().putInt("max_nodes", v.coerceIn(minNodes(c), 150)).apply()
 
     // ---- 被忽略的节点（不参与自动选择，键是 type|server|port）----
     fun ignored(c: Context): MutableSet<String> =
@@ -111,13 +111,13 @@ object Prefs {
     fun addFreeUsed(c: Context) {
         if (Vault.tampered || !Vault.clockOk(c)) return
         val used = if (Vault.getString(c, "free_day", "") == today()) Vault.getInt(c, "free_used", 0) else 0
-        Vault.putString(c, "free_day", today())
+        Vault.putString(c, "free_day", freeToday())
         Vault.putInt(c, "free_used", used + 1)
     }
 
     /** 清零当天的试用次数（作者自用维护） */
     fun resetFreeUsed(c: Context) {
-        Vault.putString(c, "free_day", today())
+        Vault.putString(c, "free_day", freeToday())
         Vault.putInt(c, "free_used", 0)
     }
 
@@ -141,9 +141,61 @@ object Prefs {
     fun chatNotifyAt(c: Context) = sp(c).getLong("chat_notify_at", 0L)
     fun setChatNotifyAt(c: Context, v: Long) = sp(c).edit().putLong("chat_notify_at", v).apply()
 
-    /** 免费版单次 30 分钟的计时起点（持久化，避免杀进程重连就重新计时） */
+    /** 免费版单次 30 分钟的计时起点（旧字段，仅保留兼容读取） */
     fun freeStart(c: Context) = Vault.getLong(c, "free_start", 0L)
     fun setFreeStart(c: Context, v: Long) = Vault.putLong(c, "free_start", v)
+
+    // ===== 免费版代理额度：按"每天累计 30 分钟"计，跨暂停/重启累计，跨天 00:00 清零 =====
+    private fun freeToday(): String =
+        java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.ROOT).format(java.util.Date())
+
+    private fun freeRoll(c: Context) {
+        val d = freeToday()
+        if (Vault.getString(c, "free_day", "") != d) {
+            Vault.putString(c, "free_day", d)
+            Vault.putLong(c, "free_used_sec", 0L)
+            Vault.putLong(c, "free_run_at", 0L)
+            Vault.putBool(c, "free_expired", false)
+        }
+    }
+
+    /** 今天已经用掉的秒数（含当前这一轮正在跑的） */
+    fun freeUsedSec(c: Context): Long {
+        freeRoll(c)
+        val used = Vault.getLong(c, "free_used_sec", 0L)
+        val run = Vault.getLong(c, "free_run_at", 0L)
+        return if (run > 0L) used + (System.currentTimeMillis() - run) / 1000L else used
+    }
+
+    /** 今天还剩多少秒 */
+    fun freeLeftSec(c: Context): Long = (30L * 60L - freeUsedSec(c)).coerceAtLeast(0L)
+
+    fun freeRunAt(c: Context): Long { freeRoll(c); return Vault.getLong(c, "free_run_at", 0L) }
+
+    /** 代理开始跑：只在没在计时时写入起点，暂停再开不会重置额度 */
+    fun freeBegin(c: Context) {
+        freeRoll(c)
+        if (Vault.getLong(c, "free_run_at", 0L) <= 0L)
+            Vault.putLong(c, "free_run_at", System.currentTimeMillis())
+    }
+
+    /** 代理停止：把这一轮时长累加进今天已用，再清掉起点 */
+    fun freeEnd(c: Context) {
+        freeRoll(c)
+        val run = Vault.getLong(c, "free_run_at", 0L)
+        if (run > 0L) {
+            val add = ((System.currentTimeMillis() - run) / 1000L).coerceAtLeast(0L)
+            Vault.putLong(c, "free_used_sec", Vault.getLong(c, "free_used_sec", 0L) + add)
+            Vault.putLong(c, "free_run_at", 0L)
+        }
+    }
+
+    fun freeReset(c: Context) {
+        Vault.putString(c, "free_day", freeToday())
+        Vault.putLong(c, "free_used_sec", 0L)
+        Vault.putLong(c, "free_run_at", 0L)
+        Vault.putBool(c, "free_expired", false)
+    }
 
     // 免费版单次 30 分钟到期标记（服务到期置位，UI 读取后清掉）
     fun freeExpired(c: Context) = Vault.getBool(c, "free_expired", false)
@@ -290,6 +342,10 @@ object Prefs {
         e.apply()
         return n
     }
+
+    // ---- 获取模式：false = 快速筛选（默认），true = 完全筛选 ----
+    fun fetchFull(c: Context) = sp(c).getBoolean("fetch_full", false)
+    fun setFetchFull(c: Context, v: Boolean) = sp(c).edit().putBoolean("fetch_full", v).apply()
 
     // ---- 订阅源体检结果（每行一个可用源）----
     fun sourcesOk(c: Context): List<String> {

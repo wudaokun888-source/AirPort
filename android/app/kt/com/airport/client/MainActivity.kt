@@ -112,8 +112,16 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private var curPct = 0
     private var curStage = "等待开始"
     private var fetchTime: TextView? = null
+    /** 获取页「筛选模式」下面那段两模式说明：开始获取后整段收回，按钮上移，把屏幕让给进度和日志 */
+    private var fetchModeHint: TextView? = null
 
-    /** 获取页右上角的计时：跑着显示已用秒数，结束后停在总用时 */
+    /** 秒数转 分:秒（00:00），全程统一这个格式 */
+    private fun mmss(sec: Int): String {
+        val s = if (sec < 0) 0 else sec
+        return String.format(Locale.ROOT, "%02d:%02d", s / 60, s % 60)
+    }
+
+    /** 获取页的计时：点按钮那一刻就开始走，按 分:秒 显示；跑完停在总用时 */
     private val fetchTick = object : Runnable {
         override fun run() {
             val v = fetchTime ?: return
@@ -124,13 +132,14 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             if (FetchHub.running) {
                 val st = FetchHub.startedAt
                 val s = if (st > 0) ((System.currentTimeMillis() - st) / 1000).toInt() else 0
-                v.text = "已用 $s 秒"
-                ui.postDelayed(this, 1000)
+                v.text = "已用 " + mmss(s)
             } else if (FetchHub.lastSeconds > 0) {
-                v.text = "总用时 ${FetchHub.lastSeconds} 秒"
+                v.text = "用时 " + mmss(FetchHub.lastSeconds)
             } else {
                 v.text = ""
             }
+            // 常驻轮询：点击获取时由构建函数重建这一页，若计时器在空闲态就停掉，开跑后就不会再走
+            ui.postDelayed(this, 500)
         }
     }
 
@@ -179,6 +188,15 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
         FetchHub.attach(this)
         SpeedTest.attach(this)
+        // 后台守护进程（ChatWatch）应用了开通 / 撤销 / 恢复之后广播一声，这里立刻重画
+        try {
+            val f = android.content.IntentFilter(Auth.ACTION_AUTH)
+            if (android.os.Build.VERSION.SDK_INT >= 33)
+                registerReceiver(authRx, f, Context.RECEIVER_NOT_EXPORTED)
+            else
+                registerReceiver(authRx, f)
+        } catch (ignored: Throwable) {
+        }
         // 内核选项（DNS / 嗅探 / IPv6）跟着设置走，抓取与建连都用最新值
         Kernel.applyPrefs(this)
         nodes = Nodes.load(this)
@@ -295,21 +313,9 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
     }
 
-    /** 商家端「撤销会员」指令：必须带作者签名，否则视为伪造并忽略 */
+    /** 商家端「撤销会员」指令：真正的校验与落库在 Auth 里，前台后台共用一套 */
     private fun applyRevoke(ts: Long, text: String) {
-        val dev = Prefs.deviceCode(this)
-        val st = sigField(text, "t").toLongOrNull() ?: 0L
-        if (!Sig.verifyRevoke(dev, st, sigField(text, "sg"))) {
-            android.util.Log.i("AirPort", "[sig] 撤销报文未通过验签，已忽略")
-            return
-        }
-        if (st <= Prefs.revokeSeen(this)) return
-        val wasPro = Prefs.isPro(this)
-        Prefs.setProUntil(this, 0L)
-        Prefs.setRevokeSeen(this, st)
-        // 记死撤销时间：授权从此对本机失效，重装后只要联网也会重新落黑
-        Prefs.setRevokedAt(this, st)
-        if (!wasPro) return
+        if (!Auth.revoke(this, text)) return
         toast("会员授权已被作者撤销")
         try {
             refreshOverview()
@@ -320,15 +326,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     /** 作者恢复开通：解除撤销标记，真正的开通以随后到达的签名授权为准 */
     private fun applyRestore(ts: Long, text: String) {
-        val dev = Prefs.deviceCode(this)
-        val st = sigField(text, "t").toLongOrNull() ?: 0L
-        if (!Sig.verifyRestore(dev, st, sigField(text, "sg"))) {
-            android.util.Log.i("AirPort", "[sig] 恢复报文未通过验签，已忽略")
-            return
-        }
-        if (st <= Prefs.revokeSeen(this)) return
-        Prefs.setRevokeSeen(this, st)
-        Prefs.setRevokedAt(this, 0L)
+        if (!Auth.restore(this, text)) return
         toast("作者已解除撤销，正在为你开通会员…")
         try {
             refreshOverview()
@@ -339,25 +337,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     /** 作者「确认收款 · 直接开通」：只认作者私钥签名的授权，明文一律不认 */
     private fun applyGrant(text: String) {
-        val jo = try {
-            if (text.trim().startsWith("{")) org.json.JSONObject(text.trim()) else null
-        } catch (e: Exception) {
-            null
-        } ?: return
-        val until = jo.optLong("u", 0L)
-        if (until <= 0L) return
-        val plan = jo.optString("p", "")
-        val t = jo.optLong("t", 0L)
-        val dev = Prefs.deviceCode(this)
-        if (!Sig.verifyGrant(dev, plan, until, t, jo.optString("sg", ""))) {
-            android.util.Log.i("AirPort", "[sig] 授权报文未通过验签，已忽略")
-            return
-        }
-        if (until < Pay.LIFETIME && until <= System.currentTimeMillis()) return
-        Prefs.setRevokedAt(this, 0L)
-        val had = Prefs.proUntil(this)
-        if (until <= had) return
-        Prefs.setProUntil(this, until)
+        if (!Auth.grant(this, text)) return
+        val until = Prefs.proUntil(this)
         toast("作者已为你开通会员 · " + Pay.fmtDate(until))
         try {
             refreshOverview()
@@ -369,6 +350,19 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     /** 提交激活申请后立刻盯一次下行，作者开通后几秒内自动变会员 */
     private fun startGrantWatch() {
         checkRevoke()
+    }
+
+    /** 后台把授权指令应用完了：把概览 / 会员页就地刷新，不用等用户退出重进 */
+    private val authRx = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            runOnUiThread {
+                try {
+                    refreshOverview()
+                    if (!subOpen) switchPage(page)
+                } catch (ignored: Throwable) {
+                }
+            }
+        }
     }
 
     private val rvBusy = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -462,6 +456,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(authRx) } catch (ignored: Throwable) {
+        }
         pollAlive = false
         ui.removeCallbacks(rvTick)
 
@@ -1510,10 +1506,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             switchPage(2)
             return
         }
-        if (!Prefs.isPro(this)) {
-            val left = (2 - Prefs.freeUsed(this)).coerceAtLeast(0)
-            toast("免费版单次 30 分钟 · 今日还可获取 $left 次")
-        }
+        if (!Prefs.isPro(this) && Prefs.freeLeftSec(this) <= 0L) { freeWall("time"); return }
         val prep = VpnService.prepare(this)
         if (prep != null) startActivityForResult(prep, REQ_VPN)
         else sendAction(AirportService.ACTION_START)
@@ -1673,14 +1666,10 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         if (Prefs.isPro(this)) { q.visibility = View.GONE; return }
         q.visibility = View.VISIBLE
         val left = (2 - Prefs.freeUsed(this)).coerceAtLeast(0)
-        val head = if (AirportService.active && Prefs.freeStart(this) > 0) {
-            val used = (System.currentTimeMillis() - Prefs.freeStart(this)) / 1000L
-            val remain = (30 * 60L - used).coerceAtLeast(0L)
-            String.format(Locale.ROOT, "免费版 · 本次剩 %02d:%02d", remain / 60, remain % 60)
-        } else {
-            "免费版 · 单次 30 分钟"
-        }
+        val remain = Prefs.freeLeftSec(this)
+        val head = String.format(Locale.ROOT, "免费版 · 今日剩 %02d:%02d", remain / 60, remain % 60)
         q.text = "$head · 今日还可获取 $left 次"
+        q.setTextColor(if (remain <= 5 * 60L) 0xFFE5484D.toInt() else ORANGE)
     }
 
     private fun refreshOverview() {
@@ -1740,8 +1729,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         fillRegions()
         if (Prefs.freeExpired(this)) {
             Prefs.setFreeExpired(this, false)
-            toast("免费版单次 30 分钟已到，代理已自动断开")
-            ui.postDelayed({ openMember() }, 800)
+            ui.postDelayed({ freeWall("time") }, 400)
         }
     }
 
@@ -2395,6 +2383,67 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         col.setPadding(dp(16f), dp(2f), dp(16f), dp(8f))
         col.addView(pageTitle("获取"))
 
+        // 筛选模式：快速（默认）/ 完全。两枚胶囊 + 一行说明，时间预期直接写在下面，别让用户猜
+        val modeCard = LinearLayout(this)
+        modeCard.orientation = LinearLayout.VERTICAL
+        modeCard.background = bg(CARD, 14f)
+        modeCard.setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+
+        val modeTitle = tv("筛选模式", 11, SUB)
+        modeCard.addView(modeTitle)
+
+        val segWrap = LinearLayout(this)
+        segWrap.orientation = LinearLayout.HORIZONTAL
+        segWrap.setPadding(0, dp(8f), 0, 0)
+
+        val chipFast = LinearLayout(this)
+        val chipFull = LinearLayout(this)
+        val txtFast = tv("快速筛选", 13, TXT, true)
+        val txtFull = tv("完全筛选", 13, SUB, true)
+        txtFast.gravity = Gravity.CENTER
+        txtFull.gravity = Gravity.CENTER
+        chipFast.addView(txtFast, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(36f)))
+        chipFull.addView(txtFull, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(36f)))
+        segWrap.addView(chipFast, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val segGap = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        segGap.leftMargin = dp(8f)
+        segWrap.addView(chipFull, segGap)
+        modeCard.addView(segWrap)
+
+        val modeHint = tv("", 11, SUB)
+        modeHint.setLineSpacing(dp(2f).toFloat(), 1f)
+        val mlp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        mlp.topMargin = dp(8f)
+        modeCard.addView(modeHint, mlp)
+
+        fun paintMode() {
+            val full = Prefs.fetchFull(this)
+            chipFast.background = if (full) bgStroke(CARD2, 12f, LINE, 1f) else bgStroke(0xFFEAF2FF.toInt(), 12f, ACCENT, 1.5f)
+            chipFull.background = if (full) bgStroke(0xFFEAF2FF.toInt(), 12f, ACCENT, 1.5f) else bgStroke(CARD2, 12f, LINE, 1f)
+            txtFast.setTextColor(if (full) SUB else ACCENT)
+            txtFull.setTextColor(if (full) ACCENT else SUB)
+            modeHint.text = if (full)
+                "完全筛选 · 约 8–13 分钟\n全部候选都做真实握手（端口复测 2.4 秒，失败的再补一次），握手通过的节点全部用 3 路并行、每路 3 条连接 6 MB 做真实测速，前 12 名再独占带宽复核一次；不做小样本粗筛，不会把「首包慢但能跑」的节点误杀，可用节点留得最多。"
+            else
+                "快速筛选 · 约 40–90 秒\n只把最有希望的十几个候选做真实测速，拿到能立刻用的 5–10 条。日常刷网页、看视频够用；嫌不够稳就点「完全筛选」再跑一次。"
+        }
+        paintMode()
+        fetchModeHint = modeHint
+        // 已经在获取中（切页回来）就直接收起说明，别让进度被一大段说明顶到屏幕外
+        modeHint.visibility = if (FetchHub.running || Fetch.running) View.GONE else View.VISIBLE
+        chipFast.setOnClickListener { Prefs.setFetchFull(this, false); paintMode() }
+        chipFull.setOnClickListener { Prefs.setFetchFull(this, true); paintMode() }
+
+        col.addView(modeCard, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val mclp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        mclp.bottomMargin = dp(10f)
+        col.addView(gap(View(this), 0f), LinearLayout.LayoutParams(1, dp(10f)))
+
         if (FetchHub.running) {
             curPct = FetchHub.pct
             curStage = FetchHub.stage
@@ -2410,8 +2459,19 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 return@setOnClickListener
             }
             if (!canFetch(true)) return@setOnClickListener
+            // 开始前只清掉已判定失效的节点，其余可用节点先留着照常能用；
+            // 等这一批全部筛完再由 FetchService 整体替换（中途出错也不会把可用节点弄丢）
+            // 只有运行期被重测明确判死的节点（alive=false）才清，没测过的一律保留
+            val dead = nodes.filter { !it.alive }
+            if (dead.isNotEmpty()) {
+                nodes.removeAll(dead)
+                renderNodes()
+                appendLog("清掉 ${dead.size} 个已确认失效的节点，保留 ${nodes.size} 个可用节点继续使用")
+            }
             // 扣次数放到真正开始抓取时（Fetch.run），避免服务没起来也白白用掉一次
             FetchHub.reset()
+            // 点击即开始计时（服务真正起来会沿用这个起点），而不是等抓取启动才算
+            FetchHub.startedAt = System.currentTimeMillis()
             FetchHub.report = null
             curPct = 0
             curStage = "等待开始"
@@ -2440,8 +2500,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         stageRow.addView(stage, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val ftv = tv(
             if (FetchHub.running && FetchHub.startedAt > 0)
-                "已用 ${((System.currentTimeMillis() - FetchHub.startedAt) / 1000).toInt()} 秒"
-            else if (FetchHub.lastSeconds > 0) "总用时 ${FetchHub.lastSeconds} 秒" else "",
+                "已用 " + mmss(((System.currentTimeMillis() - FetchHub.startedAt) / 1000).toInt())
+            else if (FetchHub.lastSeconds > 0) "用时 " + mmss(FetchHub.lastSeconds) else "",
             12, ACCENT, true
         )
         fetchTime = ftv
@@ -2605,7 +2665,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val head = LinearLayout(this)
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
-        head.addView(tv("获取结果报告", 15, TXT, true),
+        head.addView(tv("获取完成报告", 15, TXT, true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val tm = tv(SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(r.at)), 11, SUB)
         tm.background = bg(CARD2, 8f)
@@ -2616,7 +2676,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val big = tv("可用 ${r.finalCount} 个", 22, TXT, true)
         big.setPadding(0, dp(10f), 0, 0)
         card.addView(big)
-        val sub = tv("本轮用时 ${r.seconds} 秒 · 来源 ${r.srcOk}/${r.srcTotal} 个订阅源", 12, SUB)
+        val sub = tv("本轮用时 " + mmss(r.seconds) + " · 来源 ${r.srcOk}/${r.srcTotal} 个订阅源", 12, SUB)
         sub.setPadding(0, dp(3f), 0, dp(6f))
         card.addView(sub)
 
@@ -2676,7 +2736,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             "终身会员 · 无限获取"
         } else {
             val left = 2 - Prefs.freeUsed(this)
-            "免费版每日 2 次 · 单次 30 分钟 · 今日已用 ${Prefs.freeUsed(this)}/2 次" +
+            "免费版每日 2 次 · 代理每天累计 30 分钟 · 今日已用 ${Prefs.freeUsed(this)}/2 次" +
                     if (left > 0) "，今日剩余 $left 次" else "，明天恢复，或开通会员"
         }
     }
@@ -2685,8 +2745,40 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private fun canFetch(showWall: Boolean): Boolean {
         if (Prefs.isPro(this)) return true
         if (Prefs.freeUsed(this) < 2) return true
-        if (showWall) openMember()
+        if (showWall) freeWall("fetch")
         return false
+    }
+
+    /**
+     * 免费额度用完的说明卡：先说清楚「额度是多少、什么时候恢复」，再给开通入口。
+     * 以前是直接跳充值页，用户根本不知道自己是哪种额度用完了。
+     */
+    private fun freeWall(kind: String) {
+        val title: String
+        val body: String
+        when (kind) {
+            "fetch" -> {
+                title = "今日获取次数已用完"
+                body = "免费版每天可以获取 2 次节点，明天 00:00 自动恢复。已获取到的节点仍然可用，不受影响。"
+            }
+            "time" -> {
+                title = "今日代理时长已用完"
+                body = "免费版每天累计 30 分钟，明天 00:00 自动恢复。暂停再启动不会重置额度。"
+            }
+            else -> {
+                title = "会员功能"
+                body = "「" + kind + "」是会员功能，开通后立即可用。"
+            }
+        }
+        cardDlg(
+            title = title,
+            sub = body,
+            primaryText = "开通会员 · 不限次数不限时长",
+            onPrimary = { openMember() },
+            secondText = "知道了",
+            onSecond = { },
+            cancelText = null
+        )
     }
 
     /**
@@ -2710,6 +2802,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         fetchGuide?.visibility = if (on) View.GONE else View.VISIBLE
         fetchLogWrap?.visibility = if (on) View.VISIBLE else View.GONE
         fetchStageView?.visibility = if (on) View.VISIBLE else View.GONE
+        // 获取中把「两种筛选模式」那段说明收起来：按钮跟着上移，进度和日志多留出几行
+        fetchModeHint?.visibility = if (on) View.GONE else View.VISIBLE
         val hs = headState ?: return
         if (on) {
             hs.text = "获取中 $curPct% ›"
@@ -2721,6 +2815,13 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     }
 
     private fun startFetchService() {
+        // 新一轮获取：手里这批可用节点先照常留着用，不清空；
+        // 等整批筛完由 finish/onDone 一次性整体替换成新拿到的节点。
+        speedDone.clear()
+        hl = ""
+        regionSig = ""
+        renderNodes()
+        guideHolder?.let { gh -> gh.removeAllViews(); buildGuide(gh) }
         val i = Intent(this, FetchService::class.java)
         try {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
@@ -2921,7 +3022,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             "节点源每日维护，失效自动剔除补充",
             "悬浮窗网速、手机订阅等全部功能已解锁"
         ) else arrayOf(
-            "不限次数、不限时长使用（免费版每日 2 次 · 单次 30 分钟）",
+            "不限次数、不限时长使用（免费版每日 2 次 · 代理每天累计 30 分钟）",
             "节点源每日维护，失效线路自动剔除补充",
             "解锁悬浮窗网速、手机订阅导出等全部功能",
             "永久有效 · 换机可用同一设备码找作者迁移"
@@ -2933,7 +3034,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
 
         val mgo = button(if (pro) "查看会员权益" else "选择套餐开通", ACCENT, Color.WHITE)
-        mgo.textSize = 16f
+        mgo.textSize = 15f
         mgo.gravity = Gravity.CENTER
         mgo.includeFontPadding = false
         mgo.setPadding(dp(16f), 0, dp(16f), 0)
@@ -3035,10 +3136,15 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 txt.addView(tv(autoSwitchBasis(), 11, SUB))
                 c1.addView(txt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 val isOn = Prefs.autoSwitch(this)
-                val asw = tv(if (isOn) "开" else "关", 14, if (isOn) GREEN else SUB, true)
+                val pro = Prefs.isPro(this)
+                val asw = tv(
+                    if (!pro) "会员" else if (isOn) "开" else "关",
+                    14, if (pro && isOn) GREEN else SUB, true
+                )
                 asw.background = bg(CARD2, 10f)
                 asw.setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
                 asw.setOnClickListener {
+                    if (!Prefs.isPro(this)) { freeWall("自动切换最快节点"); return@setOnClickListener }
                     val v = !Prefs.autoSwitch(this)
                     Prefs.setAutoSwitch(this, v)
                     asw.text = if (v) "开" else "关"
@@ -3190,8 +3296,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         head.addView(avatar, LinearLayout.LayoutParams(dp(44f), dp(44f)))
         val info = LinearLayout(this)
         info.orientation = LinearLayout.VERTICAL
-        info.addView(tv("AirPort 客服", 17, TXT, true))
-        info.addView(tv("Rich · 人工回复，不是机器人", 12, SUB))
+        info.addView(tv("AirPort 客服", 15, TXT, true))
+        info.addView(tv("Rich · 人工回复，不是机器人", 11, SUB))
         val ilp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         ilp.leftMargin = dp(12f)
         head.addView(info, ilp)
@@ -3204,15 +3310,15 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val dot = View(this)
         dot.background = bg(GREEN, 4f)
         stat.addView(dot, LinearLayout.LayoutParams(dp(8f), dp(8f)))
-        val st = tv("在线 · 通常 10 分钟内回复", 12, GREEN, true)
+        val st = tv("在线 · 通常 10 分钟内回复", 11, GREEN, true)
         st.setPadding(dp(6f), 0, 0, 0)
         stat.addView(st)
         hero.addView(stat)
-        val hours = tv("服务时间 09:00–23:00，其余时间留言次日上午回复", 12, SUB)
+        val hours = tv("服务时间 09:00–23:00，其余时间留言次日上午回复", 11, SUB)
         hours.setPadding(0, dp(4f), 0, 0)
         hero.addView(hours)
         if (Prefs.chatUnread(this)) {
-            val un = tv("作者回复了一条新消息，点下面开始对话查看", 12, 0xFFE5484D.toInt(), true)
+            val un = tv("作者回复了一条新消息，点下面开始对话查看", 11, 0xFFE5484D.toInt(), true)
             un.setPadding(0, dp(8f), 0, 0)
             hero.addView(un)
         }
@@ -3520,7 +3626,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
                 (if (Prefs.dnsList(this).isEmpty()) "内置" else "自定义")
         4 -> "自动获取 " + (if (Prefs.autoFetchOnOpen(this)) "开" else "关") +
                 " \u00b7 " + (if (Prefs.dailyHour(this) < 0) "定时关" else String.format(Locale.ROOT, "每天 %02d:00", Prefs.dailyHour(this))) +
-                " \u00b7 自动切换 " + (if (Prefs.autoSwitch(this)) "开" else "关")
+                " \u00b7 自动切换 " + (if (!Prefs.isPro(this)) "会员功能" else if (Prefs.autoSwitch(this)) "开" else "关")
         5 -> floatSummary() + " \u00b7 日志 " +
                 arrayOf("精简", "标准", "详细")[Prefs.logLevel(this).coerceIn(0, 2)]
         6 -> Theme.label(Prefs.themeMode(this))
@@ -4214,96 +4320,262 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
 
     // ---------------- 二级页：会员（购买闭环） ----------------
 
+    private var memberAnnual = true
+
+    /** 套餐卡：选中描蓝边 + 勾选；终身档带「最划算」角标，整卡可点（命中区 72dp） */
+    private fun planCard(title: String, sub: String, price: String, unit: String, badge: String,
+                         on: Boolean, tap: () -> Unit): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.background = if (on)
+            bgStroke(if (Theme.dark) 0xFF0B2B4A.toInt() else 0xFFEAF3FF.toInt(), 14f, ACCENT, 2f)
+        else bgStroke(CARD, 14f, LINE, 1f)
+        row.setPadding(dp(16f), dp(12f), dp(14f), dp(12f))
+        row.minimumHeight = dp(72f)
+
+        val left = LinearLayout(this)
+        left.orientation = LinearLayout.VERTICAL
+        left.addView(tv(title, 15, TXT, true))
+        val s2 = tv(sub, 11, SUB)
+        s2.setPadding(0, dp(4f), 0, 0)
+        left.addView(s2)
+        row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val right = LinearLayout(this)
+        right.orientation = LinearLayout.VERTICAL
+        right.gravity = Gravity.END
+        val pv = tv(price, 20, if (on) ACCENT else TXT, true)
+        pv.gravity = Gravity.END
+        right.addView(pv)
+        val uv = tv(unit, 11, SUB)
+        uv.gravity = Gravity.END
+        uv.setPadding(0, dp(2f), 0, 0)
+        right.addView(uv)
+        row.addView(right)
+
+        if (on) {
+            val ck = tv("\u2713", 16, ACCENT, true)
+            ck.setPadding(dp(8f), 0, 0, 0)
+            row.addView(ck)
+        } else if (badge.isNotEmpty()) {
+            val b = tv(badge, 10, Color.WHITE, true)
+            b.background = bg(GREEN, 6f)
+            b.setPadding(dp(6f), dp(2f), dp(6f), dp(2f))
+            val bl = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            bl.leftMargin = dp(8f)
+            row.addView(b, bl)
+        }
+        pressable(row)
+        row.setOnClickListener { tap() }
+        return row
+    }
+
+    /**
+     * 会员页：一屏走完「看状态 → 选套餐 → 扫码付款 → 填单号通知作者」。
+     * 以前是「会员页 → 支付页」两级来回跳，档位和二维码各在一页，用户要反复进出才能换档；
+     * 现在档位切换就地重绘二维码，和电脑端会员页是同一套结构。
+     */
     private fun openMember() {
+        val pro = Prefs.isPro(this)
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(16f), dp(4f), dp(16f), dp(20f))
+        col.setPadding(dp(16f), dp(4f), dp(16f), dp(28f))
 
-        val pro = Prefs.isPro(this)
+        // ① 当前状态：会员中心 / 档位 / 明细 / 设备码
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
-        box.background = if (pro) bgStroke(CARD, 16f, GREEN, 1.2f) else bgStroke(CARD, 16f, ACCENT, 1.2f)
-        box.setPadding(dp(18f), dp(18f), dp(18f), dp(18f))
-        box.addView(tv(if (pro) "会员 · 已开通" else "升级会员", 19, TXT, true))
-        val priceTv = tv(if (pro) Prefs.proPlan(this) + " · 有效期至 " + Pay.fmtDate(Prefs.proUntil(this)) else "年会员 ¥19.9 · 终身会员 ¥49.9", 14, if (pro) GREEN else ACCENT, true)
-        priceTv.setPadding(0, dp(6f), 0, 0)
-        box.addView(priceTv)
-        val descTv = tv(
-            if (pro) "已解锁无限次获取节点、订阅地址与全部功能"
-            else "免费版每天 2 次、单次 30 分钟（今日剩余 " + (2 - Prefs.freeUsed(this)).coerceAtLeast(0) +
-                    " 次）。年会员 365 天，终身会员一次买断永久有效，两档都不限次数、不限时长",
-            11, SUB
-        )
-        descTv.setPadding(0, dp(6f), 0, 0)
-        box.addView(descTv)
-        col.addView(box)
-
-        val benefits = tv(
-            "· 无限次获取节点，保留全部历史记录\n" +
-                    "· 节点源每日维护，失效线路自动剔除补充\n" +
-                    "· 生成可导入其他客户端的订阅地址\n" +
-                    "· 桌面网速悬浮条、手机订阅等全部功能\n" +
-                    "· 两档可选：年会员 365 天，终身会员一次买断永久有效\n" +
-                    "· 换机可用同一设备码找作者迁移授权",
-            12, SUB
-        )
-        benefits.setPadding(dp(4f), dp(16f), dp(4f), 0)
-        col.addView(benefits)
-
-        if (!pro) {
-            val buyYear = button("开通年会员 · ¥19.9（365 天）", ACCENT, Color.WHITE)
-            buyYear.textSize = 16f
-            buyYear.gravity = Gravity.CENTER
-            buyYear.includeFontPadding = false
-            buyYear.setPadding(dp(16f), 0, dp(16f), 0)
-            val byLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52f))
-            byLp.topMargin = dp(20f)
-            buyYear.layoutParams = byLp
-            buyYear.setOnClickListener { openPay(true) }
-            col.addView(buyYear)
-
-            val buyLife = button("开通终身会员 · ¥49.9（永久）", CARD2, TXT)
-            buyLife.textSize = 15f
-            buyLife.gravity = Gravity.CENTER
-            buyLife.includeFontPadding = false
-            val blLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50f))
-            blLp.topMargin = dp(10f)
-            buyLife.layoutParams = blLp
-            buyLife.setOnClickListener { openPay(false) }
-            col.addView(buyLife)
-
-            val code = Prefs.deviceCode(this)
-            val codeView = tv(code, 20, TXT, true)
-            codeView.background = bg(CARD2, 12f)
-            codeView.setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
-            codeView.gravity = Gravity.CENTER
-            codeView.setOnClickListener {
-                copy(code)
-                toast("设备码已复制")
-            }
-            col.addView(gap(tv("本机设备码（点按复制）", 12, SUB), 20f))
-            col.addView(gap(codeView, 8f))
-
-            val act = button("已有激活码 · 去激活", CARD2, TXT)
-            act.textSize = 14f
-            act.setOnClickListener { openActivate() }
-            col.addView(gap(act, 10f))
+        box.background = bgStroke(CARD, 16f, if (pro) GREEN else LINE, 1f)
+        box.setPadding(dp(18f), dp(14f), dp(18f), dp(8f))
+        box.addView(tv("会员中心", 12, SUB))
+        if (pro) {
+            // 已是会员：档位 + 有效期，一行说清
+            val big = tv(Prefs.proPlan(this), 22, GREEN, true)
+            big.setPadding(0, dp(6f), 0, 0)
+            box.addView(big)
+            val dv = tv("有效期至 " + Pay.fmtDate(Prefs.proUntil(this)) + " · 不限次数、不限时长", 11, SUB)
+            dv.setPadding(0, dp(6f), 0, 0)
+            box.addView(dv)
         } else {
-            val ok = button("已激活，返回", CARD2, TXT)
-            ok.textSize = 14f
-            ok.setOnClickListener { switchPage(3) }
-            col.addView(gap(ok, 22f))
+            // 免费版：这一页只干「选套餐 + 付款」一件事，不要再摆一块「免费版/单次代理 30 分钟」的说明占位置
+            val one = tv("选择下方套餐，付款后立即开通", 13, TXT)
+            one.setPadding(0, dp(6f), 0, 0)
+            box.addView(one)
         }
 
-        col.addView(gap(tv("常见问题", 13, TXT, true), 20f))
-        col.addView(
-            tv(
-                "· 付款后多久开通？付款时备注设备码，作者看到后一般几分钟内回复激活码\n" +
-                        "· 激活码与本机设备码绑定，被撤销后永久失效，换机或重装系统需要重新获取\n" +
-                        "· 已开通的用户可直接输入激活码再次校验，不影响使用",
-                11, SUB
+        val sep = View(this)
+        sep.setBackgroundColor(LINE)
+        val sepLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(0.5f))
+        sepLp.topMargin = dp(12f)
+        sep.layoutParams = sepLp
+        box.addView(sep)
+
+        val code = Prefs.deviceCode(this)
+        val codeRow = LinearLayout(this)
+        codeRow.orientation = LinearLayout.HORIZONTAL
+        codeRow.gravity = Gravity.CENTER_VERTICAL
+        codeRow.minimumHeight = dp(44f)
+        codeRow.addView(tv("设备码 " + code, 11, SUB),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        codeRow.addView(tv("复制", 13, ACCENT, true))
+        codeRow.setOnClickListener {
+            copy(code)
+            toast("设备码已复制")
+        }
+        pressable(codeRow)
+        box.addView(codeRow)
+        col.addView(box)
+
+        col.addView(gap(tv(if (pro) "续费套餐" else "选择套餐", 13, TXT, true), 22f))
+
+        // ② 套餐 + ③ 支付：切档就地重绘，不再跳二级页
+        val area = LinearLayout(this)
+        area.orientation = LinearLayout.VERTICAL
+        col.addView(area)
+
+        fun render() {
+            area.removeAllViews()
+            area.addView(planCard("年会员", "365 天 · 折合每天约 ¥0.05", "19.9", "元 / 年", "",
+                memberAnnual) { memberAnnual = true; render() })
+            area.addView(gap(planCard("终身会员", "永久有效 · 一次买断，后续版本免费升级", "49.9", "元 / 买断",
+                "最划算", !memberAnnual) { memberAnnual = false; render() }, 8f))
+
+            // 免责条款：紧跟在两档套餐下面，10sp 中性灰，讲清楚"虚拟服务 + 公开节点 + 自担风险"
+            val disc = tv(
+                "免责条款：会员为虚拟服务，开通后不支持退款；节点均采集自公开网络，仅供个人学习与技术测试，" +
+                    "请在遵守当地法律法规的前提下使用，因使用产生的任何后果由使用者自行承担。",
+                10, SUB
             )
-        )
+            disc.setLineSpacing(dp(2f).toFloat(), 1f)
+            val dlp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            dlp.topMargin = dp(10f)
+            disc.setPadding(dp(2f), 0, dp(2f), 0)
+            area.addView(disc, dlp)
+
+            val priceTxt = if (memberAnnual) "¥19.9" else "¥49.9"
+            val priceNum = if (memberAnnual) "19.9" else "49.9"
+            val planName = if (memberAnnual) "年会员" else "终身会员"
+
+            val wrap = LinearLayout(this)
+            wrap.orientation = LinearLayout.VERTICAL
+            wrap.background = bg(CARD, 16f)
+            wrap.setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
+            val head = tv("微信扫码支付 · " + priceTxt + "（" + planName + "）", 12, SUB)
+            head.gravity = Gravity.CENTER
+            wrap.addView(head)
+
+            val qrCard = LinearLayout(this)
+            qrCard.orientation = LinearLayout.VERTICAL
+            qrCard.gravity = Gravity.CENTER
+            qrCard.background = bg(Color.WHITE, 16f)
+            qrCard.setPadding(dp(10f), dp(10f), dp(10f), dp(10f))
+            val bmp = loadQr(memberAnnual)
+            if (bmp != null) {
+                val iv = ImageView(this)
+                iv.setImageBitmap(bmp)
+                iv.scaleType = ImageView.ScaleType.FIT_CENTER
+                qrCard.addView(iv, LinearLayout.LayoutParams(dp(176f), dp(176f)))
+            } else {
+                val ph = tv("收款码加载失败，点下方「联系作者」", 12, Color.parseColor("#666666"))
+                ph.gravity = Gravity.CENTER
+                ph.setPadding(dp(24f), dp(60f), dp(24f), dp(60f))
+                qrCard.addView(ph)
+            }
+            val qrLp = lp(dp(200f), ViewGroup.LayoutParams.WRAP_CONTENT)
+            qrLp.gravity = Gravity.CENTER_HORIZONTAL
+            qrLp.topMargin = dp(12f)
+            wrap.addView(qrCard, qrLp)
+
+            if (bmp != null) {
+                val pay = button("保存收款码并打开微信", 0xFF1F9E52.toInt(), Color.WHITE)
+                pay.textSize = 16f
+                pay.setOnClickListener { wxScanWithQr(memberAnnual) }
+                wrap.addView(gap(pay, 14f))
+            }
+            val steps = tv("① 扫码付款　② 回来填交易单号　③ 点「已付款 · 通知作者」", 11, SUB)
+            steps.gravity = Gravity.CENTER
+            wrap.addView(gap(steps, 10f))
+            area.addView(gap(wrap, 14f))
+
+            val payBox = LinearLayout(this)
+            payBox.orientation = LinearLayout.VERTICAL
+            payBox.background = bg(CARD, 16f)
+            payBox.setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
+            payBox.addView(tv("微信支付交易单号", 13, TXT, true))
+            val tip2 = tv("微信 → 我 → 服务 → 钱包 → 账单 → 这笔订单 → 复制交易单号", 11, SUB)
+            tip2.setPadding(0, dp(4f), 0, 0)
+            payBox.addView(tip2)
+
+            val txn = edit("粘贴交易单号")
+            txn.setTextSize(14f)
+            txn.minHeight = dp(48f)
+            txn.background = bgStroke(CARD2, 12f, LINE, 1f)
+            txn.setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+            payBox.addView(gap(txn, 10f))
+
+            val notify = button("已付款 · 通知作者", ACCENT, Color.WHITE)
+            notify.textSize = 15f
+            notify.setOnClickListener {
+                val tx = txn.text.toString().replace(" ", "").trim()
+                if (tx.length < 10) {
+                    txn.background = bgStroke(CARD2, 12f, RED, 2f)
+                    txn.requestFocus()
+                    if (tx.isEmpty()) toast("请先填写微信支付交易单号（钱包-账单-这笔订单详情里可复制）")
+                    else toast("交易单号位数不对，请检查后重新粘贴")
+                    return@setOnClickListener
+                }
+                notify.isEnabled = false
+                notify.text = "正在通知作者…"
+                val dev = Prefs.deviceCode(this)
+                val model = Build.MANUFACTURER + " " + Build.MODEL
+                val payMsg = "微信支付交易号：" + tx + " 我已付款（" + priceNum + " 元 · " + planName + "），请发激活码"
+                Thread {
+                    val ok = Wire.sendToSeller(dev, Wire.KIND_PAY, payMsg, model,
+                        "{\"p\":\"" + planName + "\",\"a\":" + priceNum + ",\"os\":\"android\"}")
+                    ui.post {
+                        notify.isEnabled = true
+                        notify.text = "已付款 · 通知作者"
+                        toast(if (ok) "已通知作者，等作者回复激活码" else "网络不通，请稍后重试")
+                        if (ok) {
+                            appendChatMsg(
+                                Wire.Msg(
+                                    "me" + System.currentTimeMillis(), System.currentTimeMillis(),
+                                    Wire.KIND_PAY, dev, payMsg, model, "me"
+                                )
+                            )
+                            openChat()
+                        }
+                    }
+                }.start()
+            }
+            payBox.addView(gap(notify, 10f))
+            area.addView(gap(payBox, 12f))
+        }
+        render()
+
+        // ④ 次要入口：激活码兑换、联系作者
+        val more = LinearLayout(this)
+        more.orientation = LinearLayout.VERTICAL
+        more.background = bg(CARD, 16f)
+        more.setPadding(dp(16f), dp(0f), dp(16f), dp(0f))
+        val e1 = entry("已有激活码 · 去兑换", "激活码与设备码绑定，粘贴后自动识别") { openActivate() }
+        more.addView(e1.root)
+        val line = View(this)
+        line.setBackgroundColor(LINE)
+        line.layoutParams = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(0.5f))
+        more.addView(line)
+        val e2 = entry("联系作者 · 在线对话", "付款、激活、节点问题都可以直接问") { openChat() }
+        more.addView(e2.root)
+        col.addView(gap(more, 20f))
+
+        col.addView(gap(tv(
+            "· 付款后一般几分钟内开通：作者确认到账后可直接为你开通，也能回复激活码\n" +
+                    "· 年会员 19.9 元 / 365 天，终身会员 49.9 元一次买断，两档都不限次数与时长\n" +
+                    "· 激活码与本机设备码绑定，撤销后失效；换机请联系作者迁移授权",
+            11, SUB
+        ), 18f))
+
         openSub("会员", col)
     }
 
@@ -4593,9 +4865,9 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             mine -> bg(ACCENT, 14f)
             else -> bgStroke(CARD, 14f, LINE, 1f)
         }
-        box.setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+        box.setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
         if (revoked) {
-            val lab = tv("会员已撤销", 11, RED, true)
+            val lab = tv("会员已撤销", 10, RED, true)
             box.addView(lab)
         }
         val show = if (m.kind == Wire.KIND_REVOKE || m.kind == Wire.KIND_RESTORE) {
@@ -4615,10 +4887,11 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             val plan = jo?.optString("p", "").orEmpty()
             "作者已为你开通会员" + (if (plan.isEmpty()) "" else "（" + plan + "）") + "\n到期：" + Pay.fmtDate(u)
         } else m.text
-        val t = tv(show, 13, if (mine) Color.WHITE else TXT)
+        val t = tv(show, 12, if (mine) Color.WHITE else TXT)
+        t.setLineSpacing(dp(1.5f).toFloat(), 1f)   // 12sp 正文配一点行距，密但不挤
         box.addView(t)
         if (m.kind == Wire.KIND_CODE) {
-            val hint = tv("点按复制激活码", 11, SUB)
+            val hint = tv("点按复制激活码", 10, SUB)
             hint.setPadding(0, dp(4f), 0, 0)
             box.addView(hint)
             box.setOnClickListener {
@@ -4645,7 +4918,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         val list = chatList ?: return
         list.removeAllViews()
         if (chatMsgs.isEmpty()) {
-            val e = tv("还没有对话，发一句试试。作者回复会显示在这里。", 12, SUB)
+            val e = tv("还没有对话，发一句试试。作者回复会显示在这里。", 11, SUB)
             e.setPadding(dp(4f), dp(20f), dp(4f), 0)
             list.addView(e)
             return
@@ -4745,7 +5018,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         fun chip(label: String, payload: () -> String) {
             val c = TextView(this)
             c.text = label
-            c.textSize = 13f
+            c.textSize = 12f
             c.setTextColor(TXT)
             c.gravity = Gravity.CENTER
             c.minimumHeight = dp(44f)
@@ -4801,7 +5074,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         }
 
         val send = button("发送", ACCENT, Color.WHITE)
-        send.textSize = 15f
+        send.textSize = 14f
         send.setOnClickListener {
             // 点按钮发送：保留键盘，方便连着说几句
             doSend()
@@ -4830,7 +5103,10 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
 
     // ---------------- 节点数量 ----------------
     private fun nodeCountSummary(): String =
-        "最低保留 " + Prefs.minNodes(this) + " 条 · 最多 " + Prefs.maxNodes(this) + " 条"
+        if (Prefs.isPro(this))
+            "最低保留 " + Prefs.minNodes(this) + " 条 · 最多 " + Prefs.maxNodes(this) + " 条"
+        else
+            "免费版最多 10 条可用节点 · 当前保留 " + minOf(Prefs.maxNodes(this), 10) + " 条"
 
     private fun nodeCountDialog(sum: TextView) {
         // 白底圆角的弹窗 + 两个 iOS 滚轮：左边最低保留，右边最多保留
@@ -4884,8 +5160,12 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
 
         var mn = Prefs.minNodes(this)
         var mx = Prefs.maxNodes(this)
-        wMin.setRange(20, 200, mn)
-        wMax.setRange(20, 200, mx)
+        val topN = if (Prefs.isPro(this)) 150 else 10
+        val lowN = if (Prefs.isPro(this)) 20 else 1
+        if (mn > topN) mn = topN
+        if (mx > topN) mx = topN
+        wMin.setRange(lowN, topN, mn)
+        wMax.setRange(lowN, topN, mx)
         wMin.onValue = { v ->
             mn = v
             if (mx < v) { mx = v; wMax.setValue(v) }
@@ -4910,8 +5190,9 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
 
         cancel.setOnClickListener { dlg.dismiss() }
         save.setOnClickListener {
-            val a = mn.coerceIn(20, 200)
-            val b = mx.coerceIn(a, 200)
+            val capN = if (Prefs.isPro(this)) 150 else 10
+            val a = mn.coerceIn(if (Prefs.isPro(this)) 20 else 1, capN)
+            val b = mx.coerceIn(a, capN)
             Prefs.setMinNodes(this, a)
             Prefs.setMaxNodes(this, b)
             sum.text = nodeCountSummary()
@@ -4950,7 +5231,10 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         val fsw = IosSwitch(this)
         fsw.checked = fOn
         fsw.onToggle = { on ->
-            if (!on) {
+            if (on && !Prefs.isPro(this)) {
+                fsw.checked = false
+                freeWall("悬浮窗网速")
+            } else if (!on) {
                 Prefs.setFloatSpeed(this, false)
                 NetFloat.hide()
                 openFloatPage()
@@ -5271,7 +5555,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         gen.textSize = 13f
         gen.setOnClickListener {
             if (!Prefs.isPro(this)) {
-                toast("手机订阅是会员功能，升级后可用")
+                freeWall("手机订阅导出")
                 openMember()
                 return@setOnClickListener
             }
@@ -5283,7 +5567,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         cp.textSize = 13f
         cp.setOnClickListener {
             if (!Prefs.isPro(this)) {
-                toast("手机订阅是会员功能，升级后可用")
+                freeWall("手机订阅导出")
                 openMember()
                 return@setOnClickListener
             }
@@ -5306,7 +5590,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             link.isLongClickable = false
             link.setTextIsSelectable(false)
             link.setOnClickListener {
-                toast("手机订阅是会员功能，升级后可用")
+                freeWall("手机订阅导出")
                 openMember()
             }
         }
@@ -5415,26 +5699,27 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
 
     override fun onNode(n: Node) {
         ui.post {
-            if (nodes.none { it.name == n.name }) nodes.add(n)
-            if (page == 1) renderNodes()
-            nodeHead?.text = "可用节点 ${nodes.size}"
+            // 获取过程中不往列表里塞半成品节点：现有可用节点原样保留，等整批筛完一次性替换
+            nodeHead?.text = "可用节点 ${nodes.size} · 本次已筛出 ${FetchHub.count}"
         }
     }
 
     override fun onDone(ok: List<Node>) {
         ui.post {
             syncKeepAwake()
-            // 合并后的完整列表已在服务里保存，这里重新读，保证历史节点不丢
-            val merged = Nodes.load(this)
-            if (merged.isNotEmpty()) nodes = merged
+            // 服务里已经把这一次的结果整批写盘（不是和历史合在一起），这里重新读一遍；
+            // 如果这次一个都没拿到，就把原来的列表读回来，别让用户白丢一批可用节点
+            val fresh = Nodes.load(this)
+            if (fresh.isNotEmpty()) nodes = fresh
+            else if (nodes.isEmpty()) nodes = fresh
             renderNodes()
             refreshOverview()
-            appendLog("完成，共 ${nodes.size} 个节点（含历史）")
+            appendLog("完成，共 ${nodes.size} 个节点（本次新获取）")
             curPct = 100
             curStage = "完成"
             bar?.progress = 100
             fetchStage?.text = "完成 · 共 ${nodes.size} 个节点"
-            if (FetchHub.lastSeconds > 0) fetchTime?.text = "总用时 ${FetchHub.lastSeconds} 秒"
+            if (FetchHub.lastSeconds > 0) fetchTime?.text = "用时 " + mmss(FetchHub.lastSeconds)
             // 说明卡上的节点数要跟着刷新，否则会一直显示上一批的数量
             guideHolder?.let { gh -> gh.removeAllViews(); buildGuide(gh) }
             ui.postDelayed({ syncFetchBtn() }, 300)

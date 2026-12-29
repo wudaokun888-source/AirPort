@@ -192,6 +192,14 @@ class ChatWatch : Service() {
         if (m.time <= lastKey.get()) return
         lastKey.set(m.time)
         if (m.time / 1000 > sp.getLong("since", 0L)) sp.edit().putLong("since", m.time / 1000).apply()
+        // 授权类报文当场生效：作者在商家端点了撤销/开通，App 在后台也要立刻掉会员或变会员，
+        // 不能等用户回前台、也不能等进入对话页才处理。处理完广播给界面刷新。
+        if (m.kind != Wire.KIND_CHAT) {
+            try {
+                Auth.apply(this, m.kind, m.text)
+            } catch (ignored: Throwable) {
+            }
+        }
         val seen = Prefs.chatSeen(this)
         if (m.time <= seen) return
         Prefs.setChatUnread(this, true)

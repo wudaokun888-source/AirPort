@@ -312,31 +312,60 @@ class Kernel(val ctrlPort: Int, val secret: String) {
             }
         }
 
-        /** 通过本地代理真实下载，返回 KB/s */
-        fun speed(proxyPort: Int, bytes: Int, timeoutMs: Int, earlyMinKBps: Double = 0.0, abortBelowKBps: Double = 0.0): Double {
+        /**
+         * 测速样本源：HTTP 优先。免费节点大量卡在 TLS 握手上，https 的测速地址会把
+         * 「节点其实能用」误判成 0 KB/s；多个源轮换，避免全押在一个站上被限速。
+         */
+        private fun speedUrl(idx: Int, bytes: Int): String = when (((idx % 4) + 4) % 4) {
+            0 -> "http://speed.cloudflare.com/__down?bytes=$bytes"
+            1 -> "http://cachefly.cachefly.net/3mb.test"
+            2 -> "http://ipv4.download.thinkbroadband.com/5MB.zip"
+            else -> "https://speed.cloudflare.com/__down?bytes=$bytes"
+        }
+
+        /**
+         * 通过本地代理真实下载，返回 KB/s。
+         * 从 [srcPref] 指定的源开始，主源跑不出流量就换下一个源（最多 3 个），
+         * 只要任意一个源真的下了数据就返回，避免「源挂了 → 整批节点全判死」。
+         */
+        fun speed(proxyPort: Int, bytes: Int, timeoutMs: Int, earlyMinKBps: Double = 0.0, abortBelowKBps: Double = 0.0, srcPref: Int = 0): Double {
+            var best = 0.0
+            val hardEnd = System.currentTimeMillis() + timeoutMs + 2600L
+            for (k in 0 until 3) {
+                val v = speedOne(proxyPort, speedUrl(srcPref + k, bytes), timeoutMs, earlyMinKBps, abortBelowKBps)
+                if (v > best) best = v
+                if (v > 0.0) return v
+                if (System.currentTimeMillis() + 1200 > hardEnd) break
+            }
+            return best
+        }
+
+        /** 单个源下载一段，返回 KB/s；首块数据 1.2 秒还没到就判这一段失败，省下一次空等 */
+        private fun speedOne(proxyPort: Int, url: String, timeoutMs: Int, earlyMinKBps: Double, abortBelowKBps: Double): Double {
             var c: HttpURLConnection? = null
             return try {
                 val p = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort))
-                val u = URL("http://speed.cloudflare.com/__down?bytes=$bytes")
+                val u = URL(url)
                 c = u.openConnection(p) as HttpURLConnection
                 c.connectTimeout = 6000
                 c.readTimeout = timeoutMs
-                c.setRequestProperty("User-Agent", "AirPort/1.0")
+                c.instanceFollowRedirects = true
+                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AirPort/1.0")
                 val t0 = System.currentTimeMillis()
                 var total = 0L
                 c.inputStream.use { ins ->
                     val buf = ByteArray(32768)
                     val deadline = t0 + timeoutMs
-                    // 首块数据 1.5 秒还没到就直接判死，省下整整一个超时的空等
+                    // 首块数据 1.2 秒还没到就直接判死，省下整整一个超时的空等
                     val holder = arrayOfNulls<Int>(1)
                     val reader = Thread {
                         try { holder[0] = ins.read(buf) } catch (t: Throwable) { holder[0] = -1 }
                     }
                     reader.isDaemon = true
                     reader.start()
-                    reader.join(1500)
+                    reader.join(1200)
                     val first = holder[0]
-                    if (first == null) {
+                    if (first == null || first <= 0) {
                         try { c.disconnect() } catch (ignored: Throwable) {}
                         return 0.0
                     }
@@ -345,10 +374,7 @@ class Kernel(val ctrlPort: Int, val secret: String) {
                         total += n
                         val el = System.currentTimeMillis() - t0
                         if (System.currentTimeMillis() > deadline) break
-                        // 明显达不到达标线的节点不必耗满整个预算
                         if (earlyMinKBps > 0 && el > 2000 && total / 1024.0 / (el / 1000.0) < earlyMinKBps / 3.0) break
-                        // 保留名单已满、且这个节点连「最慢那个已保留节点」的一半都跑不到，再等下去也改变不了结论，
-                        // 直接收工返回（返回的仍是真实测得的平均速度，只是不再耗满整个预算）
                         if (abortBelowKBps > 0 && el > 1800 && total / 1024.0 / (el / 1000.0) < abortBelowKBps * 0.5) break
                         n = ins.read(buf)
                     }
@@ -359,7 +385,7 @@ class Kernel(val ctrlPort: Int, val secret: String) {
             } catch (e: Exception) {
                 0.0
             } finally {
-                c?.disconnect()
+                try { c?.disconnect() } catch (ignored: Throwable) {}
             }
         }
 
@@ -449,13 +475,13 @@ class Kernel(val ctrlPort: Int, val secret: String) {
         }
 
         fun speedMulti(proxyPort: Int, conns: Int, bytesPerConn: Int, timeoutMs: Int, earlyMinKBps: Double = 0.0, abortBelowKBps: Double = 0.0): Double {
-            if (conns <= 1) return speed(proxyPort, bytesPerConn, timeoutMs, earlyMinKBps, abortBelowKBps)
+            if (conns <= 1) return speed(proxyPort, bytesPerConn, timeoutMs, earlyMinKBps, abortBelowKBps, 0)
             val res = DoubleArray(conns)
             val ths = ArrayList<Thread>()
             val per = if (earlyMinKBps > 0) earlyMinKBps / conns else 0.0
             val abortPer = if (abortBelowKBps > 0) abortBelowKBps / conns else 0.0
             for (i in 0 until conns) {
-                val t = Thread { res[i] = speed(proxyPort, bytesPerConn, timeoutMs, per, abortPer) }
+                val t = Thread { res[i] = speed(proxyPort, bytesPerConn, timeoutMs, per, abortPer, i) }
                 t.isDaemon = true
                 t.start()
                 ths.add(t)

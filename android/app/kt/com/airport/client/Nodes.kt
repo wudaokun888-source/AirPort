@@ -53,6 +53,9 @@ object Nodes {
             }
         } catch (ignored: Exception) {
         }
+        // 免费版只放出前 10 条（按存档顺序即速度序），会员不受限。硬顶放在读取这一层，
+        // 这样首页、节点页、代理内核看到的是同一份列表，改界面也绕不过去。
+        if (!Prefs.isPro(ctx) && out.size > 10) return ArrayList(out.subList(0, 10))
         return out
     }
 

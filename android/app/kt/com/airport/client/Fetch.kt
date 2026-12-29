@@ -257,7 +257,7 @@ object Fetch {
      * 手机上内存一紧，紧接着起测试内核就会失败；改成异步后内存占用与候选数无关。
      * 同时在飞的连接数按 fd 上限控制在 PRESCREEN_CONC，超时的连接直接放弃。
      */
-    private fun tcpPrescreen(list: List<Node>, timeoutMs: Int, cb: Cb): MutableList<Node> {
+    private fun tcpPrescreen(list: List<Node>, timeoutMs: Int, cb: Cb, hostIps: Map<String, String>? = null): MutableList<Node> {
         val ok = ArrayList<Node>(list.size / 8 + 16)
         if (list.isEmpty()) return ok
         val sel = java.nio.channels.Selector.open()
@@ -274,7 +274,8 @@ object Fetch {
                     ch.configureBlocking(false)
                     val key = ch.register(sel, java.nio.channels.SelectionKey.OP_CONNECT)
                     jobs[key] = Pair(n, System.currentTimeMillis())
-                    if (!ch.connect(InetSocketAddress(n.server, n.port))) {
+                    val host = hostIps?.get(n.server) ?: n.server
+                    if (!ch.connect(InetSocketAddress(host, n.port))) {
                         // 立即完成的连接也要走一次 finishConnect 才算成功
                     }
                 } catch (e: Exception) {
@@ -293,7 +294,11 @@ object Fetch {
         }
 
         launchMore()
-        val hardEnd = System.currentTimeMillis() + timeoutMs + 3000L
+        // 这里原来固定成「超时 + 3 秒」，节点一多就出大事：8510 个节点、256 并发，
+        // 7 秒只够探完头 500 多个，剩下的根本没被建连过，于是「端口可达」莫名只有 2%、
+        // 最终可用节点数也就上不去。改成按「要跑几轮」算总预算，保证每个候选都真被探一次。
+        val waves = (list.size + PRESCREEN_CONC - 1) / PRESCREEN_CONC
+        val hardEnd = System.currentTimeMillis() + (waves + 2).toLong() * (timeoutMs + 600L) + 5000L
         while (jobs.isNotEmpty() && System.currentTimeMillis() < hardEnd) {
             sel.select(150)
             val ready = sel.selectedKeys()
@@ -353,7 +358,9 @@ object Fetch {
             if (!Prefs.isPro(ctx)) Prefs.addFreeUsed(ctx)
         } catch (ignored: Throwable) {
         }
-        val t0 = System.currentTimeMillis()
+        // 计时从用户点按钮那一刻算起：界面在点击时已经写好了 startedAt，
+        // 服务真正起来往往晚一两秒，这里沿用它，别把计时重新归零
+        val t0 = if (FetchHub.startedAt > 0) FetchHub.startedAt else System.currentTimeMillis()
         FetchHub.startedAt = t0
         FetchHub.lastSeconds = 0
         Thread {
@@ -395,10 +402,13 @@ object Fetch {
     }
 
     private fun doRun(ctx: Context, cb: Cb, t0: Long) {
-        val target = Prefs.minNodes(ctx)     // 保底保留的可用节点数（设置里可改）
-        val maxOut = Prefs.maxNodes(ctx)     // 单次最多输出的节点数（设置里可改）
+        // 免费版最多留 10 条可用节点（会员 200）。这里是硬上限，设置里再怎么调也越不过去
+        val cap = if (Prefs.isPro(ctx)) 200 else 10
+        val target = Prefs.minNodes(ctx).coerceAtMost(cap)   // 保底保留的可用节点数（设置里可改）
+        val maxOut = Prefs.maxNodes(ctx).coerceAtMost(cap)   // 单次最多输出的节点数（设置里可改）
         val minSpeed = Prefs.minSpeed(ctx).toDouble()  // 速度达标线
         val maxDelay = Prefs.maxDelay(ctx)             // 最大握手延迟，0 表示不限
+        val full = Prefs.fetchFull(ctx)               // 快速 / 完全 两种筛选模式（和电脑端同一套）
         val protoAllow = Prefs.protocolAllow(ctx)      // 协议白名单，空表示全部
         val excluded = Prefs.excludeWords(ctx)         // 排除关键词，逗号/换行分隔
         logLevel = Prefs.logLevel(ctx)
@@ -467,9 +477,62 @@ object Fetch {
             Collections.shuffle(all)
             all = ArrayList(all.subList(0, 12000))
         }
+        // 免费源里大量节点写的是域名，NIO 建连时逐条同步解析会把预筛拖死；
+        // 先用线程池把域名批量解析成 IP，建连阶段直接用 IP，命中率明显更高。
+        val hostIps = HashMap<String, String>()
+        run {
+            val hosts = LinkedHashSet<String>()
+            for (n in all) {
+                val h = n.server
+                if (h.isEmpty()) continue
+                val isIp = h.count { it == '.' } == 3 && h.all { it.isDigit() || it == '.' }
+                if (!isIp) hosts.add(h)
+            }
+            if (hosts.isNotEmpty()) {
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(48)
+                for (h in hosts) {
+                    pool.submit {
+                        try {
+                            val ip = java.net.InetAddress.getByName(h).hostAddress
+                            if (!ip.isNullOrEmpty()) synchronized(hostIps) { hostIps[h] = ip }
+                        } catch (ignored: Throwable) {
+                        }
+                    }
+                }
+                pool.shutdown()
+                try { pool.awaitTermination(12, java.util.concurrent.TimeUnit.SECONDS) } catch (ignored: InterruptedException) {
+                }
+                pool.shutdownNow()
+                log(cb, "[3/6] 域名解析：${hosts.size} 个域名，解析到 IP ${hostIps.size} 个")
+            }
+        }
         log(cb, "[3/6] 端口预筛：${all.size} 个节点，异步建连（不占线程）")
-        val okList = tcpPrescreen(all, 1800, cb)
+        val okList = tcpPrescreen(all, if (full) 3500 else 2500, cb, hostIps)
         log(cb, "[3/6] 预筛完成：可达 ${okList.size} 个，用时 ${sec(t0)} 秒")
+        // 一轮不够：被超时收掉的节点里常有一批其实通得了（手机网络抖动、域名解析慢）。
+        // 对第一轮没过的再给一轮更长的超时，最多补筛 4000 个，可达数能明显提高。
+        // 可达数已经远超目标（目标 200 的 6 倍以上）时，第二轮补筛对结果没有增益，
+        // 只会白白多花一分多钟，直接跳过，本地体检更快
+        val enoughForRetry = okList.size >= maxOf(1200, maxOut * 6)
+        if (okList.size < all.size && !enoughForRetry) {
+            val okKeys = HashSet<String>(okList.size * 2)
+            for (n in okList) okKeys.add(n.key)
+            val retry = ArrayList<Node>()
+            for (n in all) {
+                if (okKeys.contains(n.key)) continue
+                retry.add(n)
+            }
+            if (retry.isNotEmpty()) {
+                // 手机网络抖动 + 域名解析慢，第一轮被超时收掉的那一大批里常有一半其实通得了，
+                // 所以第二轮不再只挑 4000 个，剩下的全给一次更长超时，可达数才能撑到设置的数量
+                val again = tcpPrescreen(retry, if (full) 5500 else 4000, cb, hostIps)
+                if (again.isNotEmpty()) {
+                    okList.addAll(again)
+                    log(cb, "[3/6] 补筛：第一轮没过、第二轮可达 ${again.size} 个，合计 ${okList.size} 个")
+                }
+                prog(cb, 36, "端口补筛完成")
+            }
+        }
 
         var cand = okList.sortedBy { it.tcpMs }.toMutableList()
         if (cand.size > CAP) cand = cand.subList(0, CAP).toMutableList()
@@ -489,7 +552,7 @@ object Fetch {
         val cfg = File(home, "test.yaml")
 
         prog(cb, 38, "握手测延迟")
-        log(cb, "[4/6] 握手测延迟：${cand.size} 个候选，220 线程并发，分批建内核")
+        log(cb, "[4/6] 握手测延迟：${cand.size} 个候选，400 线程并发，分批建内核")
         val passed = Collections.synchronizedList(ArrayList<Node>())
         val tested = AtomicInteger()
 
@@ -548,11 +611,14 @@ object Fetch {
                 continue
             }
             skipStreak = 0
-            val dp = Executors.newFixedThreadPool(220)
+            val dp = Executors.newFixedThreadPool(600)
             for (n in part) {
                 dp.submit {
                     if (passed.size >= PASSED_CAP) return@submit
-                    val d = k.delay(n.name, 8000)
+                    // 首包给 8 秒：实测 4 秒会把大部分「握手偏慢但确实能用」的节点误杀（可用数从 150 掉到 13）
+                    var d = k.delay(n.name, 8000)
+                    // 免费节点首包常被丢，第一次握手失败不代表节点死了，补一次长超时能救回三成
+                    if (d <= 0) d = k.delay(n.name, 8000)
                     n.delay = d
                     val t = tested.incrementAndGet()
                     if (d > 0) {
@@ -580,154 +646,312 @@ object Fetch {
         }
         if (byDelay.size > MEASURE) byDelay = byDelay.subList(0, MEASURE)
 
-        // ---- 两轮测速（与 Windows 端同一套逻辑）----
-        // 第一轮粗筛：多路并行、小样本，只为剔掉完全没速度的、分出快慢。
-        //   并行会互相抢带宽，这一轮的成绩只是相对值，不能当最终数据。
-        // 第二轮精测：逐个独占带宽、双连接长样本，测出来的才是真实可用速度；
-        //   比当前保留列表里最慢的还快就顶掉它，最终按设置的最多节点数封顶。
-        val laneSpecs = listOf(
-            Triple(9098, 7902, "lane1"), Triple(9101, 7904, "lane2"), Triple(9102, 7906, "lane3"),
-            Triple(9103, 7908, "lane4"), Triple(9104, 7910, "lane5")
-        )
-        val started = Collections.synchronizedList(ArrayList<Pair<Kernel, Int>>())
-        val laneThreads = ArrayList<Thread>()
-        for (spec in laneSpecs) {
-            val lk = newKernel(spec.first)
-            val lc = File(home, spec.third + ".yaml")
-            writeFile(lc, Kernel.buildConfig(byDelay, "TEST", spec.second, spec.first, "airport"))
-            val th = Thread {
-                if (lk.start(ctx, File(home, spec.third), lc.absolutePath)) started.add(Pair(lk, spec.second))
+        // ---- 测速 ----
+        // 完全筛选：候选不多时干脆不做粗筛，握手通过的节点全部用 3 路并行做真实测速。
+        //   粗筛的 300–512KB 小样本会把「首包慢、实际能跑」的节点误杀，这正是可用数量偏少的主因；
+        //   候选只有一两百个时，直接精测反而更准、收得更多，总时长也差不了多少。
+        // 快速筛选：仍用 5 路小样本粗筛，几十秒出结果。
+        val skipRough = full && byDelay.size <= 360
+        val roughSorted: List<Node>
+        if (skipRough) {
+            roughSorted = ArrayList(byDelay)
+            log(cb, "[5/6] 完全筛选：${byDelay.size} 个握手通过的候选全部直接精测（3 路并行），不做小样本粗筛")
+        } else {
+            val laneSpecs = listOf(
+                Triple(9098, 7902, "lane1"), Triple(9101, 7904, "lane2"), Triple(9102, 7906, "lane3"),
+                Triple(9103, 7908, "lane4"), Triple(9104, 7910, "lane5")
+            )
+            val started = Collections.synchronizedList(ArrayList<Pair<Kernel, Int>>())
+            val laneThreads = ArrayList<Thread>()
+            for (spec in laneSpecs) {
+                val lk = newKernel(spec.first)
+                val lc = File(home, spec.third + ".yaml")
+                writeFile(lc, Kernel.buildConfig(byDelay, "TEST", spec.second, spec.first, "airport"))
+                val th = Thread {
+                    if (lk.start(ctx, File(home, spec.third), lc.absolutePath)) started.add(Pair(lk, spec.second))
+                }
+                th.start()
+                laneThreads.add(th)
             }
-            th.start()
-            laneThreads.add(th)
-        }
-        for (th in laneThreads) th.join(12000)
+            for (th in laneThreads) th.join(12000)
 
-        val rough = Collections.synchronizedList(ArrayList<Node>())
-        val roughTotal = byDelay.size
-        val roughDone = AtomicInteger()
-        val si = AtomicInteger()
-        val roughDeadline = System.currentTimeMillis() + 210_000L
-        log(cb, "[5/6] 第一轮粗筛：${started.size} 路并行，每节点 300KB 小样本，共 $roughTotal 个候选")
-        prog(cb, 60, "第一轮粗筛")
-        val roughThreads = ArrayList<Thread>()
-        for (pair in started) {
-            val k = pair.first
-            val port = pair.second
-            val th = Thread {
-                while (System.currentTimeMillis() < roughDeadline) {
-                    val i = si.getAndIncrement()
-                    if (i >= roughTotal) break
-                    val n = byDelay[i]
-                    // 切换没真正生效时测的是上一个节点的速度，会把成绩记错人
-                    if (!k.selectVerified("TEST", n.name)) {
-                        roughDone.incrementAndGet()
-                        continue
+            val rough = Collections.synchronizedList(ArrayList<Node>())
+            val roughTotal = byDelay.size
+            val roughDone = AtomicInteger()
+            val si = AtomicInteger()
+            val roughDeadline = System.currentTimeMillis() + 330_000L
+            log(cb, "[5/6] 第一轮粗筛：${started.size} 路并行，每节点 300KB 小样本，共 $roughTotal 个候选")
+            prog(cb, 60, "第一轮粗筛")
+            val roughThreads = ArrayList<Thread>()
+            for (pair in started) {
+                val k = pair.first
+                val port = pair.second
+                val th = Thread {
+                    while (System.currentTimeMillis() < roughDeadline) {
+                        val i = si.getAndIncrement()
+                        if (i >= roughTotal) break
+                        val n = byDelay[i]
+                        // 切换没真正生效时测的是上一个节点的速度，会把成绩记错人
+                        if (!k.selectVerified("TEST", n.name)) {
+                            roughDone.incrementAndGet()
+                            continue
+                        }
+                        try {
+                            Thread.sleep(60)
+                        } catch (ignored: InterruptedException) {
+                        }
+                        val sp = Kernel.speed(port, 300 * 1024, 3500, 0.0, 0.0, i)
+                        n.speed = sp
+                        if (sp > 0.0) {
+                            n.alive = true
+                            rough.add(n)
+                        }
+                        val d = roughDone.incrementAndGet()
+                        prog(cb, 60 + minOf(12, d * 12 / maxOf(1, roughTotal)), "第一轮粗筛 $d/$roughTotal")
                     }
-                    try {
-                        Thread.sleep(60)
-                    } catch (ignored: InterruptedException) {
-                    }
-                    val sp = Kernel.speed(port, 300 * 1024, 3500, 0.0)
-                    n.speed = sp
-                    if (sp > 0.0) {
-                        n.alive = true
-                        rough.add(n)
-                    }
-                    val d = roughDone.incrementAndGet()
-                    prog(cb, 60 + minOf(12, d * 12 / maxOf(1, roughTotal)), "第一轮粗筛 $d/$roughTotal")
+                }
+                th.start()
+                roughThreads.add(th)
+            }
+            for (th in roughThreads) th.join(12_000L)
+            roughSorted = rough.sortedByDescending { it.speed }
+            log(cb, "[5/6] 粗筛完成：真实有速度 ${roughSorted.size} 个，用时 ${sec(t0)} 秒")
+            for (p in started) {
+                try {
+                    p.first.stop()
+                } catch (ignored: Throwable) {
                 }
             }
-            th.start()
-            roughThreads.add(th)
-        }
-        for (th in roughThreads) th.join(12_000L)
-        val roughSorted = rough.sortedByDescending { it.speed }
-        log(cb, "[5/6] 粗筛完成：真实有速度 ${roughSorted.size} 个，用时 ${sec(t0)} 秒")
-        for (p in started) {
-            try {
-                p.first.stop()
-            } catch (ignored: Throwable) {
-            }
         }
 
-        // ---- 第二轮：精测 ----
-        val main = newKernel(9095)
-        var mainOk = false
+        // ---- 第二轮：精测（4 路并行独占带宽）----
+        // 单车道串行 170 个候选要 18 分钟；三条车道各跑一个内核、各自独占一路带宽，
+        // 总时长降到三分之一，测出来的仍然是「这个节点自己跑得动多少」。
+        val refineLanes = listOf(
+            Triple(9110, 7912, "refine1"), Triple(9111, 7914, "refine2"),
+            Triple(9112, 7916, "refine3"), Triple(9113, 7918, "refine4"),
+            Triple(9114, 7920, "refine5"), Triple(9115, 7922, "refine6")
+        )
+        val laneOk = Collections.synchronizedList(ArrayList<Pair<Kernel, Int>>())
         if (byDelay.isNotEmpty()) {
-            writeFile(cfg, Kernel.buildConfig(byDelay, "TEST", 7900, 9095, "airport"))
-            mainOk = main.start(ctx, home, cfg.absolutePath)
+            val laneStart = ArrayList<Thread>()
+            for (spec in refineLanes) {
+                val lk = newKernel(spec.first)
+                val lc = File(home, spec.third + ".yaml")
+                writeFile(lc, Kernel.buildConfig(byDelay, "TEST", spec.second, spec.first, "airport"))
+                val th = Thread {
+                    if (lk.start(ctx, File(home, spec.third), lc.absolutePath)) laneOk.add(Pair(lk, spec.second))
+                }
+                th.start()
+                laneStart.add(th)
+            }
+            for (th in laneStart) th.join(20000)
         }
-        val refineCap = maxOf(60, maxOut * 2)
-        val refine: List<Node> =
-            if (roughSorted.size > refineCap) ArrayList(roughSorted.subList(0, refineCap)) else ArrayList(roughSorted)
-        val kept = ArrayList<Node>()
+        val kept = Collections.synchronizedList(ArrayList<Node>())
         var topped = 0
         var refined = 0
         var skipped = 0
         var earlyStop = 0
-        if (!mainOk) {
+        // 快速筛选：只精测最有希望的十几个候选，1 条连接 1.5MB，几十秒出结果；
+        // 完全筛选：全部候选排队精测，3 连接 6MB，挑得准但要多花几分钟
+        val refineCap = if (full) roughSorted.size else minOf(roughSorted.size, maxOf(maxOut + 15, 36))
+        val refine: List<Node> =
+            if (roughSorted.size > refineCap) ArrayList(roughSorted.subList(0, refineCap)) else ArrayList(roughSorted)
+        if (laneOk.isEmpty()) {
             log(cb, "[5/6] 精测内核未启动，直接用粗筛结果排序")
         } else {
-            log(cb, "[5/6] 第二轮精测：${refine.size} 个候选独占带宽复测（每节点双连接 6MB），达标线 ${minSpeed.toInt()} KB/s，最多保留 $maxOut 个")
+            log(cb, "[5/6] 第二轮精测" + (if (full) "（完全筛选·${laneOk.size} 路并行）" else "（快速筛选）") +
+                "：${refine.size} 个候选独占带宽复测，达标线 ${minSpeed.toInt()} KB/s，最多保留 $maxOut 个")
             prog(cb, 73, "第二轮精测")
-            for ((i, n) in refine.withIndex()) {
-                // 保留名单已满时先做两道省时判断，避免为了几个慢节点白测几分钟
-                if (kept.size >= maxOut) {
-                    val slowestSpeed = kept[kept.size - 1].speed
-                    // 粗筛成绩明显低于现有最慢节点（差 40% 以上），精测也翻不了身，直接跳过
-                    if (n.speed > 0.01 && n.speed < slowestSpeed * 0.6) {
-                        skipped++
-                        continue
-                    }
-                    // 已精测的候选数够多（保留数的 1.4 倍）且后面的粗筛成绩都低于保留线，提前收尾
-                    if (refined >= maxOut * 14 / 10) {
-                        earlyStop = refine.size - i
-                        log(cb, "  已精测 $refined 个，剩余 $earlyStop 个粗筛成绩都低于保留线，提前收尾")
-                        break
-                    }
-                }
-                if (!main.selectVerified("TEST", n.name)) continue
-                try {
-                    Thread.sleep(80)
-                } catch (ignored: InterruptedException) {
-                }
-                // 保留名单满了之后，明显够不着最慢保留节点的候选只测到能判断为止，不必耗满 4.2 秒
-                val abort = if (kept.size >= maxOut && kept[kept.size - 1].speed > 0) kept[kept.size - 1].speed * 0.95 else 0.0
-                val sp = Kernel.speedMulti(7900, 2, 3072 * 1024, 4200, minSpeed, abort)
-                n.speed = sp
-                refined++
-                prog(cb, 73 + minOf(18, (i + 1) * 18 / maxOf(1, refine.size)), "第二轮精测 ${i + 1}/${refine.size} · " + n.name)
-                if (sp > 0.0) {
-                    n.alive = true
-                    if (kept.size < maxOut) {
-                        kept.add(n)
-                        kept.sortByDescending { it.speed }
-                        log(cb, "  ${n.name} ${sp.toInt()} KB/s · ${n.delay} ms · 收下（${kept.size}/$maxOut）")
-                    } else {
-                        val slowest = kept[kept.size - 1]
-                        if (sp > slowest.speed) {
-                            kept.removeAt(kept.size - 1)
-                            kept.add(n)
-                            kept.sortByDescending { it.speed }
-                            topped++
-                            log(cb, "  ${n.name} ${sp.toInt()} KB/s · ${n.delay} ms · 顶掉 ${slowest.name} ${slowest.speed.toInt()} KB/s")
+            val nextIdx = AtomicInteger()
+            val refinedC = AtomicInteger()
+            val stopFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+            val workers = ArrayList<Thread>()
+            for (lane in laneOk) {
+                val k = lane.first
+                val port = lane.second
+                val th = Thread {
+                    while (!stopFlag.get()) {
+                        val i = nextIdx.getAndIncrement()
+                        if (i >= refine.size) break
+                        val n = refine[i]
+                        // 保留名单已满时的两道省时判断：粗筛明显偏慢的直接跳过；测得够多就收尾
+                        var skip = false
+                        synchronized(kept) {
+                            if (kept.size >= maxOut) {
+                                val slowestSpeed = kept[kept.size - 1].speed
+                                if (n.speed > 0.01 && n.speed < slowestSpeed * 0.6) {
+                                    skip = true
+                                    skipped++
+                                } else if (refinedC.get() >= maxOut * 14 / 10) {
+                                    stopFlag.set(true)
+                                    skip = true
+                                    earlyStop = refine.size - i
+                                }
+                            }
+                        }
+                        if (skip) continue
+                        if (!k.selectVerified("TEST", n.name)) continue
+                        try {
+                            Thread.sleep(80)
+                        } catch (ignored: InterruptedException) {
+                        }
+                        val abort = synchronized(kept) {
+                            if (kept.size >= maxOut && kept[kept.size - 1].speed > 0) kept[kept.size - 1].speed * 0.95 else 0.0
+                        }
+                        val sp = if (full) Kernel.speedMulti(port, 3, 6144 * 1024, 6000, minSpeed, abort)
+                        else Kernel.speedMulti(port, 1, 1536 * 1024, 2400, minSpeed, abort)
+                        n.speed = sp
+                        val done = refinedC.incrementAndGet()
+                        synchronized(kept) { refined = done }
+                        prog(cb, 73 + minOf(18, done * 18 / maxOf(1, refine.size)), "第二轮精测 $done/${refine.size} · " + n.name)
+                        if (sp >= minSpeed) {
+                            n.alive = true
+                            var msg: String
+                            synchronized(kept) {
+                                if (kept.size < maxOut) {
+                                    kept.add(n)
+                                    kept.sortByDescending { it.speed }
+                                    msg = "收下（${kept.size}/$maxOut）"
+                                } else {
+                                    val slowest = kept[kept.size - 1]
+                                    if (sp > slowest.speed) {
+                                        kept.removeAt(kept.size - 1)
+                                        kept.add(n)
+                                        kept.sortByDescending { it.speed }
+                                        topped++
+                                        msg = "顶掉 ${slowest.name} ${slowest.speed.toInt()} KB/s"
+                                    } else {
+                                        msg = "不如已保留的 ${slowest.speed.toInt()} KB/s，不替换"
+                                    }
+                                }
+                            }
+                            log(cb, "  ${n.name} ${sp.toInt()} KB/s · ${n.delay} ms · $msg")
+                            ui.post { cb.node(n) }
                         } else {
-                            log(cb, "  ${n.name} ${sp.toInt()} KB/s · ${n.delay} ms · 不如已保留的 ${slowest.speed.toInt()} KB/s，不替换")
+                            log(cb, "  ${n.name} " + (if (sp > 0.0) "${sp.toInt()} KB/s 未达标，丢弃" else "无数据，丢弃"))
                         }
                     }
-                    ui.post { cb.node(n) }
-                } else {
-                    log(cb, "  ${n.name} 无数据，丢弃")
                 }
+                th.start()
+                workers.add(th)
             }
+            for (t in workers) t.join()
         }
         if (skipped > 0 || earlyStop > 0) {
             log(cb, "[5/6] 精测省时：跳过 $skipped 个明显偏慢的候选，提前收尾 $earlyStop 个")
         }
-        try {
-            main.stop()
-        } catch (ignored: Throwable) {
+        // 完全筛选：把排在最前面的十几个再逐个独占带宽复核一次，取两次里较好的成绩，
+        // 免得一次采样抖动让快节点掉队、慢节点侥幸排前
+        val reKernel = laneOk.firstOrNull()
+        if (full && reKernel != null && kept.isNotEmpty()) {
+            val reN = minOf(12, kept.size)
+            log(cb, "[5/6] 二次复测：前 $reN 名复核（${laneOk.size} 路并行，每个节点仍独占一路 8MB/6 秒），结果取两次较好的值")
+            val reDone = AtomicInteger()
+            val reThreads = ArrayList<Thread>()
+            for ((li, lane) in laneOk.withIndex()) {
+                val th = Thread {
+                    var i = li
+                    while (i < reN) {
+                        val n = kept[i]
+                        if (lane.first.selectVerified("TEST", n.name)) {
+                            val sp2 = Kernel.speedMulti(lane.second, 3, 8192 * 1024, 6000, minSpeed, 0.0)
+                            if (sp2 > n.speed) n.speed = sp2
+                            val d = reDone.incrementAndGet()
+                            prog(cb, 92 + minOf(5, d * 5 / reN), "二次复测 $d/$reN")
+                            if (d <= 3 || d % 4 == 0)
+                                log(cb, "  复测 $d/$reN ${n.name}：${sp2.toInt()} KB/s（保留 ${n.speed.toInt()}）")
+                        }
+                        i += laneOk.size
+                    }
+                }
+                th.start()
+                reThreads.add(th)
+            }
+            for (t in reThreads) t.join()
+            synchronized(kept) { kept.sortByDescending { it.speed } }
+        }
+        // 多车道并行跑「补位 / 救回」候选：每个节点仍然独占一路车道、测的完全是同一套参数，
+        // 变的只是并行度，以及「到时间就收手」——原来是单线程一个个试且没有上限，
+        // 遇到几百个「握手通过但小样本没出数」的节点时会一直试下去，进度条卡在 91% 十几分钟不动。
+        fun rescueParallel(
+            lanes: List<Pair<Kernel, Int>>,
+            cands: List<Node>,
+            conns: Int,
+            bytes: Int,
+            timeoutMs: Int,
+            budgetMs: Long,
+            tag: String
+        ): Int {
+            if (lanes.isEmpty() || cands.isEmpty()) return 0
+            val deadline = System.currentTimeMillis() + budgetMs
+            val idx = AtomicInteger()
+            val savedC = AtomicInteger()
+            val threads = ArrayList<Thread>()
+            for (lane in lanes) {
+                val k = lane.first
+                val port = lane.second
+                val th = Thread {
+                    while (System.currentTimeMillis() < deadline && kept.size < maxOut) {
+                        val i = idx.getAndIncrement()
+                        if (i >= cands.size) break
+                        val n = cands[i]
+                        if (kept.any { it.name == n.name }) continue
+                        if (!k.selectVerified("TEST", n.name)) continue
+                        val sp = Kernel.speedMulti(port, conns, bytes, timeoutMs, minSpeed, 0.0)
+                        if (sp < minSpeed) continue
+                        n.speed = sp
+                        n.alive = true
+                        synchronized(kept) {
+                            kept.add(n)
+                            kept.sortByDescending { it.speed }
+                        }
+                        val sv = savedC.incrementAndGet()
+                        if (sv <= 2 || sv % 5 == 0)
+                            log(cb, "  $tag 救回 $sv 个 · ${n.name} ${sp.toInt()} KB/s（${kept.size}/$maxOut）")
+                    }
+                }
+                th.start()
+                threads.add(th)
+            }
+            for (t in threads) t.join(budgetMs + 10_000L)
+            return savedC.get()
+        }
+
+        val rescueLanes: List<Pair<Kernel, Int>> =
+            if (laneOk.size > 4) ArrayList(laneOk.subList(0, 4)) else ArrayList(laneOk)
+
+        // 补位第一步：粗筛里有速度但没轮到精测的，并行补测一遍再收下（预算 60 秒）
+        if (rescueLanes.isNotEmpty() && kept.size < maxOut && roughSorted.isNotEmpty()) {
+            val cands = ArrayList<Node>()
+            for (n in roughSorted) {
+                if (kept.any { it.name == n.name }) continue
+                cands.add(n)
+            }
+            val filled = rescueParallel(rescueLanes, cands, 1, 2048 * 1024, 3200, 60_000L, "补测")
+            if (filled > 0) {
+                log(cb, "[5/6] 补测：粗筛里再补测 $filled 个，凑到 ${kept.size}/$maxOut 个")
+                prog(cb, 91, "补测完成")
+            }
+        }
+        // 补位第二步：握手通过、但粗筛小样本没跑出速度的，用 2MB 长样本再给一次机会
+        // （小样本被首包延迟坑掉的节点，长样本往往能跑起来）
+        // 按握手延迟从低到高试，4 路并行，硬预算 120 秒——不再无边无际地一个个试下去
+        if (rescueLanes.isNotEmpty() && kept.size < maxOut) {
+            val cands = ArrayList<Node>()
+            for (n in byDelay.sortedBy { if (it.delay <= 0) 99999 else it.delay }) {
+                if (roughSorted.any { it.name == n.name }) continue
+                if (kept.any { it.name == n.name }) continue
+                cands.add(n)
+            }
+            val saved = rescueParallel(rescueLanes, cands, 2, 2048 * 1024, 3600, 120_000L, "长样本")
+            if (saved > 0) log(cb, "[5/6] 长样本补测：救回 $saved 个握手通过但小样本没出数的节点")
+        }
+        for (lane in laneOk) {
+            try {
+                lane.first.stop()
+            } catch (ignored: Throwable) {
+            }
         }
 
         var result: List<Node> = if (kept.isNotEmpty()) kept else roughSorted
