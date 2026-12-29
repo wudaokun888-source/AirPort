@@ -103,20 +103,22 @@ object Prefs {
         java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
 
     fun freeUsed(c: Context): Int {
-        val p = sp(c)
-        if (p.getString("free_day", "") != today()) return 0
-        return p.getInt("free_used", 0)
+        if (Vault.tampered || !Vault.clockOk(c)) return 0
+        if (Vault.getString(c, "free_day", "") != today()) return 0
+        return Vault.getInt(c, "free_used", 0)
     }
 
     fun addFreeUsed(c: Context) {
-        val p = sp(c)
-        val used = if (p.getString("free_day", "") == today()) p.getInt("free_used", 0) else 0
-        p.edit().putString("free_day", today()).putInt("free_used", used + 1).apply()
+        if (Vault.tampered || !Vault.clockOk(c)) return
+        val used = if (Vault.getString(c, "free_day", "") == today()) Vault.getInt(c, "free_used", 0) else 0
+        Vault.putString(c, "free_day", today())
+        Vault.putInt(c, "free_used", used + 1)
     }
 
     /** 清零当天的试用次数（作者自用维护） */
     fun resetFreeUsed(c: Context) {
-        sp(c).edit().putString("free_day", today()).putInt("free_used", 0).apply()
+        Vault.putString(c, "free_day", today())
+        Vault.putInt(c, "free_used", 0)
     }
 
     /** 客服消息已读到哪个时间点（毫秒），比它新的作者消息才算未读 */
@@ -132,15 +134,19 @@ object Prefs {
     fun setChatNotifyAt(c: Context, v: Long) = sp(c).edit().putLong("chat_notify_at", v).apply()
 
     /** 免费版单次 30 分钟的计时起点（持久化，避免杀进程重连就重新计时） */
-    fun freeStart(c: Context) = sp(c).getLong("free_start", 0L)
-    fun setFreeStart(c: Context, v: Long) = sp(c).edit().putLong("free_start", v).apply()
+    fun freeStart(c: Context) = Vault.getLong(c, "free_start", 0L)
+    fun setFreeStart(c: Context, v: Long) = Vault.putLong(c, "free_start", v)
 
     // 免费版单次 30 分钟到期标记（服务到期置位，UI 读取后清掉）
-    fun freeExpired(c: Context) = sp(c).getBoolean("free_expired", false)
-    fun setFreeExpired(c: Context, v: Boolean) = sp(c).edit().putBoolean("free_expired", v).apply()
+    fun freeExpired(c: Context) = Vault.getBool(c, "free_expired", false)
+    fun setFreeExpired(c: Context, v: Boolean) = Vault.putBool(c, "free_expired", v)
 
-    fun proUntil(c: Context) = sp(c).getLong("pro_until", 0L)
-    fun setProUntil(c: Context, v: Long) = sp(c).edit().putLong("pro_until", v).apply()
+    /** 到期时间放在加密仓里：改 XML、拷存档、回拨时间都会被判无效 */
+    fun proUntil(c: Context): Long {
+        if (Vault.tampered || !Vault.clockOk(c)) return 0L
+        return Vault.getLong(c, "pro_until", 0L)
+    }
+    fun setProUntil(c: Context, v: Long) = Vault.putLong(c, "pro_until", v)
 
     fun isPro(c: Context): Boolean = proUntil(c) > System.currentTimeMillis()
 
@@ -150,8 +156,8 @@ object Prefs {
     // ---- 会员撤销 ----
     fun revokeSeen(c: Context) = sp(c).getLong("revoke_seen", 0L)
     /** 被作者收回的时间（0 表示未收回），用于让激活码彻底失效 */
-    fun revokedAt(c: Context) = sp(c).getLong("revoked_at", 0L)
-    fun setRevokedAt(c: Context, v: Long) = sp(c).edit().putLong("revoked_at", v).apply()
+    fun revokedAt(c: Context) = Vault.getLong(c, "revoked_at", 0L)
+    fun setRevokedAt(c: Context, v: Long) = Vault.putLong(c, "revoked_at", v)
     fun setRevokeSeen(c: Context, v: Long) = sp(c).edit().putLong("revoke_seen", v).apply()
 
     /** 撤销检查用到的下行游标（服务器时间·秒） */
