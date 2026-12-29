@@ -151,6 +151,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     // ---------------- 主题色 ----------------
     // ---- 对齐 iOS HIG 系统语义色（浅色 / 深色两套） ----
+    private val TAG_CHAT_ALERT = "chatAlertBar"
     private val BG: Int get() = if (Theme.dark) 0xFF000000.toInt() else 0xFFF2F2F7.toInt()        // systemGroupedBackground
     private val CARD: Int get() = if (Theme.dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()      // secondarySystemGroupedBackground
     private val CARD2: Int get() = if (Theme.dark) 0xFF3A3A3C.toInt() else 0xFFE5E5EA.toInt()     // systemGray5（填充灰）
@@ -160,6 +161,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private val GREEN: Int get() = if (Theme.dark) 0xFF30D158.toInt() else 0xFF34C759.toInt()     // systemGreen
     private val RED: Int get() = if (Theme.dark) 0xFFFF453A.toInt() else 0xFFFF3B30.toInt()       // systemRed
     private val ORANGE: Int get() = if (Theme.dark) 0xFFFF9F0A.toInt() else 0xFFFF9500.toInt()    // systemOrange
+    private val WARN: Int get() = if (Theme.dark) 0xFFFF9F0A.toInt() else 0xFFC93400.toInt()      // systemOrange/深橙
     private val LINE: Int get() = if (Theme.dark) 0xFF38383A.toInt() else 0xFFC6C6C8.toInt()      // separator
     private val NAVBG: Int get() = if (Theme.dark) 0xFF1C1C1E.toInt() else 0xFFF9F9F9.toInt()     // barBackground
     private val LOGBG: Int get() = if (Theme.dark) 0xFF1C1C1E.toInt() else 0xFFF2F2F7.toInt()
@@ -215,10 +217,27 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             } catch (ignored: Exception) {
             }
         }
+        // 后台消息守卫：App 不在前台时，作者回复也能弹通知、并留下未读红点
+        ChatWatch.start(this)
+        if (intent?.getBooleanExtra("openChat", false) == true) {
+            intent.removeExtra("openChat")
+            legalAccepted.let { if (it) openChat() }
+        }
+    }
+
+    /** 点通知进来时进程通常还活着，singleTask 走这里而不是 onCreate；不接就会只停在概览 */
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) setIntent(intent)
+        if (intent?.getBooleanExtra("openChat", false) == true) {
+            intent.removeExtra("openChat")
+            if (legalAccepted) ui.postDelayed({ openChat() }, 350L)
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        ChatWatch.appVisible = true
         pollAlive = true
         checkRevoke()
         ui.removeCallbacks(rvTick)
@@ -226,6 +245,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         runAutoTasks()
         syncKeepAwake()
         resumeInstallIfGranted()
+        checkWatchHealth()
         if (AirportService.active) {
             if (Prefs.floatSpeed(this) && NetFloat.canFloat(this) && !NetFloat.showing()) NetFloat.show(this)
         } else if (NetFloat.showing() && !inFloatPage) {
@@ -233,18 +253,64 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
     }
 
-    /** 商家端「撤销会员」指令：把本机会员清零 */
-    private fun applyRevoke(ts: Long) {
-        if (ts > 0L && ts <= Prefs.revokeSeen(this)) return
+    /**
+     * 后台消息自检：看守护进程最近一次拉取时间。
+     * 若 App 在后台待了很久而拉取记录没更新，说明系统把进程冻住了，
+     * 设置页就地给出「省电策略改为无限制」的可执行指引。
+     */
+    private fun checkWatchHealth() {
+        try {
+            val sp = getSharedPreferences("chatwatch", MODE_PRIVATE)
+            val last = sp.getLong("lastPoll", 0L)
+            if (last <= 0L) return
+            val gap = System.currentTimeMillis() - last
+            val bgAt = Prefs.watchLeaveAt(this)
+            val stayed = if (bgAt > 0L) System.currentTimeMillis() - bgAt else 0L
+            if (stayed > 3 * 60_000L && gap > 3 * 60_000L) Prefs.setWatchStalled(this, true)
+            if (gap < 60_000L) Prefs.setWatchStalled(this, false)
+        } catch (t: Throwable) {
+        }
+    }
+
+    private fun watchHealth(): Pair<Boolean, String> {
+        val stalled = Prefs.watchStalled(this)
+        val sp = getSharedPreferences("chatwatch", MODE_PRIVATE)
+        val last = sp.getLong("lastPoll", 0L)
+        val mins = if (last > 0L) (System.currentTimeMillis() - last) / 60_000L else -1L
+        val tail = when {
+            mins in 0..1 -> "刚刚同步过"
+            mins in 0..120 -> "最近一次同步 " + mins + " 分钟前"
+            else -> "尚未同步"
+        }
+        return if (stalled) Pair(false, "可能被系统限流 \u00b7 " + tail) else Pair(true, "正常 \u00b7 " + tail)
+    }
+
+    /** 从下行报文里取字段（授权/撤销都带作者签名） */
+    private fun sigField(text: String, k: String): String {
+        return try {
+            val s = text.trim()
+            if (!s.startsWith("{")) "" else org.json.JSONObject(s).optString(k, "")
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /** 商家端「撤销会员」指令：必须带作者签名，否则视为伪造并忽略 */
+    private fun applyRevoke(ts: Long, text: String) {
+        val dev = Prefs.deviceCode(this)
+        val st = sigField(text, "t").toLongOrNull() ?: 0L
+        if (!Sig.verifyRevoke(dev, st, sigField(text, "sg"))) {
+            android.util.Log.i("AirPort", "[sig] 撤销报文未通过验签，已忽略")
+            return
+        }
+        if (st <= Prefs.revokeSeen(this)) return
         val wasPro = Prefs.isPro(this)
         Prefs.setProUntil(this, 0L)
-        if (ts > 0L) {
-            Prefs.setRevokeSeen(this, ts)
-            // 记死撤销时间：激活码从此对本机永久失效，重装后只要联网也会重新落黑
-            Prefs.setRevokedAt(this, ts)
-        }
+        Prefs.setRevokeSeen(this, st)
+        // 记死撤销时间：授权从此对本机失效，重装后只要联网也会重新落黑
+        Prefs.setRevokedAt(this, st)
         if (!wasPro) return
-        toast("会员授权已被作者撤销，激活码已失效")
+        toast("会员授权已被作者撤销")
         try {
             refreshOverview()
             if (!subOpen) switchPage(page)
@@ -252,20 +318,18 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
     }
 
-    /** 作者恢复开通：解除撤销标记，可顺手带上新激活码直接开通 */
+    /** 作者恢复开通：解除撤销标记，真正的开通以随后到达的签名授权为准 */
     private fun applyRestore(ts: Long, text: String) {
-        if (ts > 0L && ts <= Prefs.revokeSeen(this)) return
-        if (ts > 0L) Prefs.setRevokeSeen(this, ts)
-        Prefs.setRevokedAt(this, 0L)
-        val c = text.trim()
-        // 作者恢复时会带上本机激活码，直接重开会员
-        val until = if (c.length >= 8) Pay.verify(Prefs.deviceCode(this), c) else 0L
-        if (until > 0L) {
-            Prefs.setProUntil(this, until)
-            toast("作者已恢复本机会员授权")
-        } else {
-            toast("作者已解除撤销，可重新输入激活码")
+        val dev = Prefs.deviceCode(this)
+        val st = sigField(text, "t").toLongOrNull() ?: 0L
+        if (!Sig.verifyRestore(dev, st, sigField(text, "sg"))) {
+            android.util.Log.i("AirPort", "[sig] 恢复报文未通过验签，已忽略")
+            return
         }
+        if (st <= Prefs.revokeSeen(this)) return
+        Prefs.setRevokeSeen(this, st)
+        Prefs.setRevokedAt(this, 0L)
+        toast("作者已解除撤销，正在为你开通会员…")
         try {
             refreshOverview()
             if (!subOpen) switchPage(page)
@@ -273,15 +337,22 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
     }
 
-    /** 作者「确认收款 · 直接开通」：把会员期直接落到本机，不需要激活码 */
+    /** 作者「确认收款 · 直接开通」：只认作者私钥签名的授权，明文一律不认 */
     private fun applyGrant(text: String) {
         val jo = try {
             if (text.trim().startsWith("{")) org.json.JSONObject(text.trim()) else null
         } catch (e: Exception) {
             null
-        }
-        val until = jo?.optLong("u", 0L) ?: text.trim().toLongOrNull() ?: 0L
+        } ?: return
+        val until = jo.optLong("u", 0L)
         if (until <= 0L) return
+        val plan = jo.optString("p", "")
+        val t = jo.optLong("t", 0L)
+        val dev = Prefs.deviceCode(this)
+        if (!Sig.verifyGrant(dev, plan, until, t, jo.optString("sg", ""))) {
+            android.util.Log.i("AirPort", "[sig] 授权报文未通过验签，已忽略")
+            return
+        }
         if (until < Pay.LIFETIME && until <= System.currentTimeMillis()) return
         Prefs.setRevokedAt(this, 0L)
         val had = Prefs.proUntil(this)
@@ -293,6 +364,11 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             if (!subOpen) switchPage(page)
         } catch (ignored: Throwable) {
         }
+    }
+
+    /** 提交激活申请后立刻盯一次下行，作者开通后几秒内自动变会员 */
+    private fun startGrantWatch() {
+        checkRevoke()
     }
 
     private val rvBusy = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -326,7 +402,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 }.sortedBy { it.time }
                 if (evs.isNotEmpty()) ui.post {
                     for (e in evs) when (e.kind) {
-                        Wire.KIND_REVOKE -> applyRevoke(e.time)
+                        Wire.KIND_REVOKE -> applyRevoke(e.time, e.text)
                         Wire.KIND_RESTORE -> applyRestore(e.time, e.text)
                         Wire.KIND_GRANT -> applyGrant(e.text)
                     }
@@ -344,6 +420,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         Prefs.setChatUnread(this, true)
         // 正在看设置目录时，把「联系客服」那一行的红点就地补上（不重建整页，避免列表跳回顶部）
         if (page == 3) serviceDot?.visibility = View.VISIBLE
+        // 停在概览页时，把首屏提醒条补到最上面（只插一条，不整页重建）
+        if (page == 0) ui.post { overviewAlertUp() }
         val now = System.currentTimeMillis()
         if (now - Prefs.chatNotifyAt(this) < 60_000L) return
         Prefs.setChatNotifyAt(this, now)
@@ -376,6 +454,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     }
 
     override fun onPause() {
+        Prefs.setWatchLeaveAt(this, System.currentTimeMillis())
+        ChatWatch.appVisible = false
         pollAlive = false
         ui.removeCallbacks(rvTick)
         super.onPause()
@@ -854,11 +934,58 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     // ---------------- 概览 ----------------
 
+    /** 概览首屏的「客服有新消息」提醒条：一次性构建，页面初始渲染和后台补插都用它 */
+    private fun chatAlertBar(): View {
+        val alert = LinearLayout(this)
+        alert.orientation = LinearLayout.HORIZONTAL
+        alert.gravity = Gravity.CENTER_VERTICAL
+        alert.background = bg(CARD, 14f)
+        alert.setPadding(dp(14f), dp(13f), dp(12f), dp(13f))
+        alert.minimumHeight = dp(56f)
+        alert.tag = TAG_CHAT_ALERT
+        val dot = View(this)
+        dot.background = bg(0xFFE5484D.toInt(), 4f)
+        alert.addView(dot, LinearLayout.LayoutParams(dp(8f), dp(8f)))
+        val txt = LinearLayout(this)
+        txt.orientation = LinearLayout.VERTICAL
+        val t1 = tv("客服有新消息", 15, TXT, true)
+        val t2 = tv("点这里查看作者回复", 12, SUB)
+        t2.setPadding(0, dp(3f), 0, 0)
+        txt.addView(t1)
+        txt.addView(t2)
+        val tlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        tlp.leftMargin = dp(10f)
+        alert.addView(txt, tlp)
+        alert.addView(tv("\u203a", 18, SUB, true))
+        alert.setOnClickListener { openChat() }
+        pressable(alert)
+        return alert
+    }
+
+    private fun alertLp(): LinearLayout.LayoutParams {
+        val alp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        alp.bottomMargin = dp(10f)
+        return alp
+    }
+
+    /** 已经在概览页时收到新消息：把提醒条直接插到首屏顶部，不整页重建、不跳位置 */
+    private fun overviewAlertUp() {
+        if (page != 0) return
+        val col = content?.getChildAt(0) as? LinearLayout ?: return
+        if (col.findViewWithTag<View>(TAG_CHAT_ALERT) != null) return
+        col.addView(chatAlertBar(), 0, alertLp())
+    }
+
     private fun pageOverview(): View {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         // 概览页不再显示「概览」大标题：首屏直接给状态主卡，少一行字更清爽
         col.setPadding(dp(16f), dp(10f), dp(16f), dp(16f))
+
+        // 首页消息提醒：客服有未读时，概览首屏第一条就是它，点一下直达对话
+        if (Prefs.chatUnread(this)) col.addView(chatAlertBar(), alertLp())
+
 
         // 主卡：左边是状态 + 当前节点，右边直接挂「连接时长 / 累计下行 / 累计上行」，
         // 原来单独一块的统计卡挪进来，首屏少一块卡片，节点和用量一眼同屏
@@ -2967,6 +3094,19 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             else -> {
                 val c4 = LinearLayout(this)
                 c4.orientation = LinearLayout.VERTICAL
+                // 后台消息通道状态：被系统限流时就地给动作，而不是等用户发现收不到消息
+                val wh = watchHealth()
+                val watchRow = entry("后台消息提醒", wh.second) { openAppDetail() }
+                watchRow.sub?.setTextColor(if (wh.first) GREEN else WARN)
+                c4.addView(gap(watchRow.root, 2f))
+                if (!wh.first) {
+                    val tip = tv(
+                        "打开下面「自启动 / 省电策略」，把省电策略改为「无限制」，后台才会实时收到作者回复。",
+                        11, SUB
+                    )
+                    tip.setPadding(dp(16f), dp(2f), dp(16f), dp(10f))
+                    c4.addView(tip)
+                }
                 var permSub: TextView? = null
                 val permRow = entry("通知权限", notifSummary()) {
                     requestRuntimePerms()
@@ -4456,7 +4596,14 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             val lab = tv("会员已撤销", 11, RED, true)
             box.addView(lab)
         }
-        val show = if (m.kind == Wire.KIND_GRANT) {
+        val show = if (m.kind == Wire.KIND_REVOKE || m.kind == Wire.KIND_RESTORE) {
+            val jo = try {
+                if (m.text.trim().startsWith("{")) org.json.JSONObject(m.text.trim()) else null
+            } catch (e: Exception) {
+                null
+            }
+            jo?.optString("m", "").orEmpty().ifEmpty { m.text }
+        } else if (m.kind == Wire.KIND_GRANT) {
             val jo = try {
                 if (m.text.trim().startsWith("{")) org.json.JSONObject(m.text.trim()) else null
             } catch (e: Exception) {
@@ -4509,7 +4656,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         if (chatMsgs.any { it.id == m.id }) return
         // ntfy 偶尔会把同一条重投一次（id 不同、内容相同），5 秒内的同向同文只留一条
         if (chatMsgs.any { it.from == m.from && it.text == m.text && Math.abs(it.time - m.time) < 5000 }) return
-        if (m.kind == Wire.KIND_REVOKE) applyRevoke(m.time)
+        if (m.kind == Wire.KIND_REVOKE) applyRevoke(m.time, m.text)
         if (m.kind == Wire.KIND_RESTORE) applyRestore(m.time, m.text)
         if (m.kind == Wire.KIND_GRANT) applyGrant(m.text)
         chatMsgs.add(m)
@@ -4932,66 +5079,31 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
                 toast("请输入 16 位激活码")
                 return
             }
-            val until = Pay.verify(code, c)
-            if (until <= 0L) {
-                toast("激活码无效，请核对设备码是否一致")
-                return
-            }
-            if (until < Pay.LIFETIME && until <= System.currentTimeMillis()) {
-                toast("这个激活码已过期（到期 " + Pay.fmtDate(until) + "）")
-                return
-            }
-            // 被作者收回的设备：激活码永久失效，必须由作者先恢复
+            // 激活码不再能自己「算」出会员：客户端没有作者私钥，本地验码最多只是个格式检查。
+            // 这里只把码连同设备码提交给作者，会员由作者确认后签名下发。
             if (Prefs.revokedAt(this) > 0L) {
-                toast("该设备的授权已被作者收回，激活码已失效")
+                toast("该设备的授权已被作者收回，请联系作者")
                 return
             }
             if (busy) return
             busy = true
             act.isEnabled = false
-            act.text = "校验中…"
+            act.text = "提交中…"
+            val devNow = Prefs.deviceCode(this)
+            val model = android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
             Thread {
-                var blocked = 0L
-                try {
-                    // 联网复核撤销状态，防止清数据重装后重新激活
-                    val (msgs, _) = Wire.fetchFromSeller(code, 0)
-                    val ev = msgs.filter { it.kind == Wire.KIND_REVOKE || it.kind == Wire.KIND_RESTORE }
-                        .maxByOrNull { it.time }
-                    if (ev != null && ev.kind == Wire.KIND_REVOKE) blocked = ev.time
-                } catch (ignored: Throwable) {
-                }
+                val ok = Wire.sendToSeller(devNow, Wire.KIND_ACT, Pay.fmt(c), model)
                 ui.post {
                     busy = false
                     act.isEnabled = true
                     act.text = "激活会员"
-                    if (blocked > 0L) {
-                        Prefs.setRevokedAt(this, blocked)
-                        Prefs.setRevokeSeen(this, blocked)
-                        Prefs.setProUntil(this, 0L)
-                        toast("激活码已被作者收回，无法激活")
-                        refreshOverview()
-                        return@post
-                    }
-                    Prefs.setRevokedAt(this, 0L)
-                    Prefs.setProUntil(this, until)
-                    toast(
-                        if (until >= Pay.LIFETIME) "激活成功，已开通终身会员"
-                        else "激活成功，会员有效期至 " + Pay.fmtDate(until)
-                    )
-                    openMember()
-                    // 回执给作者：商家端收到 use 消息即自动记账 9.9；同一枚码只报一次
-                    val devCode = Prefs.deviceCode(this)
-                    val prettyCode = Pay.fmt(c)
-                    if (Prefs.usedKey(this) != devCode + "|" + prettyCode) {
-                        Thread {
-                            val m = android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
-                            val isLife = until >= Pay.LIFETIME
-                            val usePlan = if (isLife) "终身会员" else "年会员"
-                            val useAmt = if (isLife) "49.9" else "19.9"
-                            val ok = Wire.sendToSeller(devCode, Wire.KIND_USE, prettyCode, m,
-                                "{\"p\":\"" + usePlan + "\",\"a\":" + useAmt + "}")
-                            if (ok) ui.post { Prefs.setUsedKey(this@MainActivity, devCode + "|" + prettyCode) }
-                        }.start()
+                    if (ok) {
+                        toast("已提交给作者，确认收款后几秒内自动开通")
+                        codeInput.setText("")
+                        // 提交后立刻开始盯着下行，作者一开就自动变会员
+                        startGrantWatch()
+                    } else {
+                        toast("提交失败，请检查网络后重试")
                     }
                 }
             }.start()
@@ -5083,6 +5195,20 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             } catch (e2: Exception) {
                 toast("请到系统设置中允许后台运行")
             }
+        }
+    }
+
+    /** 直达本应用的系统详情页（里面有「省电策略」「自启动」「通知管理」） */
+    private fun openAppDetail() {
+        try {
+            startActivity(
+                Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:$packageName")
+                )
+            )
+        } catch (ignored: Exception) {
+            toast("请到系统设置 → 应用管理 → AirPort 里设置")
         }
     }
 

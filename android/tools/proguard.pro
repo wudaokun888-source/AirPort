@@ -4,6 +4,8 @@
 -keep class com.airport.client.ApkProvider { *; }
 -keep class com.airport.client.AirportService { *; }
 -keep class com.airport.client.FetchService { *; }
+-keep class com.airport.client.ChatWatch { *; }
+-keep class com.airport.client.ChatAlarm { *; }
 -keep class com.airport.client.FetchHub { *; }
 -keep class com.airport.client.FetchHub$* { *; }
 -keep class com.airport.client.Fetch$Cb { *; }

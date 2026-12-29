@@ -35,6 +35,8 @@ object Wire {
     const val KIND_RESTORE = "restore"
     /** 确认收款后直接开通会员：客户 App 收到即生效，不用激活码 */
     const val KIND_GRANT = "grant"
+    /** 客户提交激活码/申请开通（只是申请，会员必须作者签名下发） */
+    const val KIND_ACT = "act"
 
     data class Msg(
         val id: String, val time: Long, val kind: String, val device: String,
@@ -173,60 +175,172 @@ object Wire {
     }
 
     /** 商家端：拉取所有买家发来的消息（上行 topic，全设备汇总） */
+    /** 只读一个 host（轮询交替用，省 ntfy 按 IP 配额） */
+    fun fetchBuyerBoxOne(host: String, sinceSec: Long): Pair<List<Msg>, Long> {
+        var last = sinceSec
+        val out = ArrayList<Msg>()
+        val seen = HashSet<String>()
+    try {
+        val txt = http("GET", "$host/" + upTopic() + "/json?poll=1&since=" + sinceSec, null, 15000)
+        for (line in txt.split("\n")) {
+            val s = line.trim()
+            if (s.isEmpty()) continue
+            val o = try {
+                JSONObject(s)
+            } catch (e: Exception) {
+                continue
+            }
+            if (o.optString("event") != "message") continue
+            val time = o.optLong("time", 0L)
+            if (time > last) last = time
+            val raw = o.optString("message", "")
+            if (raw.isEmpty()) continue
+            // 正文 = "设备码|密文"
+            val cut = raw.indexOf('|')
+            if (cut <= 0) continue
+            val dev = raw.substring(0, cut).trim()
+            if (dev.isEmpty()) continue
+            val plain = open(dev, raw.substring(cut + 1))
+            val body = try {
+                JSONObject(plain)
+            } catch (e: Exception) {
+                continue
+            }
+            val kindName = body.optString("k", KIND_CHAT)
+            val text = body.optString("m", "")
+            val stamp = body.optLong("t", time)
+            if (!seen.add(dev + "|" + kindName + "|" + text + "|" + stamp)) continue
+            out.add(
+                Msg(
+                    o.optString("id", time.toString()),
+                    stamp,
+                    kindName,
+                    dev,
+                    text,
+                    body.optString("n", ""),
+                    body.optString("p", ""),
+                    body.optDouble("a", 0.0)
+                )
+            )
+        }
+    } catch (e: Exception) {
+    }
+        out.sortBy { it.time }
+        return Pair(out, last)
+    }
+
+    /** 两个镜像都读，按内容去重（老接口，保留给其它调用） */
     fun fetchBuyerBox(sinceSec: Long): Pair<List<Msg>, Long> {
         var last = sinceSec
         val out = ArrayList<Msg>()
-        // 客户端可能从 ntfy.sh 发，也可能退到 envs.net 发：两个都读，按内容去重，避免重复气泡
-        val seen = HashSet<String>()
-        for (host in UP_HOSTS) {
-        try {
-            val txt = http("GET", "$host/" + upTopic() + "/json?poll=1&since=" + sinceSec, null, 15000)
-            for (line in txt.split("\n")) {
-                val s = line.trim()
-                if (s.isEmpty()) continue
-                val o = try {
-                    JSONObject(s)
-                } catch (e: Exception) {
-                    continue
-                }
-                if (o.optString("event") != "message") continue
-                val time = o.optLong("time", 0L)
-                if (time > last) last = time
-                val raw = o.optString("message", "")
-                if (raw.isEmpty()) continue
-                // 正文 = "设备码|密文"
-                val cut = raw.indexOf('|')
-                if (cut <= 0) continue
-                val dev = raw.substring(0, cut).trim()
-                if (dev.isEmpty()) continue
-                val plain = open(dev, raw.substring(cut + 1))
-                val body = try {
-                    JSONObject(plain)
-                } catch (e: Exception) {
-                    continue
-                }
-                val kindName = body.optString("k", KIND_CHAT)
-                val text = body.optString("m", "")
-                val stamp = body.optLong("t", time)
-                if (!seen.add(dev + "|" + kindName + "|" + text + "|" + stamp)) continue
-                out.add(
-                    Msg(
-                        o.optString("id", time.toString()),
-                        stamp,
-                        kindName,
-                        dev,
-                        text,
-                        body.optString("n", ""),
-                        body.optString("p", ""),
-                        body.optDouble("a", 0.0)
-                    )
-                )
-            }
-        } catch (e: Exception) {
-        }
+        for (h in UP_HOSTS) {
+            val (l, n) = fetchBuyerBoxOne(h, sinceSec)
+            for (m in l) if (out.none { it.id == m.id }) out.add(m)
+            if (n > last) last = n
         }
         out.sortBy { it.time }
         return Pair(out, last)
+    }
+
+    fun hosts(): Array<String> = UP_HOSTS
+
+    /** 上行数据实际只落在 ntfy.sh，SSE 必须连它；连错镜像会静默收到 0 条 */
+    fun upPrimary(): String = UP_HOST
+
+    /**
+     * 商家端 SSE 长连接：一条连接收下所有客户的上行消息。
+     * ntfy 免费实例按 IP 限流（约 60 次/小时），15 秒轮询会把配额打满并连累客户端收不到消息，
+     * 所以主通道改成 SSE 常连，轮询只在 SSE 断开时兜底。
+     */
+    fun streamBuyerBox(
+        host: String,
+        alive: () -> Boolean,
+        onOpen: () -> Unit,
+        onMsg: (Msg) -> Unit
+    ) {
+        var c: HttpURLConnection? = null
+        try {
+            val u = URL(host + "/" + upTopic() + "/sse")
+            c = u.openConnection() as HttpURLConnection
+            c.connectTimeout = 15000
+            // ntfy 每 ~45s 发一次 keepalive；留 70s 空闲超时，连接静默（比如连到了没有数据的镜像）就断开重连
+            c.readTimeout = 70000
+            c.setRequestProperty("Accept", "text/event-stream")
+            c.setRequestProperty("Cache-Control", "no-cache")
+            if (c.responseCode != 200) throw RuntimeException("http " + c.responseCode)
+            onOpen()
+            c.inputStream.bufferedReader().use { br ->
+                while (alive()) {
+                    val line = br.readLine() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val s = line.substring(5).trim()
+                    if (s.isEmpty()) continue
+                    val o = try {
+                        JSONObject(s)
+                    } catch (e: Exception) {
+                        continue
+                    }
+                    if (o.optString("event") != "message") continue
+                    val time = o.optLong("time", 0L)
+                    val raw = o.optString("message", "")
+                    if (raw.isEmpty()) continue
+                    val cut = raw.indexOf('|')
+                    if (cut <= 0) continue
+                    val dev = raw.substring(0, cut).trim()
+                    if (dev.isEmpty()) continue
+                    val plain = open(dev, raw.substring(cut + 1))
+                    val body = try {
+                        JSONObject(plain)
+                    } catch (e: Exception) {
+                        continue
+                    }
+                    onMsg(
+                        Msg(
+                            o.optString("id", time.toString()),
+                            body.optLong("t", time),
+                            body.optString("k", KIND_CHAT),
+                            dev,
+                            body.optString("m", ""),
+                            body.optString("n", ""),
+                            body.optString("p", ""),
+                            body.optDouble("a", 0.0)
+                        )
+                    )
+                }
+            }
+        } finally {
+            try {
+                c?.disconnect()
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    /** 下行「直接开通」报文：带作者签名，客户端只认签名 */
+    fun grantBody(dev: String, plan: String, until: Long): String {
+        val t = System.currentTimeMillis()
+        return JSONObject()
+            .put("u", until).put("p", plan).put("t", t)
+            .put("sg", Crypto.sign(Crypto.grantCanonical(dev, plan, until, t)))
+            .toString()
+    }
+
+    /** 下行「撤销」报文：带作者签名，避免别人伪造撤销把客户踢下线 */
+    fun revokeBody(dev: String, text: String): String {
+        val t = System.currentTimeMillis()
+        return JSONObject()
+            .put("t", t).put("m", text)
+            .put("sg", Crypto.sign(Crypto.revokeCanonical(dev, t)))
+            .toString()
+    }
+
+    /** 下行「恢复开通」报文：带作者签名 */
+    fun restoreBody(dev: String, text: String): String {
+        val t = System.currentTimeMillis()
+        return JSONObject()
+            .put("t", t).put("m", text)
+            .put("sg", Crypto.sign(Crypto.restoreCanonical(dev, t)))
+            .toString()
     }
 
     /** 商家端：给某个设备回消息（下行 topic） */

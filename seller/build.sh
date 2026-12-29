@@ -17,6 +17,9 @@ B=build
 rm -rf $B/apk $B/classes $B/ktclasses $B/dex $B/gen $B/res.zip $B/base.apk
 mkdir -p $B/apk $B/classes $B/ktclasses $B/gen
 
+echo "== 0. 注入签名私钥（仓库外）=="
+./keygen.sh
+
 echo "== 1. 资源编译 =="
 $BT/aapt2 compile --dir $APP/res -o $B/res.zip
 
@@ -28,7 +31,7 @@ $BT/aapt2 link -o $B/base.apk \
   -A $APP/assets \
   --java $B/gen \
   --min-sdk-version 24 --target-sdk-version 35 \
-  --version-code 11 --version-name 1.5.5 \
+  --version-code 14 --version-name 1.5.8 \
   --auto-add-overlay
 
 echo "== 3. 编译 R.java =="

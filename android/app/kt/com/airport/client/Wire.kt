@@ -38,6 +38,8 @@ object Wire {
     const val KIND_GRANT = "grant"
     /** 本机激活成功回执：商家端收到即自动记一笔账 */
     const val KIND_USE = "use"
+    /** 客户提交激活码/申请开通：只是「请求」，会员由作者签名下发 */
+    const val KIND_ACT = "act"
 
     data class Msg(
         val id: String,
@@ -168,6 +170,70 @@ object Wire {
             else if (ch == '\uFFFD') bad++
         }
         return bad * 10 <= s.length
+    }
+
+    /** 解析 ntfy 的一行 JSON（/json 行或 /sse 的 data: 内容），解不出就返回 null */
+    fun parseLine(device: String, line: String): Msg? {
+        val s = line.trim()
+        if (s.isEmpty()) return null
+        val o = try {
+            JSONObject(s)
+        } catch (e: Exception) {
+            return null
+        }
+        if (o.optString("event") != "message") return null
+        val tSec = o.optLong("time", 0L)
+        val time = if (tSec in 1..100000000000L) tSec * 1000 else tSec
+        val raw = o.optString("message", "")
+        if (raw.isEmpty()) return null
+        val plain = open(device, raw).trim()
+        if (!plain.startsWith("{")) return null
+        val jo = try {
+            JSONObject(plain)
+        } catch (e: Exception) {
+            return null
+        }
+        val body = jo.optString("m", "")
+        if (body.isEmpty() || !readable(body)) return null
+        val mid = o.optString("id", time.toString())
+        return Msg(
+            mid,
+            time,
+            jo.optString("k", KIND_CHAT),
+            jo.optString("d", device),
+            body,
+            jo.optString("n", ""),
+            "author"
+        )
+    }
+
+    /**
+     * 实时订阅作者消息：ntfy 的 SSE 长连接，作者一发表这里立刻收到，
+     * 比定时轮询快很多。连接断了由调用方重连，退避几秒即可。
+     */
+    fun streamFromSeller(device: String, sinceSec: Long, alive: () -> Boolean, onMsg: (Msg) -> Unit) {
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL(DN_HOSTS[0] + "/" + dnTopic(device) + "/sse?since=" + sinceSec)
+            conn = url.openConnection() as HttpURLConnection
+            conn.connectTimeout = 15000
+            conn.readTimeout = 90000
+            conn.setRequestProperty("User-Agent", "AirPort/1.1")
+            val reader = conn.inputStream.bufferedReader()
+            while (alive()) {
+                val line = reader.readLine() ?: break
+                if (!line.startsWith("data:")) continue
+                val m = parseLine(device, line.substring(5)) ?: continue
+                onMsg(m)
+            }
+        } catch (t: Throwable) {
+            // 断线交给外层重连
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (ignored: Exception) {
+            }
+        }
     }
 
     /** 拉取作者回复（作者 → 客户），sinceSec 为服务器时间秒 */

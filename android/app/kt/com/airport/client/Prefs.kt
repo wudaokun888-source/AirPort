@@ -129,6 +129,14 @@ object Prefs {
     fun chatUnread(c: Context) = sp(c).getBoolean("chat_unread", false)
     fun setChatUnread(c: Context, v: Boolean) = sp(c).edit().putBoolean("chat_unread", v).apply()
 
+    /** App 退到后台的时刻：用于判断后台期间消息通道有没有被系统掐断 */
+    fun watchLeaveAt(c: Context) = sp(c).getLong("watch_leave_at", 0L)
+    fun setWatchLeaveAt(c: Context, v: Long) = sp(c).edit().putLong("watch_leave_at", v).apply()
+
+    /** 后台消息通道被系统限制过（拉取断档），设置页据此给出「省电策略无限制」指引 */
+    fun watchStalled(c: Context) = sp(c).getBoolean("watch_stalled", false)
+    fun setWatchStalled(c: Context, v: Boolean) = sp(c).edit().putBoolean("watch_stalled", v).apply()
+
     /** 上次弹「作者回复」通知的时间，同一分钟内只弹一次 */
     fun chatNotifyAt(c: Context) = sp(c).getLong("chat_notify_at", 0L)
     fun setChatNotifyAt(c: Context, v: Long) = sp(c).edit().putLong("chat_notify_at", v).apply()

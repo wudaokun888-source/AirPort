@@ -31,6 +31,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -92,7 +93,12 @@ class SellerActivity : Activity() {
     private var since: Long = 0L
     private val readMark = HashMap<String, Long>()
     private var polling = false
+    @Volatile private var streamOk = false
+    private var pollHost = 0
+    private var streaming = false
     private var started = false
+    /** 当前键盘高度（px），用于把输入条顶到键盘上方 */
+    private var imeH = 0
 
     private val prefs by lazy { getSharedPreferences("seller", Context.MODE_PRIVATE) }
 
@@ -108,7 +114,9 @@ class SellerActivity : Activity() {
 
     data class SMsg(
         val id: String, val time: Long, val kind: String,
-        val device: String, val text: String, val model: String, val from: String
+        val device: String, val text: String, val model: String, val from: String,
+        /** 付款消息里带的档位与金额：商家端据此认出用户买的是年会员还是终身 */
+        val plan: String = "", val amt: Double = 0.0
     )
 
     data class LItem(
@@ -135,7 +143,7 @@ class SellerActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
-    override fun onResume() { super.onResume(); started = true; poll() }
+    override fun onResume() { super.onResume(); started = true; streamLoop(); poll() }
     override fun onPause() { super.onPause(); started = false }
 
     // ================= 存储 =================
@@ -143,12 +151,16 @@ class SellerActivity : Activity() {
     private fun load() {
         msgs.clear(); ledger.clear()
         since = prefs.getLong("since", 0L)
+        // 旧版本曾把毫秒写进 since，读到异常大的值就回退到 2 小时前重拉
+        val nowSec = System.currentTimeMillis() / 1000
+        if (since <= 0 || since > nowSec + 60) since = nowSec - 7200
         try {
             val arr = JSONArray(prefs.getString("msgs", "[]"))
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 msgs.add(SMsg(o.optString("id"), o.optLong("t"), o.optString("k"),
-                    o.optString("d"), o.optString("m"), o.optString("n"), o.optString("f")))
+                    o.optString("d"), o.optString("m"), o.optString("n"), o.optString("f"),
+                    o.optString("p", ""), o.optDouble("a", 0.0)))
             }
         } catch (e: Exception) {}
         try {
@@ -170,7 +182,8 @@ class SellerActivity : Activity() {
     private fun save() {
         val arr = JSONArray()
         for (m in msgs) arr.put(JSONObject().put("id", m.id).put("t", m.time).put("k", m.kind)
-            .put("d", m.device).put("m", m.text).put("n", m.model).put("f", m.from))
+            .put("d", m.device).put("m", m.text).put("n", m.model).put("f", m.from)
+            .put("p", m.plan).put("a", m.amt))
         val r = JSONObject()
         readMark.forEach { (k, v) -> r.put(k, v) }
         val lg = JSONArray()
@@ -182,11 +195,66 @@ class SellerActivity : Activity() {
 
     // ================= 轮询 =================
 
+    /** SSE 常连：一条连接收所有客户消息，断线按退避重连（429 时退得更久，避免越限越重连） */
+    private fun streamLoop() {
+        if (streaming) return
+        streaming = true
+        Thread {
+            var backoff = 5000L
+            while (started) {
+                // 上行数据只在 ntfy.sh，连备用镜像永远收不到消息，所以 SSE 固定连主镜像
+                val host = Wire.upPrimary()
+                try {
+                    Wire.streamBuyerBox(host, { started }, { streamOk = true; backoff = 5000L }) { m ->
+                        ui.post { onStreamMsg(m) }
+                    }
+                    streamOk = false
+                } catch (t: Throwable) {
+                    streamOk = false
+                    val msg = t.message ?: ""
+                    backoff = if (msg.contains("429")) 120000L else minOf(backoff * 2, 60000L)
+                }
+                if (!started) break
+                try {
+                    Thread.sleep(backoff)
+                } catch (e: InterruptedException) {
+                    break
+                }
+            }
+            streaming = false
+        }.start()
+    }
+
+    /** SSE 单条到货：与轮询同一套落库/通知逻辑 */
+    private fun onStreamMsg(m: Wire.Msg) {
+        if (msgs.any { it.id == m.id }) return
+        msgs.add(SMsg(m.id, m.time, m.kind, m.device, m.text, m.model, "buyer", m.plan, m.amt))
+        if (m.kind == Wire.KIND_USE) {
+            if (recordUse(m.device, m.text, m.time, m.amt, m.plan)) toast("已自动记账 1 笔会员收入")
+        }
+        // since 一律按「服务器时间秒」存，m.time 是毫秒，直接比会把 since 顶到未来导致后续拉取全空
+        val sec = m.time / 1000
+        if (sec in 1..(System.currentTimeMillis() / 1000 + 60) && sec > since) since = sec
+        save()
+        if (current != m.device) notify(SMsg(m.id, m.time, m.kind, m.device, m.text, m.model, "buyer"))
+        render()
+    }
+
     private fun poll() {
         if (polling) return
         polling = true
         Thread {
-            val (list, last) = Wire.fetchBuyerBox(since)
+            // 每轮必读 ntfy.sh（客户默认发这里），每 4 轮补读一次备用镜像，避免只盯一个镜像漏消息
+            val hosts: List<String> = if (pollHost % 4 == 0) Wire.hosts().toList() else listOf(Wire.upPrimary())
+            pollHost++
+            var last = since
+            val list = ArrayList<Wire.Msg>()
+            for (h in hosts) {
+                val (l, n) = Wire.fetchBuyerBoxOne(h, since)
+                for (m in l) if (list.none { it.id == m.id }) list.add(m)
+                if (n > last) last = n
+            }
+            list.sortBy { it.time }
             ui.post {
                 polling = false
                 online = true
@@ -194,7 +262,7 @@ class SellerActivity : Activity() {
                 var used = 0
                 for (m in list) {
                     if (msgs.any { it.id == m.id }) continue
-                    msgs.add(SMsg(m.id, m.time, m.kind, m.device, m.text, m.model, "buyer"))
+                    msgs.add(SMsg(m.id, m.time, m.kind, m.device, m.text, m.model, "buyer", m.plan, m.amt))
                     fresh++
                     if (m.kind == Wire.KIND_USE) {
                         if (recordUse(m.device, m.text, m.time, m.amt, m.plan)) used += m.amt.toInt().coerceAtLeast(1)
@@ -208,7 +276,7 @@ class SellerActivity : Activity() {
                 if (used > 0) toast("已自动记账 " + used + " 笔会员收入")
                 if (fresh > 0) render() else paintBar()
                 // ntfy 按 IP 限流，6 秒一拉很容易 429；15 秒一次不影响接单，也不会把配额打满
-                if (started) ui.postDelayed({ poll() }, 15000)
+                if (started) ui.postDelayed({ poll() }, 90000)
             }
         }.start()
     }
@@ -231,6 +299,7 @@ class SellerActivity : Activity() {
             val title = when (m.kind) {
                 Wire.KIND_PAY -> "💰 收到付款通知 · " + m.device
                 Wire.KIND_USE -> "✅ 会员已开通 · " + m.device + " · 已记账"
+                Wire.KIND_ACT -> "🔑 开通申请 · " + m.device
                 else -> "新消息 · " + m.device
             }
             val body = if (m.text.isEmpty()) m.model else m.text
@@ -268,10 +337,69 @@ class SellerActivity : Activity() {
         return true
     }
 
-    private fun recordManual(dev: String, amt: Double) {
+    private fun recordManual(dev: String, amt: Double, plan: String = "") {
         val t = System.currentTimeMillis()
-        ledger.add(0, LItem("M$t", t, dev.uppercase(), "", amt, "manual"))
+        ledger.add(0, LItem("M$t", t, dev.uppercase(), "", amt, "manual", plan))
         save()
+    }
+
+    // ================= 档位识别 =================
+
+    /**
+     * 认出这一单是哪一档：优先用报文里的 p/a，老消息没有 p/a 就从文字里认，
+     * 认不出按金额兜底（≥40 视为终身）。认不出档位返回 null。
+     */
+    private fun readTier(plan: String, amt: Double, text: String): Pair<String, Double>? {
+        var name = plan.trim()
+        var price = amt
+        val t = text
+        if (name.isEmpty()) name = when {
+            t.contains("终身") -> "终身会员"
+            t.contains("年会员") || t.contains("年卡") -> "年会员"
+            else -> ""
+        }
+        if (price <= 0.0) {
+            price = Regex("(\\d+(?:\\.\\d+)?)\\s*元").find(t)?.groupValues?.get(1)?.toDoubleOrNull()
+                ?: Regex("¥\\s*(\\d+(?:\\.\\d+)?)").find(t)?.groupValues?.get(1)?.toDoubleOrNull()
+                ?: 0.0
+        }
+        if (name.isEmpty() && price <= 0.0) return null
+        if (name.isEmpty()) name = if (price >= 40.0) "终身会员" else "年会员"
+        if (price <= 0.0) price = if (name.contains("终身")) 49.9 else 19.9
+        return Pair(name, price)
+    }
+
+    /** 这个客户最近一次付款（档位、金额、时间）；没付过返回 null */
+    private fun paidOf(d: String): Triple<String, Double, Long>? {
+        val pay = threadOf(d).lastOrNull { it.kind == Wire.KIND_PAY } ?: return null
+        val tier = readTier(pay.plan, pay.amt, pay.text) ?: return null
+        return Triple(tier.first, tier.second, pay.time)
+    }
+
+    /** 付款之后是否已经开通过（发过码或直接开通过） */
+    private fun grantedAfter(d: String, t: Long): Boolean =
+        threadOf(d).any {
+            it.from == "seller" && it.time >= t &&
+                (it.kind == Wire.KIND_GRANT || it.kind == Wire.KIND_CODE)
+        }
+
+    /** 按对方实际付款的档位一键开通，不用再让他选一次 */
+    private fun grantNow(dev: String, pname: String, pamt: Double) {
+        val days = if (pname.contains("终身")) 0 else 365
+        val until = if (days == 0) Pay.LIFETIME else System.currentTimeMillis() + days * 86400000L
+        iosAlert(
+            "开通 " + pname,
+            "$dev\n\n按对方已付款的 " + pname + " ¥" + money(pamt) + " 开通？\n\n到期：" + Pay.fmtDate(until),
+            listOf(
+                Triple("确认开通", false) {
+                    push(dev, Wire.KIND_GRANT,
+                        "已为你开通 " + pname + "，到期 " + Pay.fmtDate(until),
+                        Wire.grantBody(dev, pname, until))
+                    recordManual(dev, pamt, pname)
+                    toast("已开通 " + pname + "，并记一笔 ¥" + money(pamt))
+                },
+                Triple("取消", true) {}
+            ))
     }
 
     private fun sumOf(list: List<LItem>): Double = list.sumOf { it.amt }
@@ -428,6 +556,26 @@ class SellerActivity : Activity() {
     private fun buildShell() {
         val frame = FrameLayout(this)
         frame.setBackgroundColor(BGC)
+        // 键盘弹起时把输入条整体顶到键盘上方（Android 15 起强制全屏，adjustResize 不再自动生效）
+        if (Build.VERSION.SDK_INT >= 30) {
+            frame.setOnApplyWindowInsetsListener { v, ins ->
+                val ime = ins.getInsets(WindowInsets.Type.ime()).bottom
+                if (ime != imeH) {
+                    imeH = ime
+                    if (::composer.isInitialized) {
+                        composer.translationY = -imeH.toFloat()
+                        val lp = sc.layoutParams as FrameLayout.LayoutParams
+                        lp.topMargin = sbh + dp(44f)
+                        lp.bottomMargin = if (page == "chat") dp(56f) + 1 + navh + imeH
+                        else dp(49f) + 1 + navh
+                        sc.layoutParams = lp
+                        if (ime > 0) sc.post { sc.fullScroll(View.FOCUS_DOWN) }
+                    }
+                }
+                v.onApplyWindowInsets(ins)
+                ins
+            }
+        }
 
         sc = ScrollView(this)
         sc.isFillViewport = true
@@ -511,6 +659,10 @@ class SellerActivity : Activity() {
     private fun render() {
         buildBar()
         content.removeAllViews()
+        (sc.parent as? FrameLayout)?.let { host ->
+            var i = host.childCount - 1
+            while (i >= 0) { if (host.getChildAt(i).tag == "pinnedPay") host.removeViewAt(i); i-- }
+        }
         when (page) {
             "chat" -> current?.let { renderChat(it) }
             "customers" -> renderCustomers()
@@ -524,8 +676,9 @@ class SellerActivity : Activity() {
         tabWrap.visibility = if (chatMode) View.GONE else View.VISIBLE
         val lp = sc.layoutParams as FrameLayout.LayoutParams
         lp.topMargin = sbh + dp(44f)
-        lp.bottomMargin = if (chatMode) dp(56f) + 1 + navh else dp(49f) + 1 + navh
+        lp.bottomMargin = if (chatMode) dp(56f) + 1 + navh + imeH else dp(49f) + 1 + navh
         sc.layoutParams = lp
+        composer.translationY = -imeH.toFloat()
         buildTabs()
         if (chatMode) sc.post { sc.fullScroll(View.FOCUS_DOWN) } else sc.post { sc.scrollTo(0, 0) }
     }
@@ -861,7 +1014,7 @@ class SellerActivity : Activity() {
         return when {
             used -> "已激活"
             coded -> "已发码"
-            paid -> "待发码"
+            paid -> "待开通"
             l.isNotEmpty() -> "未付款"
             else -> "咨询中"
         }
@@ -931,11 +1084,22 @@ class SellerActivity : Activity() {
         val bgc: Int
         when (st) {
             "已激活", "已发码" -> { fg = GREEN; bgc = 0x2234C759 }
-            "待发码" -> { fg = ORANGE; bgc = 0x22FF9500 }
+            "待开通" -> { fg = ORANGE; bgc = 0x22FF9500 }
             "未付款" -> { fg = SUB; bgc = 0x14000000 }
             else -> { fg = BLUE; bgc = 0x17007AFF }
         }
         line2.addView(chip(st, fg, bgc))
+        // 买的是哪一档：付款信息里的档位直接标出来，不用点进去猜
+        val tpaid = paidOf(d)
+        if (tpaid != null) {
+            val tfg = if (st == "待开通") ORANGE else GREEN
+            val tbg = if (st == "待开通") 0x22FF9500 else 0x2234C759
+            val tc = chip(tpaid.first + " ¥" + money(tpaid.second), tfg, tbg)
+            val tlp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            tlp.leftMargin = dp(6f)
+            line2.addView(tc, tlp)
+        }
 
         val model = list.lastOrNull { it.model.isNotEmpty() && it.from == "buyer" }?.model ?: ""
         val prevText = when {
@@ -1095,6 +1259,41 @@ class SellerActivity : Activity() {
         val model = list.lastOrNull { it.model.isNotEmpty() && it.from == "buyer" }?.model ?: ""
 
         // 快捷操作条
+        run {
+            val paid = paidOf(dev)
+            if (paid != null && !grantedAfter(dev, paid.third)) {
+                val banner = LinearLayout(this)
+                banner.orientation = LinearLayout.HORIZONTAL
+                banner.gravity = Gravity.CENTER_VERTICAL
+                banner.setPadding(dp(14f), dp(11f), dp(12f), dp(11f))
+                val bc = LinearLayout(this)
+                bc.orientation = LinearLayout.VERTICAL
+                val b1 = tv("待开通 · " + paid.first + " ¥" + money(paid.second), 15, TXT, true)
+                val b2 = tv("对方已付款，确认到账后点右侧开通", 12, SUB)
+                b2.setPadding(0, dp(3f), 0, 0)
+                bc.addView(b1); bc.addView(b2)
+                banner.addView(bc, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val go = tinted("按此档开通", Color.WHITE, GREEN)
+                go.textSize = 14f
+                go.setOnClickListener { grantNow(dev, paid.first, paid.second) }
+                val glp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                glp.leftMargin = dp(12f)
+                banner.addView(go, glp)
+                banner.background = bg(0xFFFFFFFF.toInt(), 14f)
+                banner.elevation = dp(8f).toFloat()
+                banner.tag = "pinnedPay"
+                val host = sc.parent as? FrameLayout
+                val blp = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                blp.gravity = Gravity.BOTTOM
+                blp.bottomMargin = dp(56f) + 1 + navh + dp(8f)
+                blp.leftMargin = dp(12f)
+                blp.rightMargin = dp(12f)
+                host?.addView(banner, blp)
+            }
+        }
+
         val chips = HorizontalScrollView(this)
         chips.isHorizontalScrollBarEnabled = false
         val chipRow = LinearLayout(this)
@@ -1109,6 +1308,7 @@ class SellerActivity : Activity() {
             c.setOnClickListener { onClick() }
         }
         chip("直接开通会员", GREEN, 0x1410B981) { grantDialog(dev) }
+
         chip("发送激活码", BLUE, 0x14007AFF) { confirmSendCode(dev) }
         chip("记一笔 ¥19.9", TXT, 0x11606070) {
             recordManual(dev, PRICE)
@@ -1174,6 +1374,7 @@ class SellerActivity : Activity() {
             Wire.KIND_REVOKE -> "撤销会员"
             Wire.KIND_RESTORE -> "恢复开通"
             Wire.KIND_GRANT -> "直接开通会员"
+            Wire.KIND_ACT -> "开通申请 · 待确认"
             else -> ""
         }
 
@@ -1199,22 +1400,38 @@ class SellerActivity : Activity() {
             box.addView(l)
         }
 
+        val payTier = if (m.kind == Wire.KIND_PAY) readTier(m.plan, m.amt, m.text) else null
+        if (payTier != null) {
+            val head = tv(payTier.first + " · ¥" + money(payTier.second), 15,
+                if (mine) Color.WHITE else TXT, true)
+            head.setPadding(0, 0, 0, dp(3f))
+            box.addView(head)
+        }
         val bodyText = when {
             m.kind == Wire.KIND_GRANT -> {
+                val t = m.text.trim()
                 val jo = try {
-                    if (m.text.trim().startsWith("{")) org.json.JSONObject(m.text.trim()) else null
+                    if (t.startsWith("{")) org.json.JSONObject(t) else null
                 } catch (e: Exception) {
                     null
                 }
-                val u = jo?.optLong("u", 0L) ?: 0L
-                val plan = jo?.optString("p", "").orEmpty()
-                "已直接为其开通会员" + (if (plan.isEmpty()) "" else "（" + plan + "）") + "\n到期：" + Pay.fmtDate(u)
+                if (jo == null) t else {
+                    val u = jo.optLong("u", 0L)
+                    val plan = jo.optString("p", "").orEmpty()
+                    "已直接为其开通会员" + (if (plan.isEmpty()) "" else "（" + plan + "）") +
+                        "\n到期：" + Pay.fmtDate(u)
+                }
+            }
+            payTier != null -> {
+                // 档位已经单列一行，正文只留设备码与交易单号，不重复一遍金额
+                m.text.split("\n").filter { it.isNotBlank() && !(it.contains("会员") && (it.contains("¥") || it.contains("元"))) }
+                    .joinToString("\n").ifEmpty { m.text }
             }
             m.text.isEmpty() -> "（" + m.model + "）"
             else -> m.text
         }
-        val body = tv(bodyText, if (m.kind == Wire.KIND_CODE) 16 else 15,
-            if (mine) Color.WHITE else TXT)
+        val body = tv(bodyText, if (m.kind == Wire.KIND_CODE) 16 else if (payTier != null) 13 else 15,
+            if (payTier != null && !mine) SUB else if (mine) Color.WHITE else TXT)
         if (m.kind == Wire.KIND_CODE) body.setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
         body.setLineSpacing(dp(2f).toFloat(), 1f)
         box.addView(body)
@@ -1256,7 +1473,17 @@ class SellerActivity : Activity() {
             Triple("年会员 · 365 天", 365, 19.9),
             Triple("终身会员 · 永久", 0, 49.9)
         )
-        iosSheet("确认收款 · 直接开通 · " + dev, plans.map { it.first }) { i ->
+        // 对方付过款就把他买的那一档排到第一个上，并标出来，避免开错档
+        val paidNow = paidOf(dev)
+        val order = if (paidNow != null && paidNow.first.contains("终身")) listOf(1, 0) else listOf(0, 1)
+        val labels = order.map { k ->
+            val nm = plans[k].first
+            if (paidNow != null && nm.startsWith(paidNow.first))
+                nm + "（已付 ¥" + money(paidNow.second) + "）"
+            else nm
+        }
+        iosSheet("确认收款 · 直接开通 · " + dev, labels) { oi ->
+            val i = order[oi]
             val (name, days, price) = plans[i]
             val until = if (days == 0) Pay.LIFETIME
             else System.currentTimeMillis() + days * 86400000L
@@ -1267,8 +1494,15 @@ class SellerActivity : Activity() {
                     Pay.fmtDate(until),
                 listOf(
                     Triple("确认开通", false) {
-                        push(dev, Wire.KIND_GRANT, "{\"u\":" + until + ",\"p\":\"" + name.substringBefore(" ·") + "\"}")
-                        recordManual(dev, price)
+                        run {
+                            val planName = name.substringBefore(" ·")
+                            push(
+                                dev, Wire.KIND_GRANT,
+                                "已为你开通 " + name + "，到期 " + Pay.fmtDate(until),
+                                Wire.grantBody(dev, planName, until)
+                            )
+                        }
+                        recordManual(dev, price, name.substringBefore(" ·"))
                         toast("已开通 " + name + "，并记一笔 ¥" + money(price))
                     },
                     Triple("取消", true) {}
@@ -1291,7 +1525,10 @@ class SellerActivity : Activity() {
             listOf(
                 Triple("取消", false) {},
                 Triple("确认撤销", true) {
-                    push(dev, Wire.KIND_REVOKE, "作者已撤销本机的终身会员授权。如需恢复，请在会话里联系作者重新开通。")
+                    run {
+                        val txt = "作者已撤销本机的终身会员授权。如需恢复，请在会话里联系作者重新开通。"
+                        push(dev, Wire.KIND_REVOKE, txt, Wire.revokeBody(dev, txt))
+                    }
                 }
             ))
     }
@@ -1306,13 +1543,13 @@ class SellerActivity : Activity() {
         iosSheet("常用语", items) { i -> push(dev, Wire.KIND_CHAT, items[i]) }
     }
 
-    private fun push(dev: String, kind: String, text: String) {
+    private fun push(dev: String, kind: String, text: String, wire: String = "") {
         val m = SMsg("s" + System.currentTimeMillis(), System.currentTimeMillis(), kind, dev, text, "", "seller")
         msgs.add(m)
         save()
         render()
         Thread {
-            val ok = Wire.sendToBuyer(dev, kind, text)
+            val ok = Wire.sendToBuyer(dev, kind, if (wire.isEmpty()) text else wire)
             ui.post { if (!ok) toast("发送失败，检查网络") }
         }.start()
     }
@@ -1491,6 +1728,12 @@ class SellerActivity : Activity() {
 
     // ================= 我的 =================
 
+    private fun appVersion(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+    } catch (e: Exception) {
+        ""
+    }
+
     private fun renderMe() {
         val big = tv("我的", 32, TXT, true)
         big.setPadding(dp(2f), dp(2f), 0, 0)
@@ -1535,7 +1778,7 @@ class SellerActivity : Activity() {
         ))
 
         group("关于", listOf(
-            Triple("版本", "1.4.0", null),
+            Triple("版本", appVersion(), null),
             Triple("会员价格", "年卡¥19.9 / 终身¥49.9", null),
             Triple("通道状态", if (online) "在线" else "离线", null)
         ))
