@@ -15,7 +15,8 @@ namespace AirPort
         Label lbVipHelpName, lbVipHelpSub, lbVipHelpState;
         PillButton btnVipCopy, btnPlanYear, btnPlanLife, btnTxn, btnAct, btnVipChat;
         RoundBadge badgeVipHelp;
-        DotBadge dotVipHelp;
+        bool dotHelpOn;
+        Rectangle dotHelpRect;
         PictureBox picQr;
         FieldBox fieldTxn, fieldCode;
         TextBox txtTxn, txtCode;
@@ -135,6 +136,14 @@ namespace AirPort
             // ---- 联系客服：放在会员页，付款/开通/掉会员都在这一页能直接问作者 ----
             cardVipHelp = new Card(); cardVipHelp.Radius = 16f;
             Controls.Add(cardVipHelp);
+            // 未读点直接画在卡片上：不再用子控件，避免被同层的透明 Label 盖掉
+            cardVipHelp.Paint += delegate(object s, PaintEventArgs e)
+            {
+                if (!dotHelpOn) return;
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (SolidBrush b = new SolidBrush(Ui.Red))
+                    e.Graphics.FillEllipse(b, dotHelpRect);
+            };
             badgeVipHelp = new RoundBadge();
             badgeVipHelp.Glyph = "客";
             badgeVipHelp.Fill = Ui.Accent;
@@ -154,11 +163,6 @@ namespace AirPort
             btnVipChat.Font = Ui.F(9.5f, true);
             btnVipChat.Click += delegate { OpenChat(""); };
             cardVipHelp.Controls.Add(btnVipChat);
-            dotVipHelp = new DotBadge();
-            dotVipHelp.Size = new Size(Z(9), Z(9));
-            dotVipHelp.Visible = false;
-            cardVipHelp.Controls.Add(dotVipHelp);
-            dotVipHelp.BringToFront();
 
             vipTimer = new System.Windows.Forms.Timer();
             vipTimer.Interval = 20000;
@@ -475,13 +479,23 @@ namespace AirPort
             lbVipHelpState.SetBounds(htx, nameY + Z(34), Math.Max(Z(80), htw), Z(16));
             int hbtnH = tight ? Z(32) : Z(34);
             btnVipChat.SetBounds(cw - Z(18) - Z(128), (helpH - hbtnH) / 2, Z(128), hbtnH);
-            if (dotVipHelp != null)
-                dotVipHelp.SetBounds(btnVipChat.Right - Z(9), btnVipChat.Top - Z(4), Z(9), Z(9));
+            if (true)
+            {
+                // 未读点挂在「联系客服」标题右侧（HIG：未读指示属于条目本身，不压在操作按钮上）。
+                // 标题 Label 收到文字宽度就停：Label 是透明底，铺得太宽会用父级底色把点擦掉。
+                int dd = Math.Max(6, Z(8));
+                Size nsz = TextRenderer.MeasureText(lbVipHelpName.Text, lbVipHelpName.Font);
+                lbVipHelpName.SetBounds(htx, nameY, nsz.Width + Z(2), Z(18));
+                int dx = htx + nsz.Width + Z(6);
+                int dy = nameY + (Z(18) - dd) / 2;
+                dotHelpRect = new Rectangle(dx, dy, dd, dd);
+            }
 
             bool on = page == 4;
             cardVipStatus.Visible = on; cardVipQr.Visible = on; cardVipBuy.Visible = on; cardVipAct.Visible = on;
             cardVipHelp.Visible = on;
-            if (dotVipHelp != null) dotVipHelp.Visible = on && Notif.Unread > 0;
+            dotHelpOn = on && Notif.Unread > 0;
+            cardVipHelp.Invalidate();
             if (vipTimer != null)
             {
                 if (on && !vipTimer.Enabled) vipTimer.Start();

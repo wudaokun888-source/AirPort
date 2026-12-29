@@ -10,10 +10,12 @@ using System.Windows.Forms;
 
 namespace AirPort
 {
-    /// <summary>小红点：一个纯圆的控件，放在导航项右上角</summary>
+    /// <summary>小红点：一个纯圆的控件</summary>
     class DotBadge : Control
     {
         public Color Fill = Ui.Red;
+        /// <summary>外圈描边色（放在彩色按钮上时用白圈，HIG 要求指示点在任何底色上都清晰）</summary>
+        public Color Ring = Color.Transparent;
 
         public DotBadge()
         {
@@ -26,8 +28,14 @@ namespace AirPort
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            if (Ring.A > 0)
+            {
+                using (SolidBrush rb = new SolidBrush(Ring))
+                    e.Graphics.FillEllipse(rb, 0, 0, Width - 1, Height - 1);
+            }
+            float inset = Ring.A > 0 ? 1.6f : 0f;
             using (SolidBrush b = new SolidBrush(Fill))
-                e.Graphics.FillEllipse(b, 0, 0, Width - 1, Height - 1);
+                e.Graphics.FillEllipse(b, inset, inset, Width - 1 - inset * 2, Height - 1 - inset * 2);
         }
     }
 

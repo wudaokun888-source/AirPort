@@ -322,11 +322,22 @@ namespace AirPort
         }
 
         /// <summary>未读红点的显示状态</summary>
-        /// <summary>红点贴在「会员」右上角（相对导航项自身定位）</summary>
+        /// <summary>
+        /// 红点跟着「会员」两个字走，不贴胶囊边缘：以居中排版的文字右边缘为基准往外 5px，
+        /// 竖向与文字中心对齐（HIG：指示点属于标签的附属信息，要贴着标签读）
+        /// </summary>
         void PlaceDot()
         {
             if (dotUnread == null || navVip == null) return;
-            dotUnread.Location = new Point(Math.Max(0, navVip.Width - Z(16)), Z(7));
+            int d = Z(8);
+            Font nf = Ui.F(10.5f, navVip.Style == PillButton.Kind.NavOn);
+            Size ts = TextRenderer.MeasureText(navVip.Text, nf);
+            int textRight = navVip.Width / 2 + (int)Math.Ceiling(ts.Width / 2f);
+            int left = textRight + Z(5);
+            int maxLeft = navVip.Width - Z(12) - d;          // 永远留出右侧内边距，不压到胶囊边缘
+            if (left > maxLeft) left = maxLeft;
+            int top = (navVip.Height - d) / 2;               // 与文字中线同轴
+            dotUnread.SetBounds(left, top, d, d);
             dotUnread.BringToFront();
         }
 
@@ -340,11 +351,11 @@ namespace AirPort
                 dotUnread.BringToFront();
                 if (dotUnread.Parent != null) dotUnread.Parent.Invalidate();
             }
-            // 会员页「开始在线对话」按钮上的红点：直接指到该点的那个按钮
-            if (dotVipHelp != null)
+            // 会员页「联系客服」上的未读点：跟着会员页的重绘刷新
+            if (cardVipHelp != null)
             {
-                dotVipHelp.Visible = Notif.Unread > 0 && cardVipHelp != null && cardVipHelp.Visible;
-                if (dotVipHelp.Visible) dotVipHelp.BringToFront();
+                dotHelpOn = Notif.Unread > 0 && page == 4;
+                cardVipHelp.Invalidate();
             }
             if (Notif.Unread == 0) unreadBallooned = 0;
         }
@@ -1176,6 +1187,7 @@ namespace AirPort
             navFetch.Style = page == 2 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
             navSet.Style = page == 3 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
             navVip.Style = page == 4 ? PillButton.Kind.NavOn : PillButton.Kind.Nav;
+            PlaceDot();   // 选中/未选中字号不同，文字宽度会变，红点跟着重算
 
             int x0 = pad + NAVW + Z(12);
             int cw = w - x0 - pad;
