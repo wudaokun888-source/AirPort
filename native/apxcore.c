@@ -939,3 +939,30 @@ EXPORT int apx_dbg_sha(const unsigned char* d, int n, unsigned char* out32)
 {
     return sha256(d, n, out32) ? 1 : 0;
 }
+
+EXPORT int apx_dbg_b64(const char* s, unsigned char* out, int cap)
+{
+    return b64_decode(s, out, cap);
+}
+
+EXPORT int apx_dbg_ecdsa_raw(const unsigned char* hash32, const unsigned char* sig64)
+{
+    static const unsigned char magic_le[4] = { 0x45, 0x43, 0x53, 0x31 };
+    unsigned char blob[8 + 64], pub[64];
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_KEY_HANDLE key = NULL;
+    NTSTATUS st;
+    for (int i = 0; i < 64; i++) pub[i] = (unsigned char)(PUB_ENC[i] ^ PUB_XOR);
+    zcopy(blob, magic_le, 4);
+    blob[4] = 32; blob[5] = 0; blob[6] = 0; blob[7] = 0;
+    zcopy(blob + 8, pub, 32);
+    zcopy(blob + 40, pub + 32, 32);
+    st = BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, NULL, 0);
+    if (!NT_SUCCESS(st)) return 2;
+    st = BCryptImportKeyPair(alg, NULL, BCRYPT_ECCPUBLIC_BLOB, &key, blob, sizeof(blob), 0);
+    if (!NT_SUCCESS(st)) { BCryptCloseAlgorithmProvider(alg, 0); return 3; }
+    st = BCryptVerifySignature(key, NULL, (PUCHAR)hash32, 32, (PUCHAR)sig64, 64, 0);
+    BCryptDestroyKey(key);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    return NT_SUCCESS(st) ? 5 : 4;
+}
