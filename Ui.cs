@@ -75,16 +75,43 @@ namespace AirPort
             return new Font(FontCN, size * K, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point);
         }
 
+        // Apple 的圆角是「连续曲率」（squircle），不是四分之一圆。
+        // 用超椭圆（|dx|^n + |dy|^n = r^n，n≈4）逐点采样，视觉上就是 iOS 卡片那种平顺过渡的圆角。
         public static GraphicsPath Round(RectangleF r, float rad)
         {
             GraphicsPath p = new GraphicsPath();
             if (rad <= 0.1f) { p.AddRectangle(r); return p; }
-            float d = rad * 2f;
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            p.CloseFigure();
+            float max = Math.Min(r.Width, r.Height) / 2f;
+            if (rad > max) rad = max;
+
+            const float N = 4.0f;                 // 超椭圆指数：越大越接近方角，4 接近 iOS 观感
+            const int STEPS = 24;                 // 每个角采样段数
+            float ex = 2f / N;
+            List<PointF> pts = new List<PointF>(4 * (STEPS + 1));
+
+            // 顺时针走一圈：左上(左→上)、右上(上→右)、右下(右→下)、左下(下→左)
+            float[][] corners = new float[][] {
+                new float[] { r.X + rad,     r.Y + rad,      -1f, -1f,  1f }, // 左上
+                new float[] { r.Right - rad, r.Y + rad,       1f, -1f, -1f }, // 右上
+                new float[] { r.Right - rad, r.Bottom - rad,  1f,  1f,  1f }, // 右下
+                new float[] { r.X + rad,     r.Bottom - rad, -1f,  1f, -1f }  // 左下
+            };
+
+            for (int c = 0; c < 4; c++)
+            {
+                float cx = corners[c][0], cy = corners[c][1], sx = corners[c][2], sy = corners[c][3], dir = corners[c][4];
+                for (int k = 0; k <= STEPS; k++)
+                {
+                    int i = dir > 0 ? k : (STEPS - k);
+                    float phi = (float)(Math.PI / 2.0) * i / STEPS;
+                    double cs = Math.Cos(phi); if (cs < 0) cs = 0;
+                    double sn = Math.Sin(phi); if (sn < 0) sn = 0;
+                    float dx = rad * (float)Math.Pow(cs, ex);
+                    float dy = rad * (float)Math.Pow(sn, ex);
+                    pts.Add(new PointF(cx + sx * dx, cy + sy * dy));
+                }
+            }
+            p.AddPolygon(pts.ToArray());
             return p;
         }
 

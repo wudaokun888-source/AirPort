@@ -55,42 +55,77 @@ namespace AirPort
         public static Action OnMemberChanged;
 
         static Thread listener;
+        static Thread poller;
+        /// <summary>进程内已处理过的报文时间，防止长连接 + 兜底轮询把同一条消息算两遍</summary>
+        static readonly HashSet<long> done = new HashSet<long>();
+
+        /// <summary>最后一条已处理的授权报文时间（撤销/恢复/开通都走它去重）</summary>
+        static long lastAuth = 0;
+
+        /// <summary>一条消息到货后的统一处理：授权类当场生效，聊天类计数亮红点</summary>
+        static void Handle(WireMsg m)
+        {
+            if (m == null) return;
+            lock (done)
+            {
+                if (!done.Add(m.Time)) return;
+            }
+            try { Core.Log("[rt] " + m.Kind + " t=" + m.Time + " len=" + (m.Text == null ? 0 : m.Text.Length)); } catch { }
+            if (m.Kind != "chat")
+            {
+                // 授权类报文（grant / revoke / restore）必须当场生效：
+                // 以前这里直接 return，只有"重新打开会员页"才会去拉一次，
+                // 用户付完钱看不到会员状态，以为没开通。
+                bool changed = false;
+                try
+                {
+                    List<WireMsg> one = new List<WireMsg>();
+                    one.Add(m);
+                    changed = Vip.ApplyMessages(one);
+                }
+                catch { }
+                if (m.Time > lastAuth) lastAuth = m.Time;
+                if (m.Time > Seen) { Seen = m.Time; }
+                Unread++; Save(); Fire();
+                if (OnArrive != null) { try { OnArrive(Unread); } catch { } }
+                if (changed && OnMemberChanged != null) { try { OnMemberChanged(); } catch { } }
+                return;
+            }
+            if (m.Time <= Seen) return;       // 已经看过的不重复计数
+            if (Muted) { Seen = m.Time; Save(); return; }   // 正开着对话看，直接算已读
+            Unread++;
+            Save();
+            Fire();
+            if (OnArrive != null) { try { OnArrive(Unread); } catch { } }
+        }
 
         /// <summary>
-        /// 开一条常驻长连接盯着作者消息，收到就实时计数、亮红点、弹气泡。
-        /// 不用定时轮询：免费推送服务按 IP 限流，每分钟拉一次会被 429 挡住，之后就长时间收不到消息。
+        /// 开一条常驻长连接盯着作者消息，收到就实时计数、亮红点、弹气泡；
+        /// 同时挂一条低频兜底轮询——长连接被网络掐断时靠它把授权和回复捞回来，
+        /// 不能出现"作者已经开通、客户界面还显示免费版"这种事。
         /// </summary>
         public static void StartListen()
         {
             if (listener != null) return;
             string dev = Wire.DeviceCode();
-            listener = Wire.Listen(dev, delegate(WireMsg m)
+            listener = Wire.Listen(dev, delegate(WireMsg m) { Handle(m); }, delegate { return true; });
+
+            if (poller != null) return;
+            poller = new Thread(delegate()
             {
-                if (m.Kind != "chat")
+                while (true)
                 {
-                    // 授权类报文（grant / revoke / restore）必须当场生效：
-                    // 以前这里直接 return，只有"重新打开会员页"才会去拉一次，
-                    // 用户付完钱看不到会员状态，以为没开通。
+                    try { Thread.Sleep(45000); } catch { return; }
                     try
                     {
-                        List<WireMsg> one = new List<WireMsg>();
-                        one.Add(m);
-                        bool changed = Vip.ApplyMessages(one);
-                        if (m.Time > Seen) { Seen = m.Time; }
-                        Unread++; Save(); Fire();
-                        if (OnArrive != null) { try { OnArrive(Unread); } catch { } }
-                        if (changed && OnMemberChanged != null) { try { OnMemberChanged(); } catch { } }
+                        List<WireMsg> got = Wire.Fetch(dev, 2);
+                        foreach (WireMsg m in got) Handle(m);
                     }
                     catch { }
-                    return;
                 }
-                if (m.Time <= Seen) return;       // 已经看过的不重复计数
-                if (Muted) { Seen = m.Time; Save(); return; }   // 正开着对话看，直接算已读
-                Unread++;
-                Save();
-                Fire();
-                if (OnArrive != null) { try { OnArrive(Unread); } catch { } }
-            }, delegate { return true; });
+            });
+            poller.IsBackground = true;
+            poller.Start();
         }
 
         static string Path

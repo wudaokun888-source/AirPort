@@ -29,6 +29,11 @@ namespace AirPort
         public static string LastUseCode = "";
         public static string LastPayTxn = "";
 
+        /// <summary>上一次报错的撤销报文时间，同一条只记一次日志</summary>
+        static long lastBadRevoke = 0;
+        /// <summary>上一次报错的开通报文时间，同一条只记一次日志</summary>
+        static long lastBadGrant = 0;
+
         // 两档价格（与安卓端、商家端一致）
         public const double PriceYear = 19.9;
         public const double PriceLife = 49.9;
@@ -44,6 +49,11 @@ namespace AirPort
         public static string DayKey = DateTime.Now.ToString("yyyyMMdd");
         public static int FetchCount = 0;
         public static long ProxyStartMs = 0;
+
+        /// <summary>今天累计已用掉的代理时长（毫秒）。暂停再开只接着累计，不清零</summary>
+        public static long ProxyUsedMs = 0;
+        /// <summary>累计时长属于哪一天（yyyyMMdd），跨天 00:00 自动清零</summary>
+        public static string ProxyDay = DateTime.Now.ToString("yyyyMMdd");
 
         /// <summary>存档里记录过的最大时间戳：用来发现系统时间回拨</summary>
         public static long MaxSeenMs = 0;
@@ -161,6 +171,8 @@ namespace AirPort
                     else if (k == "day") DayKey = v;
                     else if (k == "fetches") int.TryParse(v, out FetchCount);
                     else if (k == "proxystart") long.TryParse(v, out ProxyStartMs);
+                    else if (k == "proxyused") long.TryParse(v, out ProxyUsedMs);
+                    else if (k == "proxyday") ProxyDay = v;
                     else if (k == "maxseen") long.TryParse(v, out MaxSeenMs);
                 }
                 long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -240,6 +252,8 @@ namespace AirPort
                 sb.Append("day=").Append(DayKey).Append('\n');
                 sb.Append("fetches=").Append(FetchCount).Append('\n');
                 sb.Append("proxystart=").Append(ProxyStartMs).Append('\n');
+                sb.Append("proxyused=").Append(ProxyUsedMs).Append('\n');
+                sb.Append("proxyday=").Append(ProxyDay).Append('\n');
                 sb.Append("maxseen=").Append(MaxSeenMs).Append('\n');
                 Vault.Write(Encoding.UTF8.GetBytes(sb.ToString()));
             }
@@ -288,47 +302,84 @@ namespace AirPort
             FetchCount = Math.Max(0, FreeFetchesPerDay - ApCore.FetchLeft());
         }
 
-        /// <summary>本次代理已跑了几分钟（会员或没开代理时返回 0）</summary>
-        public static double ProxyMinutes
+        /// <summary>免费额度按天算：日期变了就把今天已用时长清零（次数在内核里同样按天算）</summary>
+        static void RefreshProxyDay()
         {
-            get
+            string d = DateTime.Now.ToString("yyyyMMdd");
+            if (ProxyDay != d)
             {
-                long ms = ApCore.ProxyElapsedMs();
-                if (ms <= 0 && ProxyStartMs <= 0) return 0;
-                if (ms > 0) return ms / 60000.0;
-                return (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - ProxyStartMs) / 60000.0;
+                ProxyDay = d;
+                ProxyUsedMs = 0;
             }
         }
 
-        /// <summary>开始一次代理：返回本次允许的分钟数（会员返回 -1 表示不限）</summary>
-        public static int ProxyAllowMinutes()
+        /// <summary>今天已经用掉的代理时长（毫秒，含当前正在跑的这一轮）</summary>
+        public static long ProxyUsedMsNow()
         {
-            int sec = ApCore.ProxyBegin();
-            ProxyStartMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (sec < 0) return -1;
-            return Math.Max(1, (int)Math.Ceiling(sec / 60.0));
+            RefreshProxyDay();
+            long used = ProxyUsedMs;
+            if (ProxyStartMs > 0)
+            {
+                long d = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - ProxyStartMs;
+                if (d > 0) used += d;
+            }
+            return used;
         }
 
-        /// <summary>免费版本次代理时长是否已用尽（会员或关闭限制时恒为 false）</summary>
+        /// <summary>今天还剩多少毫秒可用（会员不受限，返回一个很大的数）</summary>
+        public static long ProxyLeftMs
+        {
+            get
+            {
+                if (IsVip || !EnforceFreeLimits) return long.MaxValue / 2;
+                long left = FreeProxyMinutes * 60000L - ProxyUsedMsNow();
+                return left < 0 ? 0 : left;
+            }
+        }
+
+        /// <summary>今天代理已跑了几分钟（会员或没开代理时返回 0）</summary>
+        public static double ProxyMinutes
+        {
+            get { return ProxyUsedMsNow() / 60000.0; }
+        }
+
+        /// <summary>开始一次代理：返回今天还剩的秒数（会员返回 -1 表示不限）</summary>
+        public static int ProxyAllowMinutes()
+        {
+            RefreshProxyDay();
+            ApCore.ProxyBegin();
+            if (ProxyStartMs <= 0) ProxyStartMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Save();
+            if (IsVip || !EnforceFreeLimits) return -1;
+            return (int)(ProxyLeftMs / 1000L);
+        }
+
+        /// <summary>免费版今天的代理时长是否已用尽（会员或关闭限制时恒为 false）</summary>
         public static bool FreeProxyExpired()
         {
             if (!EnforceFreeLimits || IsVip) return false;
-            long ms = ApCore.ProxyElapsedMs();
-            if (ms <= 0) return false;
-            return ms >= FreeProxyMinutes * 60000L;
+            return ProxyLeftMs <= 0;
         }
 
+        /// <summary>代理开始跑：已经在计时就不动起点，暂停再开不会重置额度</summary>
         public static void NoteProxyStart()
         {
-            ApCore.ProxyBegin();          // 内核开始计时，免费额度到期由内核判定
-            ProxyStartMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            RefreshProxyDay();
+            ApCore.ProxyBegin();          // 内核那边继续保留自己的计时（只做交叉校验，不再决定额度）
+            if (ProxyStartMs <= 0) ProxyStartMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Save();
         }
 
+        /// <summary>代理停止：把这一轮的时长累加进今天已用，再清掉起点</summary>
         public static void NoteProxyStop()
         {
             ApCore.ProxyEnd();
-            ProxyStartMs = 0;
+            if (ProxyStartMs > 0)
+            {
+                long d = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - ProxyStartMs;
+                if (d > 0) ProxyUsedMs += d;
+                ProxyStartMs = 0;
+            }
             Save();
         }
 
@@ -336,7 +387,7 @@ namespace AirPort
         {
             if (IsVip)
                 return Plan + " · 有效期至 " + FmtDate(Until);
-            return "免费版 · 每天 " + FreeFetchesPerDay + " 次获取、单次代理 " + FreeProxyMinutes + " 分钟";
+            return "免费版 · 每天 " + FreeFetchesPerDay + " 次获取、累计代理 " + FreeProxyMinutes + " 分钟";
         }
 
         /// <summary>
@@ -346,49 +397,64 @@ namespace AirPort
         public static bool ApplyMessages(List<WireMsg> list)
         {
             if (list == null) return false;
-            bool changed = false;
-            long newestRevoke = RevokedAt;
             string dev = DeviceCode;
+            // 先挑出验签通过的授权事件，再按发生时间从早到晚重放。
+            // 以前是「边遍历边改 + 末尾统一 SetRevoke」，一次拉回几个月历史报文时，
+            // 老撤销会把刚生效的开通又盖掉，用户就成了"明明开通了还是免费版"。
+            List<WireMsg> ev = new List<WireMsg>();
             foreach (WireMsg m in list)
             {
                 if (m.Kind == "grant" && m.Until > 0)
                 {
                     if (!Sig.VerifyGrant(dev, m.Plan, m.Until, m.Time, m.Sig))
                     {
-                        try { Core.Log("[sig] 授权报文验签失败，已忽略 until=" + m.Until); } catch { }
+                        if (m.Time != lastBadGrant)
+                        {
+                            lastBadGrant = m.Time;
+                            try { Core.Log("[sig] 开通报文验签失败，已忽略 t=" + m.Time + " until=" + m.Until); } catch { }
+                        }
                         continue;
                     }
-                    // 只挡「早于撤销时间」的旧授权；撤销之后重新开通的授权必须放行
-                    if (m.Time < newestRevoke) continue;
-                    SetGrant(m.Plan, m.Until);
-                    changed = true;
                 }
                 else if (m.Kind == "revoke")
                 {
                     if (!Sig.VerifyRevoke(dev, m.Time, m.Sig))
                     {
-                        try { Core.Log("[sig] 撤销报文验签失败，已忽略"); } catch { }
+                        // 同一条坏报文只记一次：轮询会反复拉到它，逐条刷屏会把真问题埋掉
+                        if (m.Time != lastBadRevoke)
+                        {
+                            lastBadRevoke = m.Time;
+                            try
+                            {
+                                Core.Log("[sig] 撤销报文验签失败（无签名或签名不符），已忽略 t=" + m.Time
+                                    + " sigLen=" + (m.Sig == null ? 0 : m.Sig.Length));
+                            }
+                            catch { }
+                        }
                         continue;
                     }
-                    if (m.Time > newestRevoke) { newestRevoke = m.Time; changed = true; }
                 }
                 else if (m.Kind == "restore")
                 {
                     if (!Sig.VerifyRestore(dev, m.Time, m.Sig)) continue;
-                    if (m.Time > RevokedAt)
-                    {
-                        RevokedAt = 0;
-                        Save();
-                        changed = true;
-                    }
                 }
+                else continue;
+                ev.Add(m);
             }
-            if (newestRevoke > RevokedAt)
+            if (ev.Count == 0) return false;
+
+            long until0 = Until, rev0 = RevokedAt;
+            string plan0 = Plan;
+            ev.Sort(delegate(WireMsg a, WireMsg b) { return a.Time.CompareTo(b.Time); });
+            foreach (WireMsg m in ev)
             {
-                SetRevoke(newestRevoke);
-                changed = true;
+                if (m.Kind == "grant") { Plan = m.Plan; Until = m.Until; RevokedAt = 0; }
+                else if (m.Kind == "revoke") { RevokedAt = m.Time; Until = 0; Plan = ""; }
+                else if (m.Kind == "restore") { RevokedAt = 0; }
             }
-            return changed;
+            if (Until == until0 && RevokedAt == rev0 && Plan == plan0) return false;
+            Save();
+            return true;
         }
 
         /// <summary>年会员档位的收款码</summary>

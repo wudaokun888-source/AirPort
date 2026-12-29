@@ -496,6 +496,12 @@ namespace AirPort
 
         // ---------------- 抓取 ----------------
         public static readonly string[] Sources = new string[] {
+            // —— 与安卓端对齐的分享链接大合集（vmess/vless/ss/trojan 纯链接列表，靠 ParseShareLinks 解析） ——
+            // 放在最前面：体检只取前 20 个可用源，这几份是节点量最大、最值得进池的
+            "https://raw.githubusercontent.com/barry-far/V2ray-Configs/main/All_Configs_Sub.txt",
+            "https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/All_Configs_Sub.txt",
+            "https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt",
+            "https://raw.githubusercontent.com/ALIILAPRO/v2rayNG-Config/main/sub.txt",
             // —— 内置 16 个公开 Clash 订阅源（均已实测可抓取） ——
             "https://raw.githubusercontent.com/haiwanai/free-nodes/main/sub.yaml",
             "https://raw.githubusercontent.com/awesome-vpn/awesome-vpn/master/clash.yaml",
@@ -512,7 +518,10 @@ namespace AirPort
             "https://raw.githubusercontent.com/ts-sf/fly/main/clash",
             "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml",
             "https://raw.githubusercontent.com/zhangkaiitugithub/passcro/main/speednodes.yaml",
-            "https://raw.githubusercontent.com/pojiezhiyuanjun/freev2/master/0528clash.yml"        };
+            "https://raw.githubusercontent.com/pojiezhiyuanjun/freev2/master/0528clash.yml",
+            "https://raw.githubusercontent.com/free18/v2ray/main/v.txt",
+            "https://raw.githubusercontent.com/vveg26/get_proxy/main/dist/clash.config.yaml",
+            "https://raw.githubusercontent.com/openrunner/clash-freenode/main/clash.yaml"        };
 
         // 备用源池：内置源挂了从这里补。启动时会先体检内置源，不够 16 个可用就从这里往下试，
         // 补齐到 16~20 个可用源为止；查出来的结果存在 sources.json，抓取时直接用这批。
@@ -1055,15 +1064,317 @@ namespace AirPort
         }
 
 
+        // ---- 分享链接解析（vmess / vless / trojan / ss）----
+        // 公开源里有一半左右是「链接列表」或 base64 订阅，只认 Clash YAML 会把这几份源整份丢掉，
+        // 候选池因此少一大半（实测：20 个源只能解析出 1.1 万条，其中大量源一条都没进）。
+        // 这里把链接转成 Clash 节点块，和 YAML 源一起参与握手与测速。
+        static string YamlQ(string v)
+        {
+            if (v == null) v = "";
+            return "\"" + v.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        }
+
+        static string B64Text(string s)
+        {
+            try
+            {
+                string t = (s == null ? "" : s).Replace("\r", "").Replace("\n", "").Replace(" ", "").Trim();
+                if (t.Length < 8) return null;
+                int pad = t.Length % 4;
+                if (pad == 2) t += "==";
+                else if (pad == 3) t += "=";
+                else if (pad == 1) return null;
+                byte[] b = Convert.FromBase64String(t);
+                if (b == null || b.Length == 0) return null;
+                return Encoding.UTF8.GetString(b);
+            }
+            catch { return null; }
+        }
+
+        // 整份订阅是 base64 时先解开（解出来要么是链接列表，要么是 YAML）
+        public static string UnwrapB64(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            if (text.Contains("proxies:") || text.Contains("://")) return text;
+            string d = B64Text(text);
+            if (d == null) return text;
+            if (d.Contains("://") || d.Contains("proxies:")) return d;
+            return text;
+        }
+
+        static bool LinkSplitHostPort(string hp, out string host, out string port)
+        {
+            host = null; port = null;
+            int i = hp.LastIndexOf(':');
+            if (i < 0) return false;
+            host = hp.Substring(0, i).Trim();
+            port = hp.Substring(i + 1).Trim();
+            if (host.StartsWith("[") && host.EndsWith("]")) host = host.Substring(1, host.Length - 2);
+            if (host.Length == 0 || port.Length == 0) return false;
+            int p;
+            return int.TryParse(port, out p) && p > 0 && p < 65536;
+        }
+
+        static string FragName(string s, string fallback)
+        {
+            int i = s.IndexOf('#');
+            if (i < 0) return fallback;
+            try { return Uri.UnescapeDataString(s.Substring(i + 1)); } catch { return fallback; }
+        }
+
+        static Dictionary<string, string> UrlQuery(string s)
+        {
+            Dictionary<string, string> m = new Dictionary<string, string>();
+            int q = s.IndexOf('?');
+            if (q < 0) return m;
+            string rest = s.Substring(q + 1);
+            int h = rest.IndexOf('#');
+            if (h >= 0) rest = rest.Substring(0, h);
+            foreach (string kv in rest.Split('&'))
+            {
+                int e = kv.IndexOf('=');
+                if (e <= 0) continue;
+                try { m[kv.Substring(0, e)] = Uri.UnescapeDataString(kv.Substring(e + 1)); } catch { }
+            }
+            return m;
+        }
+
+        static string Q(Dictionary<string, string> d, string k)
+        {
+            string v;
+            return d.TryGetValue(k, out v) ? v : null;
+        }
+
+        static string WsOpts(string path, string host)
+        {
+            if (string.IsNullOrEmpty(path)) path = "/";
+            StringBuilder sb = new StringBuilder();
+            sb.Append("  ws-opts:\n    path: ").Append(YamlQ(path)).Append("\n");
+            if (!string.IsNullOrEmpty(host))
+            {
+                string h = host.Split(',')[0].Replace("\"", "").Replace(" ", "").Trim();
+                if (h.Length > 0) sb.Append("    headers:\n      Host: ").Append(YamlQ(h)).Append("\n");
+            }
+            return sb.ToString();
+        }
+
+        static Node LinkNode(string type, string server, int port, string name, string block)
+        {
+            Node n = new Node();
+            n.Type = type; n.Server = server; n.Port = port;
+            n.Name = (name == null ? "" : name).Trim();
+            if (n.Name.Length == 0) n.Name = type + "-" + server;
+            n.Block = block.Trim();
+            return n;
+        }
+
+        static Node LinkVmess(string b64)
+        {
+            string dec = B64Text(b64);
+            if (dec == null) return null;
+            Dictionary<string, object> o;
+            try { o = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(dec); }
+            catch { return null; }
+            if (o == null) return null;
+            Func<string, string> g = delegate(string k)
+            {
+                object v;
+                if (!o.TryGetValue(k, out v) || v == null) return null;
+                return Convert.ToString(v);
+            };
+            string add = g("add");
+            string portS = g("port");
+            int port;
+            if (string.IsNullOrEmpty(add) || !int.TryParse(portS, out port) || port <= 0 || port > 65535) return null;
+            string ps = g("ps");
+            if (string.IsNullOrEmpty(ps)) ps = add;
+            string net = g("net");
+            if (string.IsNullOrEmpty(net)) net = "tcp";
+            string host = g("host");
+            string path = g("path");
+            string scy = g("scy");
+            if (string.IsNullOrEmpty(scy)) scy = "auto";
+            StringBuilder sb = new StringBuilder();
+            sb.Append("- name: ").Append(YamlQ(ps)).Append("\n");
+            sb.Append("  type: vmess\n");
+            sb.Append("  server: ").Append(add).Append("\n");
+            sb.Append("  port: ").Append(port).Append("\n");
+            sb.Append("  uuid: ").Append(YamlQ(g("id"))).Append("\n");
+            sb.Append("  alterId: ").Append(string.IsNullOrEmpty(g("aid")) ? "0" : g("aid")).Append("\n");
+            sb.Append("  cipher: ").Append(YamlQ(scy)).Append("\n");
+            sb.Append("  network: ").Append(net).Append("\n");
+            if (g("tls") == "tls") sb.Append("  tls: true\n");
+            if (!string.IsNullOrEmpty(host)) sb.Append("  servername: ").Append(YamlQ(host)).Append("\n");
+            if (net == "ws") sb.Append(WsOpts(path, host));
+            else if (net == "grpc") sb.Append("  grpc-opts:\n    grpc-service-name: ").Append(YamlQ(path)).Append("\n");
+            return LinkNode("vmess", add, port, ps, sb.ToString());
+        }
+
+        static Node LinkVless(string s)
+        {
+            string body = s.Substring(8);
+            int at = body.IndexOf('@');
+            if (at < 0) return null;
+            string uuid = body.Substring(0, at);
+            string hostPart = body.Substring(at + 1);
+            int qi = hostPart.IndexOf('?');
+            int hi = hostPart.IndexOf('#');
+            string hp = hostPart;
+            if (qi >= 0) hp = hostPart.Substring(0, qi);
+            else if (hi >= 0) hp = hostPart.Substring(0, hi);
+            string host, portS;
+            if (!LinkSplitHostPort(hp, out host, out portS)) return null;
+            int port = int.Parse(portS);
+            Dictionary<string, string> p = UrlQuery(s);
+            string name = FragName(s, host);
+            string net = Q(p, "type");
+            if (string.IsNullOrEmpty(net)) net = "tcp";
+            string security = Q(p, "security");
+            if (string.IsNullOrEmpty(security)) security = "none";
+            StringBuilder sb = new StringBuilder();
+            sb.Append("- name: ").Append(YamlQ(name)).Append("\n");
+            sb.Append("  type: vless\n");
+            sb.Append("  server: ").Append(host).Append("\n");
+            sb.Append("  port: ").Append(port).Append("\n");
+            sb.Append("  uuid: ").Append(YamlQ(uuid)).Append("\n");
+            if (security == "tls" || security == "reality")
+            {
+                sb.Append("  tls: true\n");
+                if (!string.IsNullOrEmpty(Q(p, "sni"))) sb.Append("  servername: ").Append(YamlQ(Q(p, "sni"))).Append("\n");
+                if (security == "reality")
+                {
+                    sb.Append("  reality-opts:\n");
+                    if (!string.IsNullOrEmpty(Q(p, "pbk"))) sb.Append("    public-key: ").Append(YamlQ(Q(p, "pbk"))).Append("\n");
+                    if (!string.IsNullOrEmpty(Q(p, "sid"))) sb.Append("    short-id: ").Append(YamlQ(Q(p, "sid"))).Append("\n");
+                }
+            }
+            sb.Append("  network: ").Append(net).Append("\n");
+            if (net == "ws") sb.Append(WsOpts(Q(p, "path"), Q(p, "host")));
+            else if (net == "grpc") sb.Append("  grpc-opts:\n    grpc-service-name: ").Append(YamlQ(Q(p, "serviceName"))).Append("\n");
+            return LinkNode("vless", host, port, name, sb.ToString());
+        }
+
+        static Node LinkTrojan(string s)
+        {
+            string body = s.Substring(9);
+            int at = body.IndexOf('@');
+            if (at < 0) return null;
+            string pass = body.Substring(0, at);
+            string hostPart = body.Substring(at + 1);
+            int qi = hostPart.IndexOf('?');
+            int hi = hostPart.IndexOf('#');
+            string hp = hostPart;
+            if (qi >= 0) hp = hostPart.Substring(0, qi);
+            else if (hi >= 0) hp = hostPart.Substring(0, hi);
+            string host, portS;
+            if (!LinkSplitHostPort(hp, out host, out portS)) return null;
+            int port = int.Parse(portS);
+            Dictionary<string, string> p = UrlQuery(s);
+            string name = FragName(s, host);
+            StringBuilder sb = new StringBuilder();
+            sb.Append("- name: ").Append(YamlQ(name)).Append("\n");
+            sb.Append("  type: trojan\n");
+            sb.Append("  server: ").Append(host).Append("\n");
+            sb.Append("  port: ").Append(port).Append("\n");
+            sb.Append("  password: ").Append(YamlQ(pass)).Append("\n");
+            if (!string.IsNullOrEmpty(Q(p, "sni"))) sb.Append("  sni: ").Append(YamlQ(Q(p, "sni"))).Append("\n");
+            if (p.ContainsKey("allowInsecure")) sb.Append("  skip-cert-verify: true\n");
+            if (Q(p, "type") == "ws")
+                sb.Append("  network: ws\n").Append(WsOpts(Q(p, "path"), Q(p, "host")));
+            return LinkNode("trojan", host, port, name, sb.ToString());
+        }
+
+        static Node LinkSs(string s)
+        {
+            string body = s.Substring(5);
+            string name = FragName(body, "");
+            int hash = body.IndexOf('#');
+            if (hash >= 0) body = body.Substring(0, hash);
+            string host, portS, cred;
+            if (body.IndexOf('@') >= 0)
+            {
+                int at = body.LastIndexOf('@');
+                cred = body.Substring(0, at);
+                string hp = body.Substring(at + 1);
+                int q = hp.IndexOf('?');
+                if (q >= 0) hp = hp.Substring(0, q);
+                if (!LinkSplitHostPort(hp, out host, out portS)) return null;
+                if (cred.IndexOf(':') < 0)
+                {
+                    string dc = B64Text(cred);
+                    if (dc != null) cred = dc;
+                }
+            }
+            else
+            {
+                string dec = B64Text(body);
+                if (dec == null) return null;
+                int at = dec.LastIndexOf('@');
+                if (at < 0) return null;
+                cred = dec.Substring(0, at);
+                if (!LinkSplitHostPort(dec.Substring(at + 1), out host, out portS)) return null;
+            }
+            int c = cred.IndexOf(':');
+            if (c < 0) return null;
+            string method = cred.Substring(0, c);
+            string pass = cred.Substring(c + 1);
+            int port = int.Parse(portS);
+            if (name.Length == 0) name = host;
+            StringBuilder sb = new StringBuilder();
+            sb.Append("- name: ").Append(YamlQ(name)).Append("\n");
+            sb.Append("  type: ss\n");
+            sb.Append("  server: ").Append(host).Append("\n");
+            sb.Append("  port: ").Append(port).Append("\n");
+            sb.Append("  cipher: ").Append(YamlQ(method)).Append("\n");
+            sb.Append("  password: ").Append(YamlQ(pass)).Append("\n");
+            sb.Append("  udp: true\n");
+            return LinkNode("ss", host, port, name, sb.ToString());
+        }
+
+        static List<Node> ParseShareLinks(string body, ref int raw)
+        {
+            List<Node> outList = new List<Node>();
+            foreach (string rawLine in body.Replace("\r", "").Split('\n'))
+            {
+                string s = rawLine.Trim();
+                if (s.Length < 12) continue;
+                Node n = null;
+                try
+                {
+                    if (s.StartsWith("vmess://")) { raw++; n = LinkVmess(s.Substring(8)); }
+                    else if (s.StartsWith("vless://")) { raw++; n = LinkVless(s); }
+                    else if (s.StartsWith("trojan://")) { raw++; n = LinkTrojan(s); }
+                    else if (s.StartsWith("ss://")) { raw++; n = LinkSs(s); }
+                }
+                catch { n = null; }
+                if (n != null) outList.Add(n);
+            }
+            return outList;
+        }
+
         // 解析所有源 -> 节点（去重）
         public static List<Node> BuildNodes(List<string> texts, out int raw, out int dup)
         {
             raw = 0; dup = 0;
             List<Node> list = new List<Node>();
             HashSet<string> seen = new HashSet<string>();
-            foreach (string t in texts)
+            foreach (string t0 in texts)
             {
-                if (string.IsNullOrEmpty(t)) continue;
+                if (string.IsNullOrEmpty(t0)) continue;
+                // base64 订阅先解开；解出来是链接列表就走链接解析，否则按 YAML 处理
+                string t = UnwrapB64(t0);
+                bool looksLinks = t.Contains("vmess://") || t.Contains("ss://") ||
+                                  t.Contains("trojan://") || t.Contains("vless://");
+                if (looksLinks && !t.Contains("proxies:"))
+                {
+                    foreach (Node ln in ParseShareLinks(t, ref raw))
+                    {
+                        if (ln.Server.Contains(" ")) continue;
+                        if (!seen.Add(ln.Key)) { dup++; continue; }
+                        list.Add(ln);
+                    }
+                    continue;
+                }
                 foreach (string b in ExtractBlocks(t))
                 {
                     raw++;
@@ -1703,6 +2014,8 @@ namespace AirPort
         {
             err = "";
             string[] urls = new string[] {
+                // HTTP 优先：不少免费节点过 TLS 时握手被干扰，HTTP 还能跑，先试它命中率最高
+                "http://speed.cloudflare.com/__down?bytes=" + bytes.ToString(),
                 "https://speed.cloudflare.com/__down?bytes=" + bytes.ToString(),
                 "https://cachefly.cachefly.net/3mb.test",
                 "http://cachefly.cachefly.net/3mb.test"
@@ -1717,7 +2030,7 @@ namespace AirPort
                     HttpWebRequest req = (HttpWebRequest)WebRequest.Create(u);
                     req.Proxy = new WebProxy("http://127.0.0.1:" + proxyPort);
                     // Timeout 只覆盖"建连 + 拿到响应头"，死节点 3.5 秒就放弃，不必耗满整个预算
-                    req.Timeout = Math.Min(left, 3500);
+                    req.Timeout = Math.Min(left, 4500);
                     req.ReadWriteTimeout = left;
                     req.UserAgent = "Mozilla/5.0 AirPort/1.22";
                     req.KeepAlive = false;
@@ -1761,36 +2074,52 @@ namespace AirPort
             long total = 0;
             Stopwatch wall = Stopwatch.StartNew();
             long perConn = Math.Max(256 * 1024, totalCap / conns + 262144);
+            // 测速源按命中率排：HTTPS 到 cloudflare 在免费节点上经常被判 0（握手被干扰），
+            // 单源一刀切会让精测把粗筛里明明有吞吐的节点全打成 0，所以留四个源轮着试。
+            string[] speedSrcs = new string[] {
+                "http://speed.cloudflare.com/__down?bytes=",
+                "https://speed.cloudflare.com/__down?bytes=",
+                "http://cachefly.cachefly.net/3mb.test",
+                "https://cachefly.cachefly.net/3mb.test"
+            };
             List<Thread> ts = new List<Thread>();
             for (int i = 0; i < conns; i++)
             {
+                int slot = i;
                 Thread t = new Thread(delegate()
                 {
-                    try
+                    for (int k = 0; k < speedSrcs.Length; k++)
                     {
-                        string u = "https://speed.cloudflare.com/__down?bytes=" + perConn.ToString()
-                                 + "&r=" + Guid.NewGuid().ToString("N");
-                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(u);
-                        req.Proxy = new WebProxy("http://127.0.0.1:" + proxyPort);
-                        req.Timeout = Math.Min(windowMs, 5000);
-                        req.ReadWriteTimeout = windowMs;
-                        req.UserAgent = "Mozilla/5.0 AirPort/1.24";
-                        req.KeepAlive = false;
-                        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                        using (Stream s = resp.GetResponseStream())
+                        if (wall.ElapsedMilliseconds > windowMs) return;
+                        if (System.Threading.Interlocked.Read(ref total) >= totalCap) return;
+                        try
                         {
-                            byte[] buf = new byte[65536];
-                            while (true)
+                            string u = speedSrcs[(slot + k) % speedSrcs.Length];
+                            if (u.IndexOf("bytes=") >= 0) u += perConn.ToString() + "&r=" + Guid.NewGuid().ToString("N");
+                            long before = System.Threading.Interlocked.Read(ref total);
+                            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(u);
+                            req.Proxy = new WebProxy("http://127.0.0.1:" + proxyPort);
+                            req.Timeout = Math.Max(1500, Math.Min(windowMs, 5000));
+                            req.ReadWriteTimeout = windowMs;
+                            req.UserAgent = "Mozilla/5.0 AirPort/1.24";
+                            req.KeepAlive = false;
+                            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                            using (Stream s = resp.GetResponseStream())
                             {
-                                int n = s.Read(buf, 0, buf.Length);
-                                if (n <= 0) break;
-                                System.Threading.Interlocked.Add(ref total, n);
-                                if (System.Threading.Interlocked.Read(ref total) >= totalCap) break;
-                                if (wall.ElapsedMilliseconds > windowMs) break;
+                                byte[] buf = new byte[65536];
+                                while (true)
+                                {
+                                    int n = s.Read(buf, 0, buf.Length);
+                                    if (n <= 0) break;
+                                    System.Threading.Interlocked.Add(ref total, n);
+                                    if (System.Threading.Interlocked.Read(ref total) >= totalCap) break;
+                                    if (wall.ElapsedMilliseconds > windowMs) break;
+                                }
                             }
+                            if (System.Threading.Interlocked.Read(ref total) > before) return;  // 这个源已经跑出流量，不再换源
                         }
+                        catch (Exception ex) { lock (ts) { lastErr = ex.Message; } }
                     }
-                    catch (Exception ex) { lock (ts) { lastErr = ex.Message; } }
                 });
                 t.IsBackground = true; ts.Add(t); t.Start();
             }

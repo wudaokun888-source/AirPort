@@ -69,7 +69,7 @@ namespace AirPort
 
             uiTimer = new System.Windows.Forms.Timer();
             uiTimer.Interval = 1000;
-            uiTimer.Tick += delegate { TickStats(); };
+            uiTimer.Tick += delegate { TickStats(); TickFetchClock(); };
             uiTimer.Start();
         }
 

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -17,7 +17,7 @@ namespace AirPort
         System.Windows.Forms.Timer notifTimer;
         PictureBox logoNav;
         Card cardNav, cardCountry, cardFetch;
-        Label lbBrand, lbNavCap, lbCountryCap, lbFetchTip, lbFetchStat, lbPowerHint, lbFetchTitle, lbNavFoot, lbAbout, lbFetchPct;
+        Label lbBrand, lbNavCap, lbCountryCap, lbFetchTip, lbFetchStat, lbPowerHint, lbFetchTitle, lbNavFoot, lbAbout, lbFetchPct, lbFetchTimer;
         Label lbFreeHint;          // 免费版额度：本次剩余时间 + 今日剩余获取次数，贴在「启用代理」下方
         Label lbNavFetch;          // 侧栏常驻的获取进度（哪一页都看得见）
         LineProgress pbNav;
@@ -36,6 +36,7 @@ namespace AirPort
         PillButton btnSrcApply;
         Dictionary<string, string> cityOf = new Dictionary<string, string>();
         PillButton btnPower, btnFetchBig;
+        PillButton segFetchQuick, segFetchFull;   // 获取节点：快速 / 完全 两种筛选模式
         PillButton btnSpeedTest;   // 概览页「下载测速」：对当前节点跑 30 秒全速下载
         bool speedTesting;         // 测速进行中
         Core.LiveFlag liveFlag;    // 当前这轮测速的停止标志，点「停止测速」立刻收尾
@@ -193,8 +194,31 @@ namespace AirPort
                 9f, false, Ui.Sub);
             cardFetch.Controls.Add(lbFetchTip);
 
+            // 筛选模式：快速 / 完全（和安卓端同一套说法），选中态用主色，未选走中性灰
+            segFetchQuick = new PillButton();
+            segFetchQuick.Text = "快速筛选";
+            segFetchQuick.Small = true;
+            segFetchQuick.Radius = 13f;
+            segFetchQuick.Click += delegate { SetFetchMode(false); };
+            cardFetch.Controls.Add(segFetchQuick);
+
+            segFetchFull = new PillButton();
+            segFetchFull.Text = "完全筛选";
+            segFetchFull.Small = true;
+            segFetchFull.Radius = 13f;
+            segFetchFull.Click += delegate { SetFetchMode(true); };
+            cardFetch.Controls.Add(segFetchFull);
+            ApplyFetchMode();
+
             lbFetchStat = Mk("可用节点 0 · 最快 —", 9.5f, true, Ui.Txt);
             cardFetch.Controls.Add(lbFetchStat);
+
+            // 计时：点「获取免费节点」那一刻开始走，分:秒 显示，跑完停在总用时
+            lbFetchTimer = Mk("", 9.5f, true, Ui.Accent);
+            lbFetchTimer.TextAlign = ContentAlignment.MiddleRight;
+            cardFetch.Controls.Add(lbFetchTimer);
+
+            // 获取完成报告：两行，跑完才出现，下次获取开始时清空
 
             // 获取进度百分比（大号，跟进度条并排）
             lbFetchPct = Mk("0%", 13f, true, Ui.Txt);
@@ -208,19 +232,20 @@ namespace AirPort
             lbSrcT = Mk("自定义订阅源", 11f, true, Ui.Txt);
             cardSrc.Controls.Add(lbSrcT);
 
-            lbSrcNote2 = Mk("一行一个 Clash 订阅地址，会和内置 16 个源一起抓取；留空则只用内置源", 8.0f, false, Ui.Sub);
+            lbSrcNote2 = Mk("多个 Clash 订阅地址用空格或逗号分隔，会和内置 16 个源一起抓取；留空则只用内置源", 8.0f, false, Ui.Sub);
             cardSrc.Controls.Add(lbSrcNote2);
 
             boxSrc = new FieldBox();
             cardSrc.Controls.Add(boxSrc);
 
             txtSrcEdit = new TextBox();
-            txtSrcEdit.Multiline = true;
-            txtSrcEdit.ScrollBars = ScrollBars.None;   // 原生竖滚动条的两个箭头在浅色圆角框里很扎眼，用滚轮/光标滚动即可
+            txtSrcEdit.Multiline = false;              // 和「手机订阅链接」同一个单行输入样式
+            txtSrcEdit.Height = Z(20);
             txtSrcEdit.BorderStyle = BorderStyle.None;
             txtSrcEdit.BackColor = Color.FromArgb(242, 242, 247);
             txtSrcEdit.ForeColor = Ui.Txt;
-            txtSrcEdit.Font = new Font("Consolas", 9F);
+            txtSrcEdit.Font = Ui.F(9f, false);
+            txtSrcEdit.TabStop = true;
             boxSrc.Controls.Add(txtSrcEdit);
 
             btnSrcApply = new PillButton();
@@ -735,7 +760,7 @@ namespace AirPort
         {
             if (s == null) return 0;
             int n = 0;
-            foreach (string ln in s.Replace("\r", "").Split('\n'))
+            foreach (string ln in s.Replace("\r", "").Split(new char[] { '\n', ' ', '\t', ',', '，', ';', '；' }))
                 if (ln.Trim().Length > 4) n++;
             return n;
         }
@@ -1225,6 +1250,35 @@ namespace AirPort
             catch (Exception ex) { Core.Log("生成订阅失败: " + ex.Message); }
         }
 
+        // ---------------- 获取计时与完成报告 ----------------
+        DateTime fetchStartAt = DateTime.MinValue;   // 点「获取免费节点」那一刻
+        int lastFetchSec = 0;                        // 上一轮总用时（秒）
+        string fetchReport = "";                     // 上一轮完成的报告（追加进下方日志滚动区）
+
+        static string MmSs(int sec)
+        {
+            if (sec < 0) sec = 0;
+            return (sec / 60).ToString("00") + ":" + (sec % 60).ToString("00");
+        }
+
+        /// <summary>每秒刷一次：跑着显示「已用 分:秒」，跑完停在「用时 分:秒」并挂出完成报告。</summary>
+        void TickFetchClock()
+        {
+            try
+            {
+                if (lbFetchTimer != null && !lbFetchTimer.IsDisposed)
+                {
+                    if (fetching && fetchStartAt != DateTime.MinValue)
+                        lbFetchTimer.Text = "已用 " + MmSs((int)DateTime.Now.Subtract(fetchStartAt).TotalSeconds);
+                    else if (lastFetchSec > 0)
+                        lbFetchTimer.Text = "用时 " + MmSs(lastFetchSec);
+                    else
+                        lbFetchTimer.Text = "";
+                }
+            }
+            catch { }
+        }
+
         void UpdateFetchStat()
         {
             if (lbFetchStat == null) return;
@@ -1240,6 +1294,43 @@ namespace AirPort
         }
 
         // ---------------- 布局 ----------------
+        /// <summary>刷新「快速 / 完全」两个胶囊的选中态，并把方案说明写进卡片文案（耗时与产出都说清楚）。</summary>
+        /// <summary>切换获取筛选模式（快速 / 完全）。获取或测速进行中直接拒绝：中途切会重建内核，本轮握手几乎全废（实测 375 个候选只剩 1 个）。</summary>
+        void SetFetchMode(bool full)
+        {
+            if (BusyPublic)
+            {
+                Core.Log("获取进行中，忽略筛选模式切换（避免打断本轮测速）");
+                ShowToast("获取进行中，本轮完成后才能切换筛选模式", Ui.Orange);
+                return;
+            }
+            if (set.FetchFull == full) return;
+            set.FetchFull = full; SaveSet(); ApplyFetchMode();
+            Core.Log(full ? "获取模式切换为：完全筛选" : "获取模式切换为：快速筛选");
+            ShowToast(full ? "完全筛选 · 约 6～10 分钟，可用节点留得更多" : "快速筛选 · 约 1 分钟出结果", Ui.Accent);
+        }
+
+        void ApplyFetchMode()
+        {
+            bool full = set.FetchFull;
+            if (segFetchQuick != null)
+            {
+                segFetchQuick.Style = full ? PillButton.Kind.Gray : PillButton.Kind.Primary;
+                segFetchQuick.Invalidate();
+            }
+            if (segFetchFull != null)
+            {
+                segFetchFull.Style = full ? PillButton.Kind.Primary : PillButton.Kind.Gray;
+                segFetchFull.Invalidate();
+            }
+            if (lbFetchTip != null)
+            {
+                lbFetchTip.Text = full
+                    ? "完全筛选（默认）：候选池 1800 个，端口复测 2.2 秒、粗筛 1.5 MB、精测 3 路并行 2 条连接 6 MB，前 12 名再独占带宽复测一轮，并逐个验证网页能否打开。通常 6～10 分钟，可用节点留得更多。"
+                    : "快速筛选：候选池 900 个，端口 1.5 秒、粗筛 1 MB、精测 4 MB，通常 1～2 分钟出结果，适合马上要能用的节点。";
+            }
+        }
+
         void LayoutClash(int w, int h)
         {
             int pad = Z(14);
@@ -1375,7 +1466,13 @@ namespace AirPort
                 lbFetchTitle.SetBounds(Z(18), Z(16), Z(260), Z(26));
                 btnFetchBig.SetBounds(Z(18), Z(52), Z(210), Z(58));
                 lbFetchTip.SetBounds(Z(246), Z(56), cw - Z(264), Z(54));
-                lbFetchStat.SetBounds(Z(18), Z(114), cw - Z(36), Z(24));
+                lbFetchStat.SetBounds(Z(18), Z(114), cw - Z(36) - Z(112), Z(24));
+                lbFetchTimer.SetBounds(cw - Z(18) - Z(104), Z(114), Z(104), Z(24));
+                
+                // 模式胶囊贴在卡片标题行右端，和标题同一基线
+                int segW = Math.Max(Z(74), Z(78));
+                segFetchFull.SetBounds(cw - Z(18) - segW, Z(14), segW, Z(26));
+                segFetchQuick.SetBounds(cw - Z(18) - segW * 2 - Z(8), Z(14), segW, Z(26));
                 pb.Gradient = true;
                 pb.SetBounds(x0 + Z(18), Z(44) + Z(150), cw - Z(36) - Z(78), Z(12));
                 lbFetchPct.SetBounds(x0 + cw - Z(18) - Z(68), Z(44) + Z(140), Z(68), Z(30));
@@ -1394,14 +1491,14 @@ namespace AirPort
                 btnRegenSub.SetBounds(cw - Z(18) - Z(140), Z(82), Z(140), Z(28));
                 lbSubNote.SetBounds(Z(18), Z(84), Math.Max(Z(120), cw - Z(36) - Z(152)), Z(26));
 
-                cardSrc.SetBounds(x0, Z(404), cw, Z(132));
+                cardSrc.SetBounds(x0, Z(404), cw, Z(104));
                 lbSrcT.SetBounds(Z(18), Z(12), Z(220), Z(24));
                 lbSrcNote2.SetBounds(Z(18), Z(36), Math.Max(Z(120), cw - Z(36)), Z(18));
-                boxSrc.SetBounds(Z(18), Z(58), Math.Max(Z(80), cw - Z(36) - Z(96)), Z(62));
-                txtSrcEdit.SetBounds(Z(8), Z(6), Math.Max(Z(40), cw - Z(36) - Z(96) - Z(18)), Z(50));
+                boxSrc.SetBounds(Z(18), Z(58), Math.Max(Z(80), cw - Z(36) - Z(96)), Z(34));
+                txtSrcEdit.SetBounds(Z(10), Z(8), Math.Max(Z(40), cw - Z(36) - Z(96) - Z(20)), Z(18));
                 btnSrcApply.SetBounds(cw - Z(18) - Z(88), Z(58), Z(88), Z(34));
 
-                int logY = Z(548);   // 三张卡按 216/120/132 + 12 间距依次排下来，日志卡从 548 起
+                int logY = Z(520);   // 三张卡按 216/120/104 + 12 间距依次排下来，日志卡从 520 起
                 cardLog.SetBounds(x0, logY, cw, Math.Max(Z(110), h - pad - logY));
                 txtLog.SetBounds(Z(18), Z(12), Math.Max(Z(10), cw - Z(36)), Math.Max(Z(30), h - pad - logY - Z(24)));
             }

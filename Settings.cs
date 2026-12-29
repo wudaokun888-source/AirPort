@@ -18,6 +18,27 @@ namespace AirPort
             public int MinSpeed = 120;        // 入选最低速度 KB/s
             public int TargetCount = 30;      // 保底可用节点数
             public int MaxKeep = 50;          // 最多保留节点数
+            public bool FetchFull = true;     // 获取节点模式：true=完全筛选（更细，慢），false=快速筛选（快）
+
+            /// <summary>实际生效的节点上限：免费版硬顶 10 条（设置里调多高都不越界），会员按设置走</summary>
+            public int KeepLimit
+            {
+                get
+                {
+                    if (Vip.IsVip || !Vip.EnforceFreeLimits) return MaxKeep;
+                    return MaxKeep < 10 ? MaxKeep : 10;
+                }
+            }
+            /// <summary>免费版保底数也不能超过 10 条</summary>
+            public int TargetLimit
+            {
+                get
+                {
+                    if (Vip.IsVip || !Vip.EnforceFreeLimits) return TargetCount;
+                    return TargetCount < 10 ? TargetCount : 10;
+                }
+            }
+
             public int SwitchBelow = 130;     // 低于该速度就切换
             public int CheckSec = 12;         // 监测间隔（秒）
             public bool RemoveDead = true;    // 自动剔除失效节点

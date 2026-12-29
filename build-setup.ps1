@@ -1,8 +1,8 @@
-﻿# 打包 AirPort 安装程序：把主程序内嵌进安装器，输出单文件 Setup
+# 打包 AirPort 安装程序：把主程序内嵌进安装器，输出单文件 Setup
 $ErrorActionPreference = 'Stop'
 $root = 'C:\Users\wudao\Doubao\AirPort-1.22'
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$ver = '1.67'
+$ver = '1.78'
 $out = Join-Path $root "AirPort-Setup-$ver.exe"
 $obj = Join-Path $root 'obj'
 if (-not (Test-Path $obj)) { New-Item -ItemType Directory -Path $obj | Out-Null }

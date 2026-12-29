@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Threading;
@@ -11,7 +11,9 @@ namespace AirPort
     {
         Card cardVipStatus, cardVipQr, cardVipBuy, cardVipAct, cardVipHelp;
         Label lbVipTitle, lbVipState, lbVipDev, lbQrCap, lbVipAmt, lbVipAmtCap;
+        Label lbVipPlan, lbVipFlag;
         Label lbBuyCap, lbPlanNote, lbTxnCap, lbTxnHint, lbActCap, lbActHint;
+        Label lbVipDisc;
         Label lbVipHelpName, lbVipHelpSub, lbVipHelpState;
         PillButton btnVipCopy, btnPlanYear, btnPlanLife, btnTxn, btnAct, btnVipChat;
         RoundBadge badgeVipHelp;
@@ -30,7 +32,13 @@ namespace AirPort
             Controls.Add(cardVipStatus);
             lbVipTitle = Mk("会员中心", 12f, true, Ui.Txt);
             cardVipStatus.Controls.Add(lbVipTitle);
-            lbVipState = Mk("免费版", 9.5f, false, Ui.Txt);
+            // 当前会员状态：大字档位 + 右侧开通状态 + 下方一行明细
+            lbVipPlan = Mk("免费版", 15f, true, Ui.Txt);
+            cardVipStatus.Controls.Add(lbVipPlan);
+            lbVipFlag = Mk("未开通", 9f, false, Ui.Sub);
+            lbVipFlag.TextAlign = ContentAlignment.MiddleRight;
+            cardVipStatus.Controls.Add(lbVipFlag);
+            lbVipState = Mk("免费版", 9f, false, Ui.Sub);
             cardVipStatus.Controls.Add(lbVipState);
             lbVipDev = Mk("设备码 —", 9f, false, Ui.Sub);
             cardVipStatus.Controls.Add(lbVipDev);
@@ -49,7 +57,7 @@ namespace AirPort
             // ---- 左：收款码 ----
             cardVipQr = new Card(); cardVipQr.Radius = 16f;
             Controls.Add(cardVipQr);
-            lbQrCap = Mk("微信扫码付款", 8.5f, false, Ui.Sub);
+            lbQrCap = Mk("微信扫码付款", 9f, false, Ui.Sub);
             cardVipQr.Controls.Add(lbQrCap);
             picQr = new PictureBox();
             picQr.SizeMode = PictureBoxSizeMode.Zoom;
@@ -67,7 +75,7 @@ namespace AirPort
             // ---- 右：套餐 + 交易单号 ----
             cardVipBuy = new Card(); cardVipBuy.Radius = 16f;
             Controls.Add(cardVipBuy);
-            lbBuyCap = Mk("选择套餐", 8.5f, false, Ui.Sub);
+            lbBuyCap = Mk("选择套餐", 9f, false, Ui.Sub);
             cardVipBuy.Controls.Add(lbBuyCap);
 
             btnPlanYear = PlanButton("年会员　¥19.9");
@@ -78,10 +86,14 @@ namespace AirPort
             btnPlanLife.Click += delegate { SelectPlan(false); };
             cardVipBuy.Controls.Add(btnPlanLife);
 
-            lbPlanNote = Mk("年会员 ¥19.9 · 365 天", 8f, false, Ui.Sub);
+            lbPlanNote = Mk("年会员 ¥19.9 · 365 天", 9f, false, Ui.Sub);
             cardVipBuy.Controls.Add(lbPlanNote);
 
-            lbTxnCap = Mk("付款后提交交易单号", 8.5f, false, Ui.Sub);
+            // 免责条款：跟在两档价格下面，说清「虚拟服务 + 公开节点 + 自担风险」
+            lbVipDisc = Mk("免责条款：会员为虚拟服务，开通后不支持退款；节点均采集自公开网络，仅供个人学习与技术测试，请在遵守当地法律法规的前提下使用，因使用产生的任何后果由使用者自行承担。", 9f, false, Ui.Sub);
+            cardVipBuy.Controls.Add(lbVipDisc);
+
+            lbTxnCap = Mk("付款后提交交易单号", 9f, false, Ui.Sub);
             cardVipBuy.Controls.Add(lbTxnCap);
 
             fieldTxn = new FieldBox();
@@ -90,7 +102,7 @@ namespace AirPort
             txtTxn.BorderStyle = BorderStyle.None;
             txtTxn.BackColor = Color.FromArgb(242, 242, 247);
             txtTxn.ForeColor = Ui.Txt;
-            txtTxn.Font = Ui.F(9.5f, false);
+            txtTxn.Font = Ui.F(8f, false);
             fieldTxn.Controls.Add(txtTxn);
 
             btnTxn = new PillButton();
@@ -98,17 +110,17 @@ namespace AirPort
             btnTxn.Style = PillButton.Kind.Primary;
             btnTxn.Radius = 12f;
             btnTxn.UseOwnFont = true;
-            btnTxn.Font = Ui.F(9.5f, true);
+            btnTxn.Font = Ui.F(10f, true);
             btnTxn.Click += delegate { SubmitPay(); };
             cardVipBuy.Controls.Add(btnTxn);
 
-            lbTxnHint = Mk("微信支付凭证里的交易单号，核对后自动开通。", 8f, false, Ui.Sub);
+            lbTxnHint = Mk("微信支付凭证里的交易单号，核对后自动开通。", 9f, false, Ui.Sub);
             cardVipBuy.Controls.Add(lbTxnHint);
 
             // ---- 底部：激活码 ----
             cardVipAct = new Card(); cardVipAct.Radius = 16f;
             Controls.Add(cardVipAct);
-            lbActCap = Mk("已有激活码", 8.5f, false, Ui.Sub);
+            lbActCap = Mk("已有激活码", 9f, false, Ui.Sub);
             cardVipAct.Controls.Add(lbActCap);
 
             fieldCode = new FieldBox();
@@ -117,7 +129,7 @@ namespace AirPort
             txtCode.BorderStyle = BorderStyle.None;
             txtCode.BackColor = Color.FromArgb(242, 242, 247);
             txtCode.ForeColor = Ui.Txt;
-            txtCode.Font = Ui.F(9.5f, false);
+            txtCode.Font = Ui.F(9f, false);
             txtCode.TextChanged += delegate { AutoFillCode(); };
             fieldCode.Controls.Add(txtCode);
 
@@ -126,11 +138,11 @@ namespace AirPort
             btnAct.Style = PillButton.Kind.Gray;
             btnAct.Radius = 12f;
             btnAct.UseOwnFont = true;
-            btnAct.Font = Ui.F(9.5f, true);
+            btnAct.Font = Ui.F(10f, true);
             btnAct.Click += delegate { ActivateCode(); };
             cardVipAct.Controls.Add(btnAct);
 
-            lbActHint = Mk("粘贴 16 位激活码，带说明文字也能识别。", 8f, false, Ui.Sub);
+            lbActHint = Mk("粘贴 16 位激活码，带说明文字也能识别。", 9f, false, Ui.Sub);
             cardVipAct.Controls.Add(lbActHint);
 
             // ---- 联系客服：放在会员页，付款/开通/掉会员都在这一页能直接问作者 ----
@@ -160,7 +172,7 @@ namespace AirPort
             btnVipChat.Style = PillButton.Kind.Primary;
             btnVipChat.Radius = 12f;
             btnVipChat.UseOwnFont = true;
-            btnVipChat.Font = Ui.F(9.5f, true);
+            btnVipChat.Font = Ui.F(10f, true);
             btnVipChat.Click += delegate
             {
                 try { Core.Log("[vip] 点击开始在线对话"); } catch { }
@@ -222,8 +234,28 @@ namespace AirPort
         void ApplyVipToUI()
         {
             if (lbVipState == null) return;
-            lbVipState.Text = Vip.StateLine() + (Vip.IsVip ? "" : " · 今日剩余 " + Vip.FetchLeft + " 次");
-            lbVipState.ForeColor = Vip.IsVip ? Ui.Green : Ui.Txt;
+            bool vip = Vip.IsVip;
+            bool life = vip && Vip.Plan != null && Vip.Plan.IndexOf("终身") >= 0;
+            if (lbVipPlan != null)
+            {
+                lbVipPlan.Text = vip ? (life ? "终身会员" : (Vip.Plan.Length > 0 ? Vip.Plan : "会员")) : "免费版";
+                lbVipPlan.ForeColor = vip ? Ui.Green : Ui.Txt;
+            }
+            if (lbVipFlag != null)
+            {
+                lbVipFlag.Text = vip ? "已开通" : "未开通";
+                lbVipFlag.ForeColor = vip ? Ui.Green : Ui.Sub;
+            }
+            if (!vip)
+                lbVipState.Text = "代理每天累计 " + Vip.FreeProxyMinutes + " 分钟 · 每天 " + Vip.FreeFetchesPerDay + " 次获取 · 今日还可获取 " + Vip.FetchLeft + " 次";
+            else if (life)
+                lbVipState.Text = "永久有效 · 不限时长与获取次数";
+            else
+            {
+                long days = (long)Math.Ceiling((Vip.Until - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 86400000.0);
+                if (days < 0) days = 0;
+                lbVipState.Text = "有效期至 " + Vip.FmtDate(Vip.Until) + " · 剩余 " + days + " 天";
+            }
             lbVipDev.Text = "设备码 " + Vip.DeviceCode;
             if (Vip.IsVip)
             {
@@ -364,36 +396,39 @@ namespace AirPort
                 return;
             }
             string t;
-            if (kernelUp && Vip.ProxyStartMs > 0)
-            {
-                long used = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Vip.ProxyStartMs;
-                long left = Vip.FreeProxyMinutes * 60000L - used;
-                if (left < 0) left = 0;
-                t = "免费版 · 本次剩 " + (left / 60000).ToString("00") + ":" + ((left / 1000) % 60).ToString("00");
-            }
-            else
-            {
-                t = "免费版 · 单次 " + Vip.FreeProxyMinutes + " 分钟";
-            }
+            long leftMs = Vip.ProxyLeftMs;
+            long left = leftMs > Vip.FreeProxyMinutes * 60000L ? Vip.FreeProxyMinutes * 60000L : leftMs;
+            if (left < 0) left = 0;
+            t = "免费版 · 今日剩 " + (left / 60000).ToString("00") + ":" + ((left / 1000) % 60).ToString("00");
             t += " · 今日还可获取 " + Vip.FetchLeft + " 次";
             if (lbFreeHint.Text != t) lbFreeHint.Text = t;
         }
 
-        /// <summary>免费版单次代理 30 分钟：到点自动停，并提示开通会员</summary>
+        /// <summary>免费版每天累计 30 分钟：到点自动停，先解释清楚额度规则再给开通入口</summary>
         void CheckFreeProxyLimit()
         {
             UpdateFreeHint();
             if (!Vip.EnforceFreeLimits || Vip.IsVip) return;
             if (!kernelUp) { freeLimitToastShown = false; return; }
             if (Vip.ProxyStartMs <= 0) return;
-            if (Vip.ProxyMinutes < Vip.FreeProxyMinutes) return;
+            if (Vip.ProxyLeftMs > 0) return;
             StopProxy(true);
             if (!freeLimitToastShown)
             {
                 freeLimitToastShown = true;
-                ShowToast("免费版单次代理 " + Vip.FreeProxyMinutes + " 分钟，已自动断开；开通会员不限时长", Ui.Orange);
+                OfferMember("今日免费额度已用完",
+                    "代理时长今天累计 30 分钟、节点获取 2 次，明天 00:00 自动恢复。\n暂停再启动不会重置额度。");
                 ApplyVipToUI();
             }
+        }
+
+        /// <summary>免费额度用尽时的说明卡：先讲清规则，再问要不要开通会员</summary>
+        public void OfferMember(string caption, string body)
+        {
+            bool go = AlertBox.Confirm(this,
+                body + "\n\n开通会员：不限时长、不限次数、最多 200 条节点。",
+                caption, "开通会员", "知道了");
+            if (go) Safe(delegate { SetPage(4); });
         }
 
         void VipPoll()
@@ -449,25 +484,27 @@ namespace AirPort
         {
             // BuildClash 里 FillCountries 会先触发一次 LayoutAll，那时会员页还没建出来
             if (cardVipStatus == null) return;
-            // 状态卡
-            cardVipStatus.SetBounds(x0, Z(44), cw, Z(96));
+            // 状态卡（档位大字 + 开通状态 + 明细 + 设备码）
+            cardVipStatus.SetBounds(x0, Z(44), cw, Z(124));
             lbVipTitle.SetBounds(Z(18), Z(12), Z(200), Z(22));
-            lbVipState.SetBounds(Z(18), Z(38), Math.Max(Z(120), cw - Z(36) - Z(120)), Z(20));
-            lbVipDev.SetBounds(Z(18), Z(62), Math.Max(Z(120), cw - Z(36) - Z(120)), Z(18));
-            btnVipCopy.SetBounds(cw - Z(18) - Z(104), Z(50), Z(104), Z(30));
+            if (lbVipFlag != null) lbVipFlag.SetBounds(Math.Max(Z(140), cw - Z(18) - Z(120)), Z(14), Z(120), Z(20));
+            if (lbVipPlan != null) lbVipPlan.SetBounds(Z(18), Z(36), Math.Max(Z(120), cw - Z(36)), Z(26));
+            lbVipState.SetBounds(Z(18), Z(64), Math.Max(Z(120), cw - Z(36)), Z(18));
+            lbVipDev.SetBounds(Z(18), Z(92), Math.Max(Z(120), cw - Z(36) - Z(120)), Z(18));
+            btnVipCopy.SetBounds(cw - Z(18) - Z(104), Z(86), Z(104), Z(30));
 
             // 窗口拉矮时整页压缩：正常间距 12，紧凑 8；收款码卡、激活码卡、客服卡一起收，
             // 保证最后一张卡完整落在可视区里，任何尺寸都不裁字
-            int normalTotal = Z(44) + Z(96) + Z(12) + Z(300) + Z(12) + Z(94) + Z(12) + Z(88);
+            int normalTotal = Z(44) + Z(124) + Z(12) + Z(308) + Z(12) + Z(94) + Z(12) + Z(88);
             bool tight = normalTotal + Z(8) > h;
             int gap = tight ? Z(8) : Z(12);
-            int qh = tight ? Z(256) : Z(300);
+            int qh = tight ? Z(276) : Z(308);
             int actH = tight ? Z(88) : Z(94);
             int helpH = tight ? Z(76) : Z(88);
 
             // 左：收款码
             int qw = Math.Min(Z(232), Math.Max(Z(200), cw / 3));
-            int qy = Z(44) + Z(96) + gap;
+            int qy = Z(44) + Z(124) + gap;
             cardVipQr.SetBounds(x0, qy, qw, qh);
             lbQrCap.SetBounds(Z(16), Z(12), qw - Z(32), Z(20));
             int side = Math.Min(tight ? Z(140) : Z(176), qw - Z(48));
@@ -487,17 +524,23 @@ namespace AirPort
             int plan2 = plan1 + planH + (tight ? Z(4) : Z(6));
             btnPlanYear.SetBounds(Z(18), plan1, inW, planH);
             btnPlanLife.SetBounds(Z(18), plan2, inW, planH);
-            int noteY = plan2 + planH + (tight ? Z(6) : Z(8));
-            lbPlanNote.SetBounds(Z(18), noteY, inW, Z(16));
-            int txnCapY = noteY + Z(22);
+            int noteY = plan2 + planH + (tight ? Z(4) : Z(8));
+            lbPlanNote.SetBounds(Z(18), noteY, inW, Z(18));
+            int txnCapY = noteY + Z(24);
             lbTxnCap.SetBounds(Z(18), txnCapY, inW, Z(16));
-            int fieldY = txnCapY + Z(20);
+            int fieldY = txnCapY + Z(22);
             int fieldH = tight ? Z(32) : Z(34);
             int btnW = Z(126);
             fieldTxn.SetBounds(Z(18), fieldY, Math.Max(Z(120), inW - btnW - Z(10)), fieldH);
-            txtTxn.SetBounds(Z(10), Z(8), Math.Max(Z(60), inW - btnW - Z(38)), Z(17));
+            txtTxn.SetBounds(Z(4), Z(9), Math.Max(Z(60), inW - btnW - Z(38)), Z(17));
             btnTxn.SetBounds(Z(18) + Math.Max(Z(120), inW - btnW - Z(10)) + Z(10), fieldY, btnW, fieldH);
-            lbTxnHint.SetBounds(Z(18), fieldY + fieldH + Z(4), inW, Z(28));
+            lbTxnHint.SetBounds(Z(18), fieldY + fieldH + Z(4), inW, Z(22));
+
+            // 免责条款压在这张卡最后一行：不打断「选套餐 → 付款 → 提交单号」的主流程，
+            // 又和上面留足 24 的呼吸，不和「付款后提交交易单号」黏在一起
+            int discY = fieldY + fieldH + (tight ? Z(36) : Z(40));
+            int discH = tight ? Z(38) : Z(44);
+            lbVipDisc.SetBounds(Z(18), discY, inW, discH);
 
             // 底部：激活码
             int actY = qy + qh + gap;

@@ -1,4 +1,4 @@
-﻿// AirPort 联系客服：与安卓端同一套通道（ntfy 密文），作者人工回复
+// AirPort 联系客服：与安卓端同一套通道（ntfy 密文），作者人工回复
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -560,7 +560,7 @@ namespace AirPort
 
         int ChipWidth(string s)
         {
-            using (Font f = Ui.F(9f, false))
+            using (Font f = Ui.F(8.5f, false))
             {
                 Size sz = TextRenderer.MeasureText(s, f, new Size(int.MaxValue, Ui.Z(30)), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
                 return sz.Width + Ui.Z(26);
@@ -718,7 +718,7 @@ namespace AirPort
         int MsgHeight(WireMsg m)
         {
             if (m.Kind == "sys") return Ui.Z(26);
-            using (Font f = Ui.F(10f, false))
+            using (Font f = Ui.F(8.5f, false))
             {
                 Size sz = TextRenderer.MeasureText(m.Text, f, new Size(Math.Max(Ui.Z(60), BubbleMaxW - Ui.Z(24)), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
                 return sz.Height + Ui.Z(18) + Ui.Z(12);
@@ -829,7 +829,7 @@ namespace AirPort
                 int h = MsgHeight(m);
                 if (m.Kind == "sys")
                 {
-                    using (Font f = Ui.F(9f, false))
+                    using (Font f = Ui.F(8.5f, false))
                     using (SolidBrush sb = new SolidBrush(Ui.Orange))
                     using (StringFormat sf = new StringFormat())
                     {
@@ -839,7 +839,7 @@ namespace AirPort
                     y += h;
                     continue;
                 }
-                using (Font f = Ui.F(10f, false))
+                using (Font f = Ui.F(8.5f, false))
                 {
                     int maxw = BubbleMaxW - Ui.Z(24);
                     Size sz = TextRenderer.MeasureText(m.Text, f, new Size(Math.Max(Ui.Z(60), maxw), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
