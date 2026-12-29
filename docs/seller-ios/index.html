@@ -1,0 +1,990 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="AirPort 商家">
+<meta name="theme-color" content="#F2F2F7">
+<title>AirPort 商家助手</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23007AFF'/%3E%3Ctext x='32' y='43' font-size='30' font-family='-apple-system' font-weight='700' fill='white' text-anchor='middle'%3EAP%3C/text%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="icon.png">
+<style>
+  :root{
+    --bg:#F2F2F7; --card:#FFFFFF; --fill:#EFEFF4; --fill2:#E8E8ED;
+    --txt:#0F1115; --sub:#8A8F98; --grey:#B4B8BF;
+    --blue:#007AFF; --green:#34C759; --orange:#FF9500; --red:#FF3B30;
+    --sep:rgba(60,60,67,.13);
+    --nav:rgba(249,249,249,.86);
+    --tab:rgba(249,249,249,.94);
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg); color:var(--txt);
+    font:400 17px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",Arial,sans-serif;
+    -webkit-font-smoothing:antialiased; overflow:hidden;
+  }
+  .nav{
+    position:fixed;left:0;right:0;top:0;z-index:30;
+    padding-top:env(safe-area-inset-top);
+    background:var(--nav); backdrop-filter:saturate(180%) blur(20px);
+    -webkit-backdrop-filter:saturate(180%) blur(20px);
+    border-bottom:.5px solid var(--sep);
+  }
+  .navrow{height:44px;display:flex;align-items:center;justify-content:center;position:relative;padding:0 8px}
+  .navtitle{font-size:17px;font-weight:600;letter-spacing:.2px}
+  .navbtn{
+    position:absolute;left:6px;top:0;height:44px;display:flex;align-items:center;gap:2px;
+    color:var(--blue);font-size:17px;padding:0 6px;border:0;background:none;cursor:pointer;
+    min-width:44px;
+  }
+  .navbtn.right{left:auto;right:6px}
+  .status{
+    position:absolute;right:12px;top:0;height:44px;display:flex;align-items:center;gap:6px;
+    font-size:12.5px;color:var(--sub)
+  }
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--grey)}
+  .dot.on{background:var(--green)}
+  .dot.off{background:var(--red)}
+  .body{
+    position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top) + 44px);bottom:0;
+    overflow-y:auto;-webkit-overflow-scrolling:touch;
+    padding:0 0 calc(env(safe-area-inset-bottom) + 76px);
+  }
+  .body.hastab{padding-bottom:calc(env(safe-area-inset-bottom) + 84px)}
+  .wrap{padding:8px 16px 24px;max-width:760px;margin:0 auto}
+  h1.big{font-size:34px;line-height:1.15;font-weight:700;letter-spacing:.36px;margin:10px 2px 14px}
+  .sub{font-size:13px;color:var(--sub);line-height:1.45}
+  .card{background:var(--card);border-radius:14px;overflow:hidden;box-shadow:0 .5px 0 rgba(0,0,0,.02)}
+  .card+.card{margin-top:12px}
+  .pad{padding:16px}
+  .sec{font-size:13px;color:var(--sub);text-transform:none;margin:22px 4px 8px;letter-spacing:.1px}
+  .row{display:flex;align-items:center;gap:12px;padding:13px 16px;min-height:52px}
+  .row .grow{flex:1;min-width:0}
+  .row .t{font-size:17px;letter-spacing:.1px}
+  .row .d{font-size:13px;color:var(--sub);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .row.link{cursor:pointer}
+  .row:active{background:var(--fill)}
+  .sep{height:.5px;background:var(--sep);margin-left:16px}
+  .chev{color:#C7C7CC;font-size:15px;line-height:1}
+  .btn{
+    display:flex;align-items:center;justify-content:center;height:50px;border-radius:14px;border:0;
+    font-size:17px;font-weight:600;letter-spacing:.1px;cursor:pointer;
+    background:var(--blue);color:#fff;width:100%;
+  }
+  .btn:active{opacity:.82}
+  .btn.ghost{background:rgba(0,122,255,.12);color:var(--blue)}
+  .btn.grey{background:var(--fill2);color:var(--txt)}
+  .btn.danger{background:rgba(255,59,48,.12);color:var(--red)}
+  .btn.green{background:rgba(52,199,89,.14);color:#1F9A46}
+  .btn:disabled{opacity:.42}
+  .btnrow{display:flex;gap:10px;margin-top:10px}
+  .btnrow .btn{flex:1}
+  .input{
+    width:100%;height:46px;border-radius:11px;border:0;background:var(--fill);
+    padding:0 13px;font-size:17px;color:var(--txt);outline:none;font-family:inherit;
+  }
+  .input::placeholder{color:var(--grey)}
+  .input:focus{box-shadow:0 0 0 2px rgba(0,122,255,.28)}
+  .seg{display:flex;background:var(--fill);border-radius:9px;padding:2px;gap:2px}
+  .seg button{
+    flex:1;height:32px;border:0;border-radius:7px;background:transparent;color:var(--txt);
+    font-size:13.5px;font-weight:500;font-family:inherit;cursor:pointer;
+  }
+  .seg button.on{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12);font-weight:600}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .stat{padding:16px}
+  .stat .k{font-size:13px;color:var(--sub)}
+  .stat .v{font-size:28px;font-weight:700;letter-spacing:.4px;margin-top:6px}
+  .stat .v small{font-size:15px;font-weight:600;margin-left:2px}
+  .chip{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:11px;font-size:12px;font-weight:600}
+  .chip.blue{background:rgba(0,122,255,.12);color:var(--blue)}
+  .chip.green{background:rgba(52,199,89,.15);color:#1F9A46}
+  .chip.orange{background:rgba(255,149,0,.15);color:#C27000}
+  .chip.plain{background:var(--fill);color:var(--sub)}
+  .ava{
+    width:40px;height:40px;border-radius:50%;flex:0 0 40px;display:flex;align-items:center;justify-content:center;
+    color:#fff;font-size:15px;font-weight:600;letter-spacing:.4px
+  }
+  .tabs{
+    position:fixed;left:0;right:0;bottom:0;z-index:30;display:flex;
+    padding-bottom:env(safe-area-inset-bottom);
+    background:var(--tab);backdrop-filter:saturate(180%) blur(20px);
+    -webkit-backdrop-filter:saturate(180%) blur(20px);
+    border-top:.5px solid var(--sep);
+  }
+  .tabs button{
+    flex:1;border:0;background:none;height:52px;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;gap:3px;color:var(--sub);font-size:10.5px;font-family:inherit;cursor:pointer;position:relative
+  }
+  .tabs button.on{color:var(--blue)}
+  .tabs svg{width:25px;height:25px}
+  .badge{
+    position:absolute;top:5px;right:calc(50% - 22px);min-width:17px;height:17px;border-radius:9px;
+    background:var(--red);color:#fff;font-size:11px;line-height:17px;font-weight:600;padding:0 4px
+  }
+  .chatlist{padding:12px 12px 20px;max-width:760px;margin:0 auto}
+  .bubble{
+    max-width:78%;padding:9px 13px;border-radius:18px;font-size:16px;line-height:1.38;word-break:break-word;
+    white-space:pre-wrap;margin-bottom:4px;position:relative
+  }
+  .ln{display:flex;margin-bottom:6px}
+  .ln.me{justify-content:flex-end}
+  .bubble.them{background:#fff;color:var(--txt);border-bottom-left-radius:6px}
+  .bubble.me{background:var(--blue);color:#fff;border-bottom-right-radius:6px}
+  .bubble.code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;letter-spacing:.6px;font-size:16px;
+    background:#fff;border:1px solid rgba(0,122,255,.28);color:var(--txt)}
+  .bubble .meta{display:block;font-size:11px;margin-top:5px;opacity:.62}
+  .sysline{text-align:center;font-size:12px;color:var(--sub);margin:10px 0}
+  .composer{
+    position:fixed;left:0;right:0;bottom:0;z-index:32;display:flex;gap:8px;align-items:flex-end;
+    padding:8px 10px calc(8px + env(safe-area-inset-bottom));
+    background:var(--tab);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+    border-top:.5px solid var(--sep)
+  }
+  .composer .input{flex:1;height:40px;border-radius:20px;background:#fff;border:.5px solid var(--sep)}
+  .composer .send{
+    height:40px;min-width:60px;border:0;border-radius:20px;background:var(--blue);color:#fff;
+    font-size:16px;font-weight:600;font-family:inherit;cursor:pointer
+  }
+  .composer .send:disabled{opacity:.4}
+  .quick{display:flex;gap:8px;overflow-x:auto;padding:8px 12px 0;scrollbar-width:none}
+  .quick::-webkit-scrollbar{display:none}
+  .quick button{
+    flex:0 0 auto;height:30px;padding:0 12px;border-radius:15px;border:.5px solid var(--sep);
+    background:#fff;color:var(--txt);font-size:13px;font-family:inherit;cursor:pointer
+  }
+  .empty{padding:44px 20px;text-align:center;color:var(--sub);font-size:15px;line-height:1.6}
+  .lockwrap{padding:56px 24px;max-width:460px;margin:0 auto}
+  .lockwrap h1{font-size:30px;font-weight:700;letter-spacing:.3px;margin:0 0 8px}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.5px}
+  .toast{
+    position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom));transform:translateX(-50%);
+    background:rgba(28,28,30,.92);color:#fff;font-size:14px;padding:9px 16px;border-radius:12px;z-index:60;
+    opacity:0;transition:opacity .18s;pointer-events:none;max-width:80vw;text-align:center
+  }
+  .toast.show{opacity:1}
+  .sheet{position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.32);display:none;align-items:flex-end}
+  .sheet.show{display:flex}
+  .sheet .panel{
+    width:100%;background:var(--card);border-radius:18px 18px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom))
+  }
+  .sheet h3{margin:0 0 4px;font-size:20px;font-weight:700}
+  .sheet .sub{margin-bottom:14px}
+</style>
+</head>
+<body>
+
+<div class="nav" id="nav" style="display:none">
+  <div class="navrow">
+    <button class="navbtn" id="backBtn" style="display:none">‹ 返回</button>
+    <div class="navtitle" id="navTitle">工作台</div>
+    <div class="status"><i class="dot" id="dot"></i><span id="stTxt">连接中</span></div>
+  </div>
+</div>
+
+<div class="body" id="body"></div>
+<div class="tabs" id="tabs" style="display:none"></div>
+
+<div class="toast" id="toast"></div>
+
+<div class="sheet" id="sheet"><div class="panel" id="sheetPanel"></div></div>
+
+<script>
+/* ================= 基础工具 ================= */
+const $ = s => document.querySelector(s);
+const enc = new TextEncoder(), dec = new TextDecoder();
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const hex = buf => [...new Uint8Array(buf)].map(x => x.toString(16).padStart(2, '0')).join('');
+
+async function sha256Bytes(str) {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(str)));
+}
+async function sha256Hex(str) { return hex(await sha256Bytes(str)); }
+async function hmacBytes(keyBytes, msg) {
+  const k = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', k, enc.encode(msg)));
+}
+
+/* ================= 通信层（与安卓商家端同一套） ================= */
+const SKEY = 'AirPort-2026-Kaidy-Lac';
+const UP_SALT = 'apx-up-2026';
+const UP_HOSTS = ['https://ntfy.sh', 'https://ntfy.envs.net'];
+const DN_HOSTS = ['https://ntfy.envs.net', 'https://ntfy.sh'];
+const LIFETIME = 4102444800000;
+
+const Wire = {
+  upTopic: null, upHost: 'https://ntfy.sh',
+  async init() {
+    this.upTopic = 'apx' + (await sha256Hex(UP_SALT + '|' + SKEY)).slice(0, 14);
+  },
+  async dnTopic(dev) {
+    return 'apx' + (await sha256Hex('dn|' + dev.toUpperCase() + '|' + SKEY)).slice(0, 14);
+  },
+  async maskKey(dev) {
+    return hmacBytes(enc.encode(SKEY), 'mask|' + dev.toUpperCase());
+  },
+  async seal(dev, text) {
+    const key = await this.maskKey(dev), data = enc.encode(text), out = new Uint8Array(data.length);
+    for (let i = 0; i < data.length; i++) out[i] = data[i] ^ key[i % key.length];
+    return b64(out);
+  },
+  async open(dev, str) {
+    try {
+      const key = await this.maskKey(dev), data = unb64(str), out = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) out[i] = data[i] ^ key[i % key.length];
+      return dec.decode(out);
+    } catch (e) { return str; }
+  },
+  parseMsg(o) {
+    // 上行：message = "设备码|密文"，密文解出 {k,d,m,n,t,p,a}
+    const raw = (o && o.message) || '';
+    const cut = raw.indexOf('|');
+    if (cut <= 0) return null;
+    const dev = raw.slice(0, cut).trim();
+    if (!dev) return null;
+    return { dev, sealed: raw.slice(cut + 1), time: (o && o.time) || 0, id: (o && o.id) || String((o && o.time) || Math.random()) };
+  },
+  async decode(dev, sealed, fallbackTime) {
+    let body;
+    try { body = JSON.parse(await this.open(dev, sealed)); } catch (e) { body = null; }
+    if (!body) return null;
+    return {
+      dev, kind: body.k || 'chat', text: body.m || '', model: body.n || '',
+      time: body.t || fallbackTime || Date.now(), plan: body.p || '', amt: body.a || 0
+    };
+  },
+  async post(host, topic, sealed, title, tag) {
+    try {
+      const r = await fetch(host + '/' + topic, {
+        method: 'POST', body: sealed,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', Title: title, Priority: 'high', Tags: tag, Cache: 'yes' }
+      });
+      return r.ok;
+    } catch (e) { return false; }
+  },
+  /** 下行：先主镜像，失败退备用，带退避 */
+  async sendToBuyer(dev, kind, text) {
+    const body = JSON.stringify({ k: kind, d: dev, m: text, n: 'seller', t: Date.now() });
+    const sealed = await this.seal(dev, body);
+    const topic = await this.dnTopic(dev);
+    const title = kind === 'code' ? 'AirPort Code' : 'AirPort Reply';
+    const tag = kind === 'code' ? 'key' : 'speech_balloon';
+    for (const wait of [0, 5000, 12000]) {
+      if (wait) await new Promise(r => setTimeout(r, wait));
+      for (const h of DN_HOSTS) if (await this.post(h, topic, sealed, title, tag)) return true;
+    }
+    return false;
+  },
+  async poll(since) {
+    let last = since; const out = [];
+    try {
+      const r = await fetch(`${this.upHost}/${this.upTopic}/json?poll=1&since=${since}`, { cache: 'no-store' });
+      const txt = await r.text();
+      for (const line of txt.split('\n')) {
+        const s = line.trim(); if (!s) continue;
+        let o; try { o = JSON.parse(s); } catch (e) { continue; }
+        if (o.event !== 'message') continue;
+        if (Math.floor(o.time / 1000) > last) last = Math.floor(o.time / 1000);
+        const p = this.parseMsg(o); if (!p) continue;
+        const m = await this.decode(p.dev, p.sealed, o.time);
+        if (m) out.push(m);
+      }
+    } catch (e) {}
+    return { list: out, last };
+  },
+  stream(alive, onOpen, onMsg) {
+    try {
+      const es = new EventSource(`${this.upHost}/${this.upTopic}/sse`);
+      es.onopen = () => onOpen();
+      es.onmessage = async ev => {
+        let o; try { o = JSON.parse(ev.data); } catch (e) { return; }
+        if (o.event !== 'message') return;
+        const p = this.parseMsg(o); if (!p) return;
+        const m = await this.decode(p.dev, p.sealed, o.time);
+        if (m) onMsg(m);
+      };
+      es.onerror = () => { try { es.close(); } catch (e) {} if (alive()) setTimeout(() => alive() && this.stream(alive, onOpen, onMsg), 4000); };
+      return es;
+    } catch (e) { return null; }
+  }
+};
+
+/* ================= P-256 签名（对摘要直接签名，等价 NONEwithECDSA） ================= */
+const P256 = (() => {
+  const p = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+  const a = p - 3n;
+  const n = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+  const Gx = 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n;
+  const Gy = 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n;
+  const mod = (x, m) => ((x % m) + m) % m;
+  function inv(v, m) {
+    let [r0, r1] = [mod(v, m), m], [s0, s1] = [1n, 0n];
+    while (r1 !== 0n) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [s0, s1] = [s1, s0 - q * s1]; }
+    return mod(s0, m);
+  }
+  const inf = null;
+  function add(P, Q) {
+    if (P === inf) return Q; if (Q === inf) return P;
+    if (P[0] === Q[0]) {
+      if (mod(P[1] + Q[1], p) === 0n) return inf;
+      const l = mod((3n * P[0] * P[0] + a) * inv(2n * P[1], p), p);
+      const x = mod(l * l - 2n * P[0], p);
+      return [x, mod(l * (P[0] - x) - P[1], p)];
+    }
+    const l = mod((Q[1] - P[1]) * inv(Q[0] - P[0], p), p);
+    const x = mod(l * l - P[0] - Q[0], p);
+    return [x, mod(l * (P[0] - x) - P[1], p)];
+  }
+  function mul(k, P) { let R = inf, Q = P; while (k > 0n) { if (k & 1n) R = add(R, Q); Q = add(Q, Q); k >>= 1n; } return R; }
+  const toBig = b => { let v = 0n; for (const c of b) v = (v << 8n) | BigInt(c); return v; };
+  const to32 = v => { const o = new Uint8Array(32); let x = v; for (let i = 31; i >= 0; i--) { o[i] = Number(x & 0xffn); x >>= 8n; } return o; };
+  return {
+    sign(dHex, digest) {
+      const d = BigInt('0x' + dHex), z = toBig(digest);
+      for (;;) {
+        const kb = new Uint8Array(32); crypto.getRandomValues(kb);
+        const k = toBig(kb) % n; if (k === 0n) continue;
+        const R = mul(k, [Gx, Gy]);
+        const r = mod(R[0], n); if (r === 0n) continue;
+        const s = mod(inv(k, n) * (z + r * d), n); if (s === 0n) continue;
+        const out = new Uint8Array(64); out.set(to32(r), 0); out.set(to32(s), 32); return out;
+      }
+    }
+  };
+})();
+
+/* ================= 私钥（口令加密存放，随页面走，不落明文） ================= */
+const KEYBOX = {
+  salt: 'CBWy+25cpvJdg18LQUoLVQ==',
+  iv: 'j0AFh5bemUeSzxM3',
+  ct: 'TPfxMDwGtcJjcf3vu2UQoYM/UnsjxIzEAYZkSy0L1G1oZV1IkL1yZm7pnJyV65eyjg6xXFVRAWR6nKG+WedkpnOJy0TM8X8J3gHDO4MAVWA='
+};
+let PRIV = null;
+
+async function unlock(pass) {
+  try {
+    const base = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: unb64(KEYBOX.salt), iterations: 200000, hash: 'SHA-256' },
+      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(KEYBOX.iv) }, key, unb64(KEYBOX.ct));
+    const d = dec.decode(plain).trim();
+    if (!/^[0-9a-f]{64}$/i.test(d)) return false;
+    PRIV = d.toLowerCase();
+    sessionStorage.setItem('apx_pw', pass);
+    return true;
+  } catch (e) { return false; }
+}
+
+async function signCanon(canon) {
+  if (!PRIV) return '';
+  const digest = await sha256Bytes(canon);
+  return b64(P256.sign(PRIV, digest));
+}
+const canonGrant = (dev, plan, until, t) => `GR|${dev.toUpperCase()}|${plan}|${until}|${t}`;
+const grantBody = async (dev, plan, until) => {
+  const t = Date.now();
+  const sg = await signCanon(canonGrant(dev, plan, until, t));
+  return JSON.stringify({ u: until, p: plan, t, sg });
+};
+const revokeBody = async (dev, text) => {
+  const t = Date.now();
+  const sg = await signCanon(`RV|${dev.toUpperCase()}|${t}`);
+  return JSON.stringify({ t, m: text, sg });
+};
+const restoreBody = async (dev, text) => {
+  const t = Date.now();
+  const sg = await signCanon(`RS|${dev.toUpperCase()}|${t}`);
+  return JSON.stringify({ t, m: text, sg });
+};
+
+/* ================= 激活码（与客户端同一套：HMAC + Base32） ================= */
+const Pay = (() => {
+  const K = [141, 43, 218, 32, 96, 10, 144, 210, 214, 59, 145, 92, 123, 221, 66, 165,
+             137, 46, 137, 156, 105, 203, 34, 195, 180, 173, 234, 179, 182, 212, 146, 179];
+  const KEY = new Uint8Array(K.map(x => x ^ 0x5A));
+  const AL = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  async function raw(dev, yyMM) {
+    const mac = await hmacBytes(KEY, `v3|${dev.toUpperCase()}|${yyMM}`);
+    let out = '', buf = 0, bits = 0;
+    for (const b of mac) {
+      buf = (buf << 8) | b; bits += 8;
+      while (bits >= 5 && out.length < 12) { out += AL[(buf >> (bits - 5)) & 31]; bits -= 5; }
+      if (out.length >= 12) break;
+    }
+    return out;
+  }
+  return {
+    async make(dev) {
+      const s = '0000' + await raw(dev, '0000');
+      return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}`;
+    }
+  };
+})();
+
+/* ================= 本地数据 ================= */
+const store = {
+  read(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  write(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+const S = {
+  msgs: store.read('apx_msgs', []),
+  ledger: store.read('apx_ledger', []),
+  grants: store.read('apx_grants', {}),
+  read: store.read('apx_read', {}),
+  since: store.read('apx_since', 0), // 秒
+  save() {
+    store.write('apx_msgs', this.msgs.slice(-800));
+    store.write('apx_ledger', this.ledger);
+    store.write('apx_grants', this.grants);
+    store.write('apx_read', this.read);
+    store.write('apx_since', this.since);
+  }
+};
+
+/* ================= 状态与渲染 ================= */
+let page = 'dash', current = null, ledgerMode = 'day', codeDev = '', codeOut = '', draft = '', tabEl = null, lockEl = null;
+let connected = false;
+
+const fmtMoney = v => '¥' + (Math.round(v * 100) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+const pad2 = n => String(n).padStart(2, '0');
+const fmtTime = t => { const d = new Date(t); return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+const fmtClock = t => { const d = new Date(t); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+const todayKey = () => new Date().toDateString();
+
+function toast(msg) {
+  const el = $('#toast'); el.textContent = msg; el.classList.add('show');
+  clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('show'), 1700);
+}
+
+function devices() {
+  const set = new Set(S.msgs.map(m => m.dev));
+  Object.keys(S.grants).forEach(d => set.add(d));
+  return [...set];
+}
+const threadOf = dev => S.msgs.filter(m => m.dev === dev).sort((a, b) => a.time - b.time);
+const lastOf = dev => { const t = threadOf(dev); return t.length ? t[t.length - 1] : null; };
+const paidOf = dev => S.msgs.filter(m => m.dev === dev && m.kind === 'pay').sort((a, b) => a.time - b.time).pop();
+const grantedOf = dev => S.grants[dev] || null;
+function statusOf(dev) {
+  const g = grantedOf(dev);
+  if (g && g.state === 'granted') return '已开通';
+  if (g && g.state === 'revoked') return '已撤销';
+  const p = paidOf(dev);
+  if (p) return '待开通';
+  return '未付款';
+}
+function unreadOf(dev) {
+  const r = S.read[dev] || 0;
+  return threadOf(dev).filter(m => m.from !== 'seller' && m.time > r).length;
+}
+const unreadTotal = () => devices().reduce((a, d) => a + unreadOf(d), 0);
+
+function avatar(dev) {
+  const colors = ['#FF9500', '#34C759', '#007AFF', '#AF52DE', '#FF2D55', '#5AC8FA', '#FFCC00'];
+  let h = 0; for (const c of dev) h = (h * 31 + c.charCodeAt(0)) % 997;
+  return `<div class="ava" style="background:${colors[h % colors.length]}">${dev.slice(0, 2)}</div>`;
+}
+
+/* ---- 顶部 ---- */
+function renderNav() {
+  const nav = $('#nav'); nav.style.display = 'block';
+  const back = $('#backBtn');
+  const inChat = page === 'chat';
+  back.style.display = inChat ? 'flex' : 'none';
+  back.textContent = '‹ 客户';
+  $('#navTitle').textContent = inChat ? (current || '会话') : 'AirPort 商家';
+  const dot = $('#dot'), txt = $('#stTxt');
+  dot.className = 'dot ' + (connected ? 'on' : 'off');
+  txt.textContent = connected ? '已连接' : '重连中';
+}
+
+/* ---- 底部标签 ---- */
+const TABS = [
+  { k: 'dash', t: '工作台', d: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z' },
+  { k: 'customers', t: '客户', d: 'M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zm7.5 1a3 3 0 100-6 3 3 0 000 6zM2 20v-1c0-2.5 3.1-4.5 7-4.5s7 2 7 4.5v1H2zm15.5 0v-1c0-1.6-.6-3-1.6-4 2.5.2 5.1 1.8 5.1 4v1h-3.5z' },
+  { k: 'ledger', t: '账单', d: 'M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2zM8 8h8M8 12h8M8 16h5' },
+  { k: 'me', t: '我的', d: 'M12 12a4 4 0 100-8 4 4 0 000 8zm-8 9c0-3 3.6-5 8-5s8 2 8 5v1H4z' }
+];
+function renderTabs() {
+  const tabs = $('#tabs');
+  tabs.style.display = page === 'chat' ? 'none' : 'flex';
+  if (page === 'chat') return;
+  const cur = page === 'codes' ? 'me' : page;
+  const un = unreadTotal();
+  tabs.innerHTML = TABS.map(t => {
+    const on = t.k === cur;
+    const badge = (t.k === 'customers' && un > 0) ? `<span class="badge">${un > 99 ? '99+' : un}</span>` : '';
+    return `<button data-k="${t.k}" class="${on ? 'on' : ''}">
+      <svg viewBox="0 0 24 24" fill="${on ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="${t.d}"/></svg>
+      <span>${t.t}</span>${badge}</button>`;
+  }).join('');
+  tabs.querySelectorAll('button').forEach(b => b.onclick = () => { page = b.dataset.k; current = null; render(); });
+}
+
+/* ---- 工作台 ---- */
+function renderDash() {
+  const now = Date.now();
+  const today = S.ledger.filter(l => sameDay(l.time, now)).reduce((a, l) => a + l.amt, 0);
+  const month = S.ledger.filter(l => { const d = new Date(l.time), n = new Date(now); return d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth(); }).reduce((a, l) => a + l.amt, 0);
+  const pending = devices().filter(d => statusOf(d) === '待开通').length;
+  const cust = devices().length;
+
+  let h = `<div class="wrap"><h1 class="big">工作台</h1>`;
+  h += `<div class="grid2">
+    <div class="card stat"><div class="k">今日收款</div><div class="v">${fmtMoney(today)}</div></div>
+    <div class="card stat"><div class="k">本月收款</div><div class="v">${fmtMoney(month)}</div></div>
+  </div>`;
+  h += `<div class="grid2" style="margin-top:12px">
+    <div class="card stat"><div class="k">客户</div><div class="v">${cust}<small> 位</small></div></div>
+    <div class="card stat"><div class="k">待开通</div><div class="v" style="color:${pending ? 'var(--orange)' : 'inherit'}">${pending}<small> 位</small></div></div>
+  </div>`;
+
+  if (pending > 0) {
+    h += `<div class="card" style="margin-top:12px"><div class="row link" data-go="customers">
+      <div class="grow"><div class="t" style="color:var(--orange)">💳 ${pending} 位客户已付款，点进去开通</div>
+      <div class="d">确认后直接下发会员，客户手机即刻生效</div></div><div class="chev">›</div></div></div>`;
+  }
+
+  h += `<div class="sec">快捷操作</div><div class="card">
+    <div class="row link" data-go="customers"><div class="grow"><div class="t">客户与消息</div><div class="d">回消息、开通会员、发激活码</div></div><div class="chev">›</div></div>
+    <div class="sep"></div>
+    <div class="row link" data-go="codes"><div class="grow"><div class="t">发码</div><div class="d">按设备码生成终身激活码</div></div><div class="chev">›</div></div>
+    <div class="sep"></div>
+    <div class="row link" data-go="ledger"><div class="grow"><div class="t">账单</div><div class="d">按日 / 周 / 月 / 年查看与记账</div></div><div class="chev">›</div></div>
+  </div>`;
+
+  const recent = [...S.msgs].sort((a, b) => b.time - a.time).slice(0, 3);
+  h += `<div class="sec">最近消息</div>`;
+  if (!recent.length) h += `<div class="card"><div class="empty">还没有客户消息<br><span style="font-size:13px">客户在 App 里发消息、付款后会出现在这里</span></div></div>`;
+  else {
+    h += `<div class="card">` + recent.map((m, i) => `<div class="row link" data-dev="${m.dev}">
+      ${avatar(m.dev)}
+      <div class="grow"><div class="t" style="display:flex;align-items:center;gap:8px">${m.dev}<span class="chip plain" style="font-weight:600">${kindName(m.kind)}</span></div>
+      <div class="d">${escapeHtml(m.text || '').slice(0, 40)}</div></div>
+      <div style="font-size:12px;color:var(--sub)">${fmtTime(m.time)}</div></div>
+      ${i < recent.length - 1 ? '<div class="sep"></div>' : ''}`).join('') + `</div>`;
+  }
+  h += `</div>`;
+  $('#body').innerHTML = h;
+  $('#body').querySelectorAll('[data-go]').forEach(e => e.onclick = () => { page = e.dataset.go; current = null; render(); });
+  $('#body').querySelectorAll('[data-dev]').forEach(e => e.onclick = () => { current = e.dataset.dev; page = 'chat'; render(); });
+}
+
+/* ---- 客户列表 ---- */
+function renderCustomers() {
+  const list = devices();
+  let h = `<div class="wrap"><h1 class="big">客户</h1>`;
+  if (!list.length) {
+    h += `<div class="card"><div class="empty">还没有客户<br><span style="font-size:13px">客户付款或咨询时自动出现在这里</span></div></div>`;
+  } else {
+    const sorted = list.sort((a, b) => {
+      const la = lastOf(a), lb = lastOf(b);
+      return (lb ? lb.time : 0) - (la ? la.time : 0);
+    });
+    h += `<div class="card">` + sorted.map((d, i) => {
+      const last = lastOf(d), un = unreadOf(d), st = statusOf(d);
+      const chip = st === '待开通' ? 'orange' : st === '已开通' ? 'green' : 'plain';
+      return `<div class="row link" data-dev="${d}">
+        ${avatar(d)}
+        <div class="grow">
+          <div class="t" style="display:flex;align-items:center;gap:8px">${d}
+            <span class="chip ${chip}">${st}</span></div>
+          <div class="d">${last ? escapeHtml((last.from === 'seller' ? '我：' : '') + (last.text || '')) : '（暂无消息）'}</div>
+        </div>
+        <div style="text-align:right">
+          <div style="font-size:12px;color:var(--sub)">${last ? fmtTime(last.time) : ''}</div>
+          ${un ? `<span class="badge" style="position:static;display:inline-block;margin-top:6px">${un}</span>` : ''}
+        </div></div>${i < sorted.length - 1 ? '<div class="sep"></div>' : ''}`;
+    }).join('') + `</div>`;
+  }
+  h += `<div class="sec">提示</div><div class="card"><div class="row"><div class="grow"><div class="d" style="font-size:13px">客户在 App 内付款后这里显示「待开通」；确认收款点进会话按「开通会员」即可，客户手机即时生效。</div></div></div></div>`;
+  h += `</div>`;
+  $('#body').innerHTML = h;
+  $('#body').querySelectorAll('[data-dev]').forEach(e => e.onclick = () => { current = e.dataset.dev; page = 'chat'; render(); });
+}
+
+/* ---- 会话 ---- */
+const QUICK = ['请把「会员」页显示的设备码发我，我按设备码生成激活码。', '已收到，正在为你处理。', '激活码已发给你，粘贴后点「立即激活」即可。', '抱歉，这个激活码与你的设备码不匹配，麻烦再核对一下。'];
+function renderChat() {
+  const dev = current; const t = threadOf(dev); const g = grantedOf(dev);
+  let h = `<div class="chatlist">`;
+  h += `<div class="sysline">设备码 <span class="mono">${dev}</span>${g ? ' · ' + (g.state === 'granted' ? '已开通 ' + g.plan : '已撤销') : ''}</div>`;
+  if (!t.length) h += `<div class="empty">还没有消息</div>`;
+  for (const m of t) {
+    const me = m.from === 'seller';
+    const isCode = m.kind === 'code';
+    const label = isCode ? '激活码' : (m.kind === 'pay' ? '付款' : m.kind === 'grant' ? '开通会员' : m.kind === 'revoke' ? '撤销会员' : m.kind === 'restore' ? '恢复会员' : m.kind === 'act' ? '申请开通' : '');
+    h += `<div class="ln ${me ? 'me' : ''}">`;
+    h += `<div class="bubble ${me ? 'me' : 'them'} ${isCode ? 'code' : ''}">`;
+    if (label && !isCode) h += `<b style="font-weight:600">${label}</b><br>`;
+    h += escapeHtml(m.kind === 'grant' || m.kind === 'revoke' || m.kind === 'restore' ? displayText(m.text) : m.text || '');
+    h += `<span class="meta">${fmtTime(m.time)}</span></div></div>`;
+  }
+  h += `</div>`;
+  $('#body').innerHTML = h;
+  const body = $('#body'); body.scrollTop = body.scrollHeight;
+
+  // 功能条 + 输入条
+  const bar = document.createElement('div');
+  bar.className = 'composer';
+  bar.style.flexWrap = 'wrap';
+  bar.innerHTML = `
+    <div class="quick" style="width:100%;padding:0 0 6px">
+      <button data-a="grant-year">开通年会员</button>
+      <button data-a="grant-life">开通终身</button>
+      <button data-a="code">发激活码</button>
+      <button data-a="revoke">撤销会员</button>
+      <button data-a="restore">恢复会员</button>
+      <button data-a="manual">记一笔</button>
+      <button data-a="quick">常用语</button>
+    </div>
+    <input class="input" id="draft" placeholder="回复 ${dev}" value="${escapeAttr(draft)}">
+    <button class="send" id="sendBtn">发送</button>`;
+  document.body.appendChild(bar);
+  const input = bar.querySelector('#draft');
+  input.addEventListener('input', e => { draft = e.target.value; });
+  input.addEventListener('focus', () => setTimeout(() => { body.scrollTop = body.scrollHeight; }, 250));
+  bar.querySelector('#sendBtn').onclick = () => sendText(dev, input.value);
+  bar.querySelectorAll('[data-a]').forEach(b => b.onclick = () => action(dev, b.dataset.a));
+  $('#nav').style.display = 'block';
+}
+
+/* ---- 账单 ---- */
+function bucketStart(t, mode) {
+  const d = new Date(t);
+  if (mode === 'day') { d.setHours(0, 0, 0, 0); return d.getTime(); }
+  if (mode === 'week') { const w = (d.getDay() + 6) % 7; d.setHours(0, 0, 0, 0); return d.getTime() - w * 86400000; }
+  if (mode === 'month') { d.setHours(0, 0, 0, 0); d.setDate(1); return d.getTime(); }
+  d.setHours(0, 0, 0, 0); d.setMonth(0, 1); return d.getTime();
+}
+const bucketLabel = (t, mode) => {
+  const d = new Date(t), p = pad2;
+  if (mode === 'day') return `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  if (mode === 'week') return `${p(d.getMonth() + 1)}-${p(d.getDate())} 起一周`;
+  if (mode === 'month') return `${d.getFullYear()} 年 ${p(d.getMonth() + 1)} 月`;
+  return `${d.getFullYear()} 年`;
+};
+function renderLedger() {
+  const modes = [['day', '日'], ['week', '周'], ['month', '月'], ['year', '年']];
+  const start = bucketStart(Date.now(), ledgerMode);
+  const inBucket = S.ledger.filter(l => bucketStart(l.time, ledgerMode) === start);
+  const sum = inBucket.reduce((a, l) => a + l.amt, 0);
+  const list = inBucket.slice().sort((a, b) => b.time - a.time);
+  let h = `<div class="wrap"><h1 class="big">账单</h1>`;
+  h += `<div class="seg" id="segLedger">${modes.map(([k, t]) => `<button data-m="${k}" class="${ledgerMode === k ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+  h += `<div class="card stat" style="margin-top:12px">
+    <div class="k">${bucketLabel(start, ledgerMode)} 收款</div>
+    <div class="v">${fmtMoney(sum)}</div>
+    <div class="d" style="font-size:13px;color:var(--sub);margin-top:6px">共 ${list.length} 笔</div>
+  </div>`;
+  h += `<div class="card" style="margin-top:12px">`;
+  if (!list.length) h += `<div class="empty">这一段时间没有记录</div>`;
+  else h += list.map((l, i) => `<div class="row">
+      <div class="grow"><div class="t">${escapeHtml(l.dev)}<span class="chip plain" style="margin-left:8px">${escapeHtml(l.plan || (l.manual ? '手动' : '会员'))}</span></div>
+      <div class="d">${fmtTime(l.time)}${l.note ? ' · ' + escapeHtml(l.note) : ''}</div></div>
+      <div style="font-size:17px;font-weight:600">${fmtMoney(l.amt)}</div></div>
+      ${i < list.length - 1 ? '<div class="sep"></div>' : ''}`).join('');
+  h += `</div>`;
+  h += `<div class="btnrow"><button class="btn grey" id="manualBtn">手动记一笔</button></div>`;
+  h += `<div class="sec">说明</div><div class="card"><div class="row"><div class="grow"><div class="d" style="font-size:13px">客户激活成功会回报一条记录，自动按实际金额记账。账目只存在这台设备上，卸载或清空 Safari 数据会一起清掉。</div></div></div></div>`;
+  h += `</div>`;
+  $('#body').innerHTML = h;
+  $('#segLedger').querySelectorAll('button').forEach(b => b.onclick = () => { ledgerMode = b.dataset.m; render(); });
+  $('#manualBtn').onclick = () => sheetManual();
+}
+
+/* ---- 发码 ---- */
+async function renderCodes() {
+  let h = `<div class="wrap"><h1 class="big">发码</h1>
+    <div class="sub" style="margin:-6px 2px 12px">输入客户设备码，生成终身激活码</div>
+    <div class="card pad">
+      <div class="sub" style="margin-bottom:8px">设备码</div>
+      <input class="input mono" id="codeDev" placeholder="如 P5UQVSVH" value="${escapeAttr(codeDev)}" autocapitalize="characters" autocomplete="off" spellcheck="false">
+      <button class="btn" id="genBtn" style="margin-top:12px;height:46px">生成激活码</button>
+    </div>`;
+  if (codeOut) {
+    h += `<div class="card pad" style="margin-top:12px">
+      <div class="sub">激活码 · ${escapeHtml(codeDev)}</div>
+      <div class="mono" id="codeOut" style="font-size:21px;font-weight:700;letter-spacing:.6px;margin:8px 0 4px">${codeOut}</div>
+      <div class="sub">客户在 App「升级会员」里粘贴即可，永久有效。</div>
+      <div class="btnrow"><button class="btn ghost" id="copyCode">复制</button><button class="btn green" id="sendCode">发到会话</button></div>
+    </div>`;
+  }
+  const sent = S.msgs.filter(m => m.kind === 'code' && m.from === 'seller').sort((a, b) => b.time - a.time).slice(0, 10);
+  if (sent.length) {
+    h += `<div class="sec">最近发出的码</div><div class="card">` + sent.map((m, i) => `<div class="row">
+      <div class="grow"><div class="t">${escapeHtml(m.dev)}</div><div class="d mono">${escapeHtml(m.text)}</div></div>
+      <div style="font-size:12px;color:var(--sub)">${fmtTime(m.time)}</div></div>
+      ${i < sent.length - 1 ? '<div class="sep"></div>' : ''}`).join('') + `</div>`;
+  }
+  h += `<div class="sub" style="padding:14px 6px 0;font-size:13px">激活码与设备码一对一；同一设备重新出码会覆盖上一个码。</div></div>`;
+  $('#body').innerHTML = h;
+  const inp = $('#codeDev');
+  inp.oninput = e => { codeDev = e.target.value.toUpperCase(); };
+  $('#genBtn').onclick = async () => {
+    const d = (inp.value || '').trim().toUpperCase().replace(/[-\s]/g, '');
+    if (d.length < 6) { toast('请填写设备码'); return; }
+    codeDev = d; codeOut = await Pay.make(d); await renderCodes(); toast('已生成');
+  };
+  if (codeOut) {
+    $('#copyCode').onclick = async () => { try { await navigator.clipboard.writeText(codeOut); toast('激活码已复制'); } catch (e) { toast('长按上方激活码复制'); } };
+    $('#sendCode').onclick = async () => { const ok = await sendMsg(codeDev, 'code', codeOut); toast(ok ? '已发到会话' : '发送失败，稍后重试'); };
+  }
+}
+
+/* ---- 我的 ---- */
+function renderMe() {
+  let h = `<div class="wrap"><h1 class="big">我的</h1>`;
+  h += `<div class="card">
+    <div class="row"><div class="grow"><div class="t">连接状态</div><div class="d">${connected ? '消息通道已连接' : '正在重连…'}</div></div>
+      <span class="chip ${connected ? 'green' : 'orange'}">${connected ? '在线' : '重连'}</span></div>
+    <div class="sep"></div>
+    <div class="row link" id="rowKey"><div class="grow"><div class="t">签名密钥</div><div class="d">${PRIV ? '已解锁，可开通 / 撤销会员' : '点这里输入口令解锁'}</div></div>
+      <span class="chip ${PRIV ? 'green' : 'plain'}">${PRIV ? '已解锁' : '未解锁'}</span></div>
+    <div class="sep"></div>
+    <div class="row link" id="rowCodes"><div class="grow"><div class="t">发码</div><div class="d">按设备码生成终身激活码</div></div><div class="chev">›</div></div>
+    <div class="sep"></div>
+    <div class="row link" id="rowClear"><div class="grow"><div class="t" style="color:var(--red)">清空本机数据</div><div class="d">消息、账单、客户记录一并清掉</div></div><div class="chev">›</div></div>
+  </div>`;
+  h += `<div class="sec">说明</div><div class="card"><div class="pad">
+    <div class="sub" style="font-size:13.5px;line-height:1.6">这是商家端 iPhone 版，和安卓商家端同一套通道、同一套签名。客户消息经公共中转到达，不经过任何自建服务器；签名私钥用口令加密存在本机页面里，不输入口令无法开通或撤销会员。</div>
+  </div></div>`;
+  h += `<div class="sub" style="text-align:center;padding:22px 0 0;font-size:11.5px;color:var(--grey)">AirPort 商家助手 · 1.6.2</div>`;
+  h += `</div>`;
+  $('#body').innerHTML = h;
+  $('#rowKey').onclick = () => sheetUnlock();
+  $('#rowCodes').onclick = () => { page = 'codes'; render(); };
+  $('#rowClear').onclick = () => {
+    if (!confirm('清空本机全部消息与账单？此操作不可恢复。')) return;
+    S.msgs = []; S.ledger = []; S.grants = {}; S.read = {}; S.since = 0; S.save(); toast('已清空'); render();
+  };
+}
+
+/* ---- 解锁页 ---- */
+function renderLock() {
+  $('#nav').style.display = 'none';
+  $('#tabs').style.display = 'none';
+  $('#body').innerHTML = `<div class="lockwrap">
+    <h1>商家助手</h1>
+    <div class="sub" style="margin-bottom:22px">输入口令解锁签名密钥，才能开通 / 撤销会员。只看消息可以不输。</div>
+    <input class="input" id="pw" type="password" placeholder="口令" autocomplete="current-password">
+    <button class="btn" id="unlockBtn" style="margin-top:12px">解锁</button>
+    <button class="btn ghost" id="skipBtn" style="margin-top:10px">先不解锁，只看消息</button>
+    <div class="sub" id="pwTip" style="margin-top:14px;color:var(--red);display:none">口令不对，再试一次</div>
+  </div>`;
+  $('#unlockBtn').onclick = async () => {
+    const v = $('#pw').value.trim();
+    if (!v) return;
+    if (await unlock(v)) { toast('已解锁'); page = 'dash'; render(); }
+    else $('#pwTip').style.display = 'block';
+  };
+  $('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') $('#unlockBtn').click(); });
+  $('#skipBtn').onclick = () => { page = 'dash'; render(); };
+}
+
+/* ================= 交互动作 ================= */
+async function sendMsg(dev, kind, text) {
+  const ok = await Wire.sendToBuyer(dev, kind, text);
+  if (ok) {
+    S.msgs.push({ dev, kind, text, from: 'seller', time: Date.now() });
+    S.save();
+    if (page === 'chat') render();
+  }
+  return ok;
+}
+async function sendText(dev, text) {
+  const t = (text || '').trim();
+  if (!t) return;
+  draft = '';
+  const ok = await sendMsg(dev, 'chat', t);
+  toast(ok ? '已发送' : '发送失败，网络受限时请稍后重试');
+}
+function displayText(text) {
+  try { const o = JSON.parse(text); return o.m || (o.p ? o.p + ' · ' + (o.u >= LIFETIME ? '永久' : new Date(o.u).toLocaleDateString()) : text); }
+  catch (e) { return text; }
+}
+async function action(dev, act) {
+  if (act === 'quick') {
+    sheetQuick(dev); return;
+  }
+  if (act === 'code') {
+    const code = await Pay.make(dev);
+    const ok = await sendMsg(dev, 'code', code);
+    toast(ok ? '激活码已发送' : '发送失败');
+    return;
+  }
+  if (act === 'manual') { sheetManual(dev); return; }
+  if (!PRIV) { toast('请先在「我的」里输入口令解锁'); return; }
+
+  if (act === 'grant-year' || act === 'grant-life') {
+    const plan = act === 'grant-year' ? '年会员' : '终身会员';
+    const until = act === 'grant-year' ? Date.now() + 365 * 86400000 : LIFETIME;
+    const amt = act === 'grant-year' ? 19.9 : 49.9;
+    if (!confirm(`确认给 ${dev} 开通${plan}？`)) return;
+    const body = await grantBody(dev, plan, until);
+    const ok = await sendMsg(dev, 'grant', body);
+    if (ok) {
+      S.grants[dev] = { plan, until, at: Date.now(), state: 'granted' };
+      const pay = paidOf(dev);
+      recordLedger(dev, pay && pay.amt > 0 ? pay.amt : amt, plan, false);
+      S.save(); render();
+      toast(`已开通 ${plan}`);
+    } else toast('下发失败，稍后重试');
+    return;
+  }
+  if (act === 'revoke') {
+    if (!confirm(`撤销 ${dev} 的会员？`)) return;
+    const body = await revokeBody(dev, '您的会员已被撤销，如有疑问请联系作者。');
+    const ok = await sendMsg(dev, 'revoke', body);
+    if (ok) { S.grants[dev] = Object.assign({}, S.grants[dev], { state: 'revoked' }); S.save(); render(); toast('已撤销'); }
+    else toast('下发失败');
+    return;
+  }
+  if (act === 'restore') {
+    const g = grantedOf(dev);
+    if (!g) { toast('这个设备还没有开通记录'); return; }
+    const body = await restoreBody(dev, '会员已恢复。');
+    const ok = await sendMsg(dev, 'restore', body);
+    if (ok) { S.grants[dev] = Object.assign({}, g, { state: 'granted' }); S.save(); render(); toast('已恢复'); }
+    else toast('下发失败');
+  }
+}
+
+function recordLedger(dev, amt, plan, manual, note) {
+  S.ledger.push({ dev, amt: Number(amt) || 0, plan: plan || '', manual: !!manual, note: note || '', time: Date.now() });
+  S.save();
+}
+
+/* ---- 弹层 ---- */
+function openSheet(html) {
+  $('#sheetPanel').innerHTML = html;
+  $('#sheet').classList.add('show');
+  $('#sheet').onclick = e => { if (e.target.id === 'sheet') closeSheet(); };
+}
+function closeSheet() { $('#sheet').classList.remove('show'); }
+function sheetQuick(dev) {
+  openSheet(`<h3>常用语</h3><div class="sub">点一条直接发到会话</div>
+    <div class="card">${QUICK.map((q, i) => `<div class="row link" data-q="${i}"><div class="grow"><div class="t" style="font-size:15.5px;line-height:1.4">${escapeHtml(q)}</div></div></div>${i < QUICK.length - 1 ? '<div class="sep"></div>' : ''}`).join('')}</div>
+    <button class="btn grey" style="margin-top:12px" onclick="closeSheet()">取消</button>`);
+  $('#sheetPanel').querySelectorAll('[data-q]').forEach(e => e.onclick = async () => {
+    closeSheet(); await sendMsg(dev, 'chat', QUICK[+e.dataset.q]);
+  });
+}
+function sheetUnlock() {
+  openSheet(`<h3>解锁签名密钥</h3><div class="sub">口令只存在本机，用来解开加密的私钥。忘了口令就没法开通会员。</div>
+    <input class="input" id="uPw" type="password" placeholder="口令" autocomplete="current-password">
+    <div class="btnrow"><button class="btn grey" onclick="closeSheet()">取消</button><button class="btn" id="uGo">解锁</button></div>`);
+  $('#uGo').onclick = async () => {
+    const v = ($('#uPw').value || '').trim();
+    if (!v) return;
+    if (await unlock(v)) { closeSheet(); toast('已解锁'); render(); }
+    else toast('口令不对');
+  };
+  setTimeout(() => { const el = $('#uPw'); if (el) el.focus(); }, 120);
+}
+
+function sheetManual(dev) {
+  openSheet(`<h3>手动记一笔</h3><div class="sub">金额与备注只记在本机账单里</div>
+    <input class="input mono" id="mDev" placeholder="设备码" value="${escapeAttr(dev || codeDev || '')}" autocapitalize="characters">
+    <input class="input" id="mAmt" placeholder="金额，如 49.9" inputmode="decimal" style="margin-top:10px">
+    <input class="input" id="mNote" placeholder="备注（可选）" style="margin-top:10px">
+    <div class="btnrow"><button class="btn grey" onclick="closeSheet()">取消</button><button class="btn" id="mSave">记入账单</button></div>`);
+  $('#mSave').onclick = () => {
+    const d = ($('#mDev').value || '').trim().toUpperCase();
+    const a = parseFloat($('#mAmt').value);
+    if (!d) { toast('请填写设备码'); return; }
+    if (!a || a <= 0) { toast('金额不对'); return; }
+    recordLedger(d, a, '手动', true, $('#mNote').value.trim());
+    closeSheet(); toast(`已记入账单 ${fmtMoney(a)}`);
+    if (page !== 'chat') render();
+  };
+}
+
+/* ================= 通信循环 ================= */
+let es = null, lastPoll = 0;
+function connect() {
+  if (es) { try { es.close(); } catch (e) {} }
+  es = Wire.stream(() => true, () => { connected = true; renderNav(); }, m => { onIncoming(m); });
+  // 兜底轮询：SSE 静默或不支持时也能收到
+  clearInterval(connect._timer);
+  connect._timer = setInterval(async () => {
+    if (Date.now() - lastPoll < 14000) return;
+    lastPoll = Date.now();
+    const r = await Wire.poll(S.since || 0);
+    if (!connected) { connected = true; renderNav(); }
+    r.list.forEach(onIncoming);
+    if (r.last > (S.since || 0)) { S.since = r.last; S.save(); }
+  }, 5000);
+}
+function onIncoming(m) {
+  const sec = Math.floor(m.time / 1000);
+  if (sec > (S.since || 0)) { S.since = sec; }
+  const dup = S.msgs.some(x => x.dev === m.dev && x.time === m.time && x.kind === m.kind && x.text === m.text);
+  if (dup) return;
+  m.from = 'buyer';
+  S.msgs.push(m);
+  if (m.kind === 'use' && m.amt > 0) {
+    // 客户激活成功的回执才入账，金额以客户端回报为准
+    recordLedger(m.dev, m.amt, m.plan || '会员', false, '激活回执');
+  }
+  S.save();
+  if (document.hidden) {
+    try { if (window.navigator.vibrate) navigator.vibrate(30); } catch (e) {}
+  }
+  if (page === 'chat' && current === m.dev) { S.read[m.dev] = m.time; S.save(); render(); }
+  else if (page === 'customers' || page === 'dash') render();
+  renderTabs();
+}
+
+/* ================= 主渲染 ================= */
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+const escapeAttr = escapeHtml;
+function kindName(k) {
+  return ({ pay: '付款', chat: '消息', code: '激活码', act: '申请', use: '回执', grant: '开通', revoke: '撤销', restore: '恢复' })[k] || '消息';
+}
+function render() {
+  document.querySelectorAll('.composer').forEach(e => e.remove());
+  if (!PRIV && !sessionStorage.getItem('apx_pw')) {
+    // 未解锁也能用，只是不能签名；首次进来给个入口
+  }
+  renderNav();
+  const body = $('#body');
+  body.className = 'body' + (page === 'chat' ? '' : ' hastab');
+  body.style.paddingBottom = page === 'chat' ? 'calc(env(safe-area-inset-bottom) + 132px)' : '';
+  if (page === 'dash') renderDash();
+  else if (page === 'customers') renderCustomers();
+  else if (page === 'chat') {
+    S.read[current] = Date.now(); S.save();
+    renderChat();
+  } else if (page === 'ledger') renderLedger();
+  else if (page === 'codes') renderCodes();
+  else if (page === 'me') renderMe();
+  renderTabs();
+  renderNav();
+}
+
+/* ================= 启动 ================= */
+(async function boot() {
+  await Wire.init();
+  $('#backBtn').onclick = () => { current = null; page = 'customers'; render(); };
+  const saved = sessionStorage.getItem('apx_pw');
+  if (saved) { const ok = await unlock(saved); if (!ok) sessionStorage.removeItem('apx_pw'); }
+  page = 'dash';
+  render();
+  connect();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); Wire.poll(S.since || 0).then(r => { r.list.forEach(onIncoming); if (r.last > (S.since || 0)) { S.since = r.last; S.save(); } }); } });
+  // 首次进入如果没有口令，静默提示一次
+  if (!PRIV) setTimeout(() => toast('在「我的」里输入口令可开通会员'), 1200);
+})();
+</script>
+</body>
+</html>
