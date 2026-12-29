@@ -629,8 +629,12 @@ static int exe_intact(void)
     if (sha256(copy, (int)size, hash)) {
         hex_lower(hash, 32, hex);
         snprintf(canon, sizeof(canon), "APEXE|%s", hex);
-        if (b64_decode(sigbuf, sig, 64) == 64)
-            ok = ecdsa_verify(hash, sig);
+        /* 与 signexe 对齐：签的是 SHA256("APEXE|<hex>")，不是文件摘要本身 */
+        if (b64_decode(sigbuf, sig, 64) == 64) {
+            unsigned char canon_hash[32];
+            if (sha256((const unsigned char*)canon, (int)strlen(canon), canon_hash))
+                ok = ecdsa_verify(canon_hash, sig);
+        }
     }
     secure_zero(sig, sizeof(sig));
     free(copy);
