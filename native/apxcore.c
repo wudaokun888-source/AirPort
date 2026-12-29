@@ -920,13 +920,19 @@ EXPORT int apx_dbg_ecdsa(const unsigned char* hash32, const char* sigB64)
     zcopy(blob + 40, pub + 32, 32);
     if (b64_decode(sigB64, sig, 64) != 64) return 1;
     st = BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, NULL, 0);
-    if (!NT_SUCCESS(st)) return 2000 + (int)st;
+    if (!NT_SUCCESS(st)) return 2;
     st = BCryptImportKeyPair(alg, NULL, BCRYPT_ECCPUBLIC_BLOB, &key, blob, sizeof(blob), 0);
-    if (!NT_SUCCESS(st)) { BCryptCloseAlgorithmProvider(alg, 0); return 3000 + (int)st; }
+    if (!NT_SUCCESS(st)) { BCryptCloseAlgorithmProvider(alg, 0); return 3; }
     st = BCryptVerifySignature(key, NULL, (PUCHAR)hash32, 32, (PUCHAR)sig, 64, 0);
     BCryptDestroyKey(key);
     BCryptCloseAlgorithmProvider(alg, 0);
-    return NT_SUCCESS(st) ? 9000 : 4000 + (int)st;
+    return NT_SUCCESS(st) ? 5 : 4;
+}
+
+EXPORT int apx_dbg_pub(unsigned char* out64)
+{
+    for (int i = 0; i < 64; i++) out64[i] = (unsigned char)(PUB_ENC[i] ^ PUB_XOR);
+    return 1;
 }
 
 EXPORT int apx_dbg_sha(const unsigned char* d, int n, unsigned char* out32)
