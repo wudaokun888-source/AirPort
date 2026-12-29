@@ -75,12 +75,13 @@ static int b64_decode(const char* s, unsigned char* out, int cap)
         if (*s == '=' || *s == '\0') break;
         const char* p = strchr(tbl, *s);
         if (!p) continue;
-        v = (v < 0) ? (int)(p - tbl) : (v << 6) | (int)(p - tbl);
+        v = (v < 0) ? (int)(p - tbl) : ((v << 6) | (int)(p - tbl)) & 0xFFFFFF;
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
             if (n >= cap) return n;
             out[n++] = (unsigned char)((v >> bits) & 0xFF);
+            v &= (1 << bits) - 1;
         }
     }
     return n;
