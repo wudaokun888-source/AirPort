@@ -88,11 +88,12 @@ namespace AirPort
             navVip.Controls.Add(dotUnread);
             navVip.Resize += delegate { PlaceDot(); };
             Notif.Changed = delegate { Safe(delegate { UpdateUnreadDot(); }); };
+            StartMsgWatch();                 // 常驻长连接：作者一回复，几秒内就亮红点、弹气泡
             notifTimer = new System.Windows.Forms.Timer();
-            notifTimer.Interval = 60000;
+            notifTimer.Interval = 300000;    // 兜底校对（长连接断了才有用），5 分钟一次，避免免费推送服务按 IP 限流
             notifTimer.Tick += delegate { PollUnread(); };
             notifTimer.Start();
-            // 启动 6 秒后先查一次，不用等满一分钟
+            // 启动 6 秒后先对一次已有未读，不用等满五分钟
             System.Windows.Forms.Timer firstLook = new System.Windows.Forms.Timer();
             firstLook.Interval = 6000;
             firstLook.Tick += delegate { firstLook.Stop(); firstLook.Dispose(); PollUnread(); };
@@ -393,14 +394,13 @@ namespace AirPort
             }
         }
 
-        /// <summary>后台看一眼有没有作者新消息：有就亮红点＋托盘弹通知（60 秒一轮）</summary>
-        void PollUnread()
+        /// <summary>作者来消息时：亮红点＋托盘气泡。常驻长连接实时推，收到就响，不再等下一轮轮询</summary>
+        void StartMsgWatch()
         {
             // 自检截图时不去问服务器：否则未读会被真实状态刷掉，红点截不出来
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "--uishot") >= 0) return;
-            Notif.Poll(delegate(int n)
+            Notif.OnArrive = delegate(int n)
             {
-                if (n < 0) return;
                 Safe(delegate
                 {
                     UpdateUnreadDot();
@@ -416,6 +416,18 @@ namespace AirPort
                         catch { }
                     }
                 });
+            };
+            Notif.StartListen();
+        }
+
+        /// <summary>兜底：长连接断掉又连不上时，低频拉一次确认未读数（5 分钟一次，不会触发限流）</summary>
+        void PollUnread()
+        {
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--uishot") >= 0) return;
+            Notif.Poll(delegate(int n)
+            {
+                if (n < 0) return;
+                Safe(delegate { UpdateUnreadDot(); });
             });
         }
 

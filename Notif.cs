@@ -47,6 +47,32 @@ namespace AirPort
         public static int Unread = 0;
         /// <summary>未读数变化时回调（主界面用来更新红点）</summary>
         public static Action Changed;
+        /// <summary>收到新消息时回调（主界面用来弹托盘气泡）</summary>
+        public static Action<int> OnArrive;
+        /// <summary>正在看对话时静音：不累计未读，免得边看边亮红点</summary>
+        public static bool Muted;
+
+        static Thread listener;
+
+        /// <summary>
+        /// 开一条常驻长连接盯着作者消息，收到就实时计数、亮红点、弹气泡。
+        /// 不用定时轮询：免费推送服务按 IP 限流，每分钟拉一次会被 429 挡住，之后就长时间收不到消息。
+        /// </summary>
+        public static void StartListen()
+        {
+            if (listener != null) return;
+            string dev = Wire.DeviceCode();
+            listener = Wire.Listen(dev, delegate(WireMsg m)
+            {
+                if (m.Kind != "chat") return;     // 会员授权类报文由会员页自己处理
+                if (m.Time <= Seen) return;       // 已经看过的不重复计数
+                if (Muted) { Seen = m.Time; Save(); return; }   // 正开着对话看，直接算已读
+                Unread++;
+                Save();
+                Fire();
+                if (OnArrive != null) { try { OnArrive(Unread); } catch { } }
+            }, delegate { return true; });
+        }
 
         static string Path
         {

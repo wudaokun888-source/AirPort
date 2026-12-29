@@ -241,36 +241,8 @@ namespace AirPort
                         line = line.Trim();
                         if (line.Length < 2 || line[0] != '{') continue;
                         if (Field(line, "event") != "message") continue;
-                        string raw = Field(line, "message");
-                        int bar = raw.IndexOf('|');
-                        if (bar > 0 && bar < 20) raw = raw.Substring(bar + 1);   // 去掉可能的设备码前缀
-                        string plain = Unseal(dev, raw);
-                        if (plain.Length == 0 || plain[0] != '{') continue;
-                        WireMsg m = new WireMsg();
-                        m.Kind = Field(plain, "k");
-                        m.Text = Field(plain, "m");
-                        long t = 0; long.TryParse(Field(plain, "t"), out t);
-                        m.Time = t;
-                        m.Sig = Field(plain, "sg");
-                        if (m.Kind == "grant")
-                        {
-                            string plan = Field(plain, "p");
-                            long until = 0; long.TryParse(Field(plain, "u"), out until);
-                            m.Plan = plan;
-                            m.Until = until;
-                            string when = until >= 4102444800000 ? "永久有效" : (until > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "");
-                            m.Text = "作者已为你开通会员" + (plan.Length > 0 ? "（" + plan + "）" : "") + (when.Length > 0 ? "\n到期：" + when : "");
-                        }
-                        else if (m.Kind == "revoke")
-                        {
-                            // 撤销消息常常没有正文，这里补一句，免得被空文本过滤掉
-                            if (m.Text.Length == 0) m.Text = "作者已收回本机的会员授权。";
-                        }
-                        else if (m.Kind == "restore")
-                        {
-                            if (m.Text.Length == 0) m.Text = "作者已恢复本机的会员授权。";
-                        }
-                        if (m.Text.Length == 0) continue;
+                        WireMsg m = DecodeMsg(dev, Field(line, "message"));
+                        if (m == null) continue;
                         // 两个镜像都可能回同一条，按 内容+时间 去重，免得气泡重复
                         bool dup = false;
                         foreach (WireMsg x in list)
@@ -282,6 +254,98 @@ namespace AirPort
                 catch (Exception ex) { LastError = ex.Message; try { Core.Log("[support] fetch err(" + hosts[h] + "): " + ex.Message); } catch { } }
             }
             return list;
+        }
+
+        /// <summary>把一条 ntfy 报文解成本地消息；解不开或空文本返回 null</summary>
+        static WireMsg DecodeMsg(string dev, string raw)
+        {
+            if (raw == null) return null;
+            int bar = raw.IndexOf('|');
+            if (bar > 0 && bar < 20) raw = raw.Substring(bar + 1);   // 去掉可能的设备码前缀
+            string plain = Unseal(dev, raw);
+            if (plain.Length == 0 || plain[0] != '{') return null;
+            WireMsg m = new WireMsg();
+            m.Kind = Field(plain, "k");
+            m.Text = Field(plain, "m");
+            long t = 0; long.TryParse(Field(plain, "t"), out t);
+            m.Time = t;
+            m.Sig = Field(plain, "sg");
+            if (m.Kind == "grant")
+            {
+                string plan = Field(plain, "p");
+                long until = 0; long.TryParse(Field(plain, "u"), out until);
+                m.Plan = plan;
+                m.Until = until;
+                string when = until >= 4102444800000 ? "永久有效" : (until > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "");
+                m.Text = "作者已为你开通会员" + (plan.Length > 0 ? "（" + plan + "）" : "") + (when.Length > 0 ? "\n到期：" + when : "");
+            }
+            else if (m.Kind == "revoke")
+            {
+                // 撤销消息常常没有正文，这里补一句，免得被空文本过滤掉
+                if (m.Text.Length == 0) m.Text = "作者已收回本机的会员授权。";
+            }
+            else if (m.Kind == "restore")
+            {
+                if (m.Text.Length == 0) m.Text = "作者已恢复本机的会员授权。";
+            }
+            if (m.Text.Length == 0) return null;
+            return m;
+        }
+
+        /// <summary>
+        /// 长连接订阅作者消息（ntfy 的 SSE 推流）：一条常驻连接持续收消息，
+        /// 不再靠每 60 秒拉一次——免费实例按 IP 限流，高频拉取会被 429 挡回来后长时间收不到消息。
+        /// 断线自动重连，重连时从上次收到的位置续上，不漏消息。
+        /// </summary>
+        public static Thread Listen(string dev, Action<WireMsg> onMsg, Func<bool> alive)
+        {
+            Thread t = new Thread(delegate()
+            {
+                long since = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 120000;
+                int backoff = 0;
+                while (alive == null || alive())
+                {
+                    bool got = false;
+                    try
+                    {
+                        string url = DownHost + "/" + DownTopic(dev) + "/sse?since=" + (since / 1000);
+                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                        req.Timeout = 20000;
+                        req.ReadWriteTimeout = 600000;
+                        req.Proxy = null;
+                        req.KeepAlive = true;
+                        req.UserAgent = "AirPort/1.0";
+                        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                        using (Stream s = resp.GetResponseStream())
+                        using (StreamReader rd = new StreamReader(s, Encoding.UTF8))
+                        {
+                            backoff = 0;
+                            string line;
+                            while ((line = rd.ReadLine()) != null)
+                            {
+                                if (alive != null && !alive()) break;
+                                if (line.Length < 8 || !line.StartsWith("data:")) continue;
+                                string json = line.Substring(5).Trim();
+                                if (json.Length < 8 || json[0] != '{') continue;   // open / keepalive 之类的控制行
+                                if (Field(json, "event") != "message") continue;
+                                WireMsg m = null;
+                                try { m = DecodeMsg(dev, Field(json, "message")); } catch { }
+                                if (m == null) continue;
+                                got = true;
+                                if (m.Time > since) since = m.Time;
+                                try { if (onMsg != null) onMsg(m); } catch { }
+                            }
+                        }
+                    }
+                    catch (Exception ex) { try { Core.Log("[support] sse err: " + ex.Message); } catch { } }
+                    if (alive != null && !alive()) break;
+                    if (!got) backoff = Math.Min(backoff + 1, 5);
+                    try { Thread.Sleep(2000 * Math.Max(1, backoff)); } catch { }
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+            return t;
         }
     }
     /// <summary>联系客服窗口：品牌名片 + 对话区 + 快捷短语 + 输入条，按 Apple HIG 排布</summary>
@@ -362,8 +426,8 @@ namespace AirPort
                     Invalidate(chipRow.IsEmpty ? ClientRectangle : new Rectangle(chipRow.X, chipRow.Y, chipRow.Width, chipRow.Height));
                 }
             };
-            FormClosed += delegate { poll.Stop(); };
-            Shown += delegate { LayoutChildren(); ScrollToBottom(); Reload(true); Notif.MarkRead(); };
+            FormClosed += delegate { poll.Stop(); Notif.Muted = false; Notif.MarkRead(); };
+            Shown += delegate { LayoutChildren(); ScrollToBottom(); Notif.Muted = true; Reload(true); Notif.MarkRead(); };
 
             poll.Interval = 30000;
             poll.Tick += delegate

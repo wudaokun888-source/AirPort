@@ -165,7 +165,7 @@ namespace AirPort
             cardVipHelp.Controls.Add(btnVipChat);
 
             vipTimer = new System.Windows.Forms.Timer();
-            vipTimer.Interval = 20000;
+            vipTimer.Interval = 60000;
             vipTimer.Tick += delegate { VipPoll(); };
 
             SetCue(txtTxn, "粘贴微信交易单号");
