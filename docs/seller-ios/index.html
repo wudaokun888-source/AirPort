@@ -37,11 +37,16 @@
   .navrow{height:44px;display:flex;align-items:center;justify-content:center;position:relative;padding:0 8px}
   .navtitle{font-size:17px;font-weight:600;letter-spacing:.2px}
   .navbtn{
-    position:absolute;left:6px;top:0;height:44px;display:flex;align-items:center;gap:2px;
-    color:var(--blue);font-size:17px;padding:0 6px;border:0;background:none;cursor:pointer;
-    min-width:44px;
+    position:absolute;left:0;top:0;height:44px;min-height:44px;
+    display:flex;align-items:center;gap:3px;
+    color:var(--blue);font-size:17px;font-weight:400;letter-spacing:0;
+    padding:0 12px 0 8px;border:0;background:none;cursor:pointer;
+    min-width:44px;-webkit-tap-highlight-color:transparent;
+    transition:opacity .12s ease;
   }
-  .navbtn.right{left:auto;right:6px}
+  .navbtn:active{opacity:.34}
+  .navbtn svg{width:13px;height:21px;flex:none;display:block;margin-top:-1px}
+  .navbtn.right{left:auto;right:0;padding:0 8px 0 12px}
   .status{
     position:absolute;right:12px;top:0;height:44px;display:flex;align-items:center;gap:6px;
     font-size:12.5px;color:var(--sub)
@@ -180,7 +185,10 @@
 
 <div class="nav" id="nav" style="display:none">
   <div class="navrow">
-    <button class="navbtn" id="backBtn" style="display:none">‹ 返回</button>
+    <button class="navbtn" id="backBtn" style="display:none" aria-label="返回客户列表">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 4.5 8 12l7.5 7.5" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span id="backLabel">返回</span>
+    </button>
     <div class="navtitle" id="navTitle">工作台</div>
     <div class="status"><i class="dot" id="dot"></i><span id="stTxt">连接中</span></div>
   </div>
@@ -499,7 +507,7 @@ function renderNav() {
   const back = $('#backBtn');
   const inChat = page === 'chat';
   back.style.display = inChat ? 'flex' : 'none';
-  back.textContent = '‹ 客户';
+  $('#backLabel').textContent = '客户';
   $('#navTitle').textContent = inChat ? (current || '会话') : 'AirPort 商家';
   const dot = $('#dot'), txt = $('#stTxt');
   dot.className = 'dot ' + (connected ? 'on' : 'off');
@@ -759,7 +767,7 @@ function renderMe() {
   h += `<div class="sec">说明</div><div class="card"><div class="pad">
     <div class="sub" style="font-size:13.5px;line-height:1.6">这是商家端 iPhone 版，和安卓商家端同一套通道、同一套签名。客户消息经公共中转到达，不经过任何自建服务器；签名私钥用口令加密存在本机页面里，不输入口令无法开通或撤销会员。</div>
   </div></div>`;
-  h += `<div class="sub" style="text-align:center;padding:22px 0 0;font-size:11.5px;color:var(--grey)">AirPort 商家助手 · 1.6.2</div>`;
+  h += `<div class="sub" style="text-align:center;padding:22px 0 0;font-size:11.5px;color:var(--grey)">AirPort 商家助手 · 1.6.3</div>`;
   h += `</div>`;
   $('#body').innerHTML = h;
   $('#rowKey').onclick = () => sheetUnlock();
