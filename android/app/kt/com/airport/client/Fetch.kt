@@ -71,14 +71,6 @@ object Fetch {
     }
 
     private fun sources(): List<String> {
-        // 云端清单（在线更新过的）优先；没有才用 APK 里打包的内置源 + 补充池
-        if (CloudPool.builtin.isNotEmpty()) {
-            val out = ArrayList<String>(CloudPool.builtin.size + CloudPool.extra.size)
-            val seen = HashSet<String>()
-            for (u in CloudPool.builtin) if (u.isNotEmpty() && seen.add(u)) out.add(u)
-            for (u in CloudPool.extra) if (u.isNotEmpty() && seen.add(u)) out.add(u)
-            if (out.isNotEmpty()) return out
-        }
         val n = Guard.sourceCount()
         val out = ArrayList<String>(n + 24)
         val seen = HashSet<String>()
@@ -116,7 +108,6 @@ object Fetch {
      */
     fun checkSources(c: Context, log: (String) -> Unit): String {
         val all = sources()
-        CloudPool.resetStates()   // 给界面用：本轮逐源状态
         val ok = Collections.synchronizedList(ArrayList<String>())
         val idx = AtomicInteger(0)
         val workers = minOf(8, maxOf(1, all.size))
@@ -131,13 +122,10 @@ object Fetch {
                         val u = all[i]
                         val body = fetchOne(u)
                         if (body != null && body.length > 512) {
-                            CloudPool.markOk(u)
                             if (!ok.contains(u)) {
                                 ok.add(u)
                                 log("源可用 " + shortUrl(u))
                             }
-                        } else {
-                            CloudPool.markFail(u)
                         }
                     }
                 } catch (ignored: Throwable) {
@@ -151,12 +139,11 @@ object Fetch {
         } catch (ignored: InterruptedException) {
         }
         val list = ArrayList<String>(ok)
-        CloudPool.markChecked()
         if (list.isNotEmpty()) {
             usableSrc = list
             Prefs.setSourcesOk(c, list)
         }
-        val builtinCount = if (CloudPool.builtin.isNotEmpty()) CloudPool.builtin.size else Guard.sourceCount()
+        val builtinCount = Guard.sourceCount()
         var builtinOk = 0
         for (u in list) if (all.indexOf(u) < builtinCount) builtinOk++
         var note = "可用 ${list.size} 个（内置 $builtinOk + 补充 ${list.size - builtinOk}）"
