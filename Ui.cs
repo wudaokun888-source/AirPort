@@ -963,26 +963,39 @@ namespace AirPort
             Color bgc = (Parent != null) ? Parent.BackColor : BackColor;
             using (SolidBrush b = new SolidBrush(bgc)) g.FillRectangle(b, ClientRectangle);
 
-            // 按 iOS 系统开关（胶囊轨道 + 胶囊旋钮）实测比例还原：
-            // 轨道宽高比 ≈ 2.25:1；白色旋钮高 ≈ 轨道高的 0.97、宽 ≈ 轨道宽的 0.58，
-            // 也就是旋钮不是正圆而是横向药丸，四周只留极细的一道底色边。
+            // 按 iOS 系统开关实测比例还原：胶囊轨道（宽高比 ≈ 2.25:1）+ 横向药丸滑块。
+            // 关键在圆角——轨道两端必须是真正的半圆（半径 = 高度/2），不能用超椭圆的 squircle，
+            // 否则两端会显得「方」，和 iPhone 上一眼就能看出差别。
             RectangleF track = new RectangleF(0, 0, Math.Max(4f, Width), Math.Max(4f, Height));
-            float rad = track.Height / 2f;
             Color off = Ui.Lerp(Color.FromArgb(233, 233, 234), Color.FromArgb(214, 214, 218), hover * 0.8f);
             Color trackColor = Ui.Lerp(off, Ui.Lerp(Ui.Green, Color.FromArgb(48, 185, 82), hover * 0.35f), t);
-            Ui.FillRound(g, track, rad, trackColor);
+            Pill(g, track, trackColor);
 
             float knobH = Math.Max(6f, track.Height * 0.968f);
             float knobW = Math.Max(knobH * 0.9f, track.Width * 0.576f);
-            float padX = Math.Max(1f, track.Width * 0.042f);      // 旋钮与轨道两端之间那道细边
+            float padX = Math.Max(1f, track.Width * 0.042f);      // 滑块与轨道两端之间那道细边
             if (knobW > track.Width - padX * 2f) knobW = track.Width - padX * 2f;
             float xOff = padX;
             float xOn = track.Width - padX - knobW;
             float x = xOff + (xOn - xOff) * t;
             RectangleF kr = new RectangleF(x, track.Y + (track.Height - knobH) / 2f, knobW, knobH);
-            // 旋钮：白色胶囊，只带极淡的一点投影，不再压出深色描边
-            Ui.FillRound(g, new RectangleF(kr.X, kr.Y + 0.8f, kr.Width, kr.Height), knobH / 2f, Color.FromArgb(26, 0, 0, 0));
-            Ui.FillRound(g, kr, knobH / 2f, Color.White);
+            // 滑块同样是有阴影的胶囊：先落一层极淡的投影，再压白色本体
+            Pill(g, new RectangleF(kr.X, kr.Y + 0.9f, kr.Width, kr.Height), Color.FromArgb(24, 0, 0, 0));
+            Pill(g, kr, Color.White);
+        }
+
+        /// <summary>真·胶囊：两端是半径 = 高度/2 的圆弧，不是超椭圆圆角</summary>
+        static void Pill(Graphics g, RectangleF r, Color c)
+        {
+            float d = Math.Min(r.Height, r.Width);
+            if (d < 1f) return;
+            using (GraphicsPath p = new GraphicsPath())
+            {
+                p.AddArc(r.X, r.Y, d, d, 90, 180);
+                p.AddArc(r.Right - d, r.Y, d, d, 270, 180);
+                p.CloseFigure();
+                using (SolidBrush b = new SolidBrush(c)) g.FillPath(b, p);
+            }
         }
     }
 
