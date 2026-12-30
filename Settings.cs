@@ -69,6 +69,7 @@ namespace AirPort
             // ---- 更新 ----
             public int UpdateEveryH = 0;      // 每 N 小时自动更新节点，0=只用每日定时
             public bool AutoCheckUpdate = true; // 启动后自动检查新版本
+            public string UpdSeen = "";         // 红点用：已经看过的更新版本号（看过后不再亮）
             // ---- 选节点偏好 ----
             public string PreferCountry = "";   // 优先连接地区：空=不限（全球最快），否则填 US/JP/HK 这类两位代码
             // ---- 悬浮速度窗 ----
@@ -997,6 +998,8 @@ namespace AirPort
             for (int i = 0; i < tabPills.Length; i++)
                 tabPills[i].SetBounds(padX + i * (tw + tgap), tabsY, tw, Z(32));
 
+            // 有更新没看时，红点挂在「帮助与更新」这几个字右侧（由胶囊自己画，不留方块底）
+
             int by = SH - Z(48);
             int py = tabsY + Z(42);
             int ph = Math.Max(Z(120), by - Z(10) - py);
@@ -1085,6 +1088,7 @@ namespace AirPort
             UpdateModeButtons();
             UpdateLanAddr();
             UpdateKernelInfo();
+            UpdateUpdDot();      // 换分区后重算两处红点：「系统更新」行的点不该跟到别的分区去
         }
 
         bool MatchRow(SetRow r, string q)

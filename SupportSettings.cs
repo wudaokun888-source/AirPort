@@ -215,12 +215,18 @@ namespace AirPort
 
             // ---------------- 系统更新 ----------------
             lbUpdHead = Mk("系统更新", FS_HDR, false, HdrColor);
+            // 行内红点：和侧栏「设置」上的点同源，贴在「系统更新」标题右缘 —— 不点进来也知道是哪一项要处理
+            dotUpdRow = new DotBadge();
+            dotUpdRow.Size = new Size(Ui.Z(8), Ui.Z(8));
+            dotUpdRow.Visible = false;
+            dotUpdRow.BackColor = Ui.CardBg;
+            secPanel.Controls.Add(dotUpdRow);
             lbVerUpd = Mk("当前版本 " + Updater.Version + "（电脑端）", FS_BODY, false, Ui.Txt);
             lbUpdHint = Mk("点「检查更新」打开更新页：版本说明、下载与安装都在这一页", FS_SUB, false, SubColor);
 
             btnCheckUpd = Chip("检查更新", 108);
             btnCheckUpd.Style = PillButton.Kind.Gray;
-            btnCheckUpd.Click += delegate { UpdatePage.ShowPage(this); };
+            btnCheckUpd.Click += delegate { MarkUpdSeen(); UpdatePage.ShowPage(this); };
 
             Label lbAutoUpd = Mk("启动后自动检查更新", FS_BODY, false, Ui.Txt);
 
@@ -241,6 +247,13 @@ namespace AirPort
                 int w = Math.Max(Ui.Z(220), cw);
                 int cy = y;
                 lbUpdHead.SetBounds(x, cy, w, Ui.Z(18));
+                if (dotUpdRow != null)
+                {
+                    // 红点跟着标题文字右缘走，与标题中线同轴（HIG：指示点属于标签的附属信息）
+                    Size hs = TextRenderer.MeasureText(lbUpdHead.Text, lbUpdHead.Font);
+                    dotUpdRow.SetBounds(x + hs.Width + Ui.Z(3), cy + (Ui.Z(18) - Ui.Z(8)) / 2, Ui.Z(8), Ui.Z(8));
+                    dotUpdRow.BringToFront();   // 标题 Label 铺满整行，红点必须压在它上面才看得见
+                }
                 cy += Ui.Z(21);
 
                 // 版本号与按钮同一中线：文字 20 高、按钮 26 高，中心都对到 cy+13

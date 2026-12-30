@@ -32,6 +32,8 @@ namespace AirPort
         /// <summary>当前版本取自程序集（build.ps1 注入）。以前这里是写死的字符串，装上新版还会说自己是旧版，
         /// 于是每次启动都提示有更新、反复下载同一个包。</summary>
         public static readonly string Version = ReadVersion();
+        /// <summary>启动自检发现的线上版本号（空 = 没查到 / 已是最新）。设置里的红点只看它。</summary>
+        public static string NewVer = "";
 
         static string ReadVersion()
         {

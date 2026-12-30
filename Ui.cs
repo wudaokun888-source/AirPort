@@ -515,7 +515,7 @@ namespace AirPort
     // ---------------- 胶囊按钮 ----------------
     class PillButton : Control
     {
-        public enum Kind { Primary, Tinted, Gray, Plain, Danger, Nav, NavOn }
+        public enum Kind { Primary, Tinted, Gray, Secondary, Plain, Danger, Nav, NavOn }
 
         Kind kind = Kind.Gray;
         float hover = 0f, press = 0f;
@@ -533,7 +533,13 @@ namespace AirPort
         // 深色卡上用的自定义配色（会员身份卡里的胶囊）：为空时按 Kind 走原来的配色
         public Color CustomFill = Color.Empty;
         public Color CustomText = Color.Empty;
+        /// <summary>可选的一圈发丝边（浅灰页面上放白底次级按钮时用，不然按钮会和背景糊在一起）</summary>
+        public Color EdgeColor = Color.Empty;
         public bool UseOwnFont = false;   // true：用控件自己的 Font，不再按 Kind 强制字号
+        /// <summary>未读/更新指示点：由按钮自己画，紧贴文字右缘、与文字中线同轴。
+        /// 不用独立子控件叠在自绘按钮上——那会在点周围留下不透明方块底（看着像小旗子）。</summary>
+        public bool Badge = false;
+        public Color BadgeColor = Color.FromArgb(255, 59, 48);   // systemRed
         public float TextShiftY = 0f;     // 文字整体下移的像素数（侧栏导航用它把字压到视觉中心）
         public float Progress = -1f;   // 0~1：进度（文字百分比 + 边框进度环）
         public bool Busy = false;      // 进度环：沿边框按进度顺时针填充，红 → 绿
@@ -603,6 +609,7 @@ namespace AirPort
             if (kind == Kind.Primary) return Ui.Accent;
             if (kind == Kind.Tinted) return Color.FromArgb(230, 240, 255);
             if (kind == Kind.Gray) return Color.FromArgb(118, 118, 128);
+            if (kind == Kind.Secondary) return Color.White;
             if (kind == Kind.Danger) return Color.FromArgb(232, 60, 55);
             return Color.Transparent;
         }
@@ -652,6 +659,14 @@ namespace AirPort
                 fill = Ui.Lerp(fill, Color.FromArgb(223, 223, 230), press * 0.85f);
                 text = Color.FromArgb(60, 60, 67);   // secondaryLabel
             }
+            else if (kind == Kind.Secondary)
+            {
+                // 白底 + 发丝边：浅灰页面上和蓝色主按钮成对出现时，主次要一眼分清；
+                // 用中性深灰字而不是蓝字，免得两个按钮都在抢注意力
+                fill = Ui.Lerp(Color.White, Color.FromArgb(246, 246, 249), hover * 0.9f);
+                fill = Ui.Lerp(fill, Color.FromArgb(236, 236, 241), press * 0.85f);
+                text = Color.FromArgb(60, 60, 67);
+            }
             else if (kind == Kind.Danger)
             {
                 fill = Ui.Lerp(Color.FromArgb(238, 86, 80), Color.FromArgb(214, 48, 44), hover * 0.75f);
@@ -687,6 +702,19 @@ namespace AirPort
             Font f = UseOwnFont ? Font : (Big ? Ui.F(12f, true) : (Small ? Ui.F(9f, false) : (kind == Kind.Nav || kind == Kind.NavOn ? Ui.F(10.5f, kind == Kind.NavOn) : Ui.F(9.5f, kind == Kind.Primary))));
             RectangleF tr = TextShiftY == 0f ? r : new RectangleF(r.X, r.Y + TextShiftY, r.Width, r.Height);
             Ui.TextCenter(g, Text, f, text, tr);
+
+            // 未读/更新点：画在文字右缘 6px、与文字中线同轴（和设置页行内那颗点同一套规则）
+            if (Badge && Text != null && Text.Length > 0)
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int d = Ui.Z(8);
+                SizeF ms = g.MeasureString(Text, f);
+                int bx = (int)(tr.X + (tr.Width - ms.Width) / 2f + ms.Width + Ui.Z(6));
+                if (bx + d > Width - Ui.Z(4)) bx = Width - Ui.Z(4) - d;   // 窄按钮里收回来，不越界
+                int by = (int)(tr.Y + (tr.Height - d) / 2f);
+                using (SolidBrush bd = new SolidBrush(BadgeColor))
+                    g.FillEllipse(bd, bx, by, d, d);
+            }
 
             // 边框进度环：从正上方起顺时针按进度填充，颜色随进度由红渐变到绿
             if (Busy || shownP > 0.002f)

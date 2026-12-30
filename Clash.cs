@@ -13,6 +13,9 @@ namespace AirPort
     {
         PillButton navHome, navNodes, navFetch, navSet, navVip;
         DotBadge dotUnread;
+        DotBadge dotUpd;          // 有新版本：侧栏「设置」上的红点
+        DotBadge dotUpdRow;       // 同上，下钻到设置页「系统更新」这一行标题右侧
+        DotBadge dotUpdTab;       // 同上，再上钻一层：设置页「帮助与更新」分区胶囊右上角
         int unreadBallooned;   // 已经为几条未读弹过托盘通知
         System.Windows.Forms.Timer notifTimer;
         PictureBox logoNav;
@@ -84,6 +87,13 @@ namespace AirPort
             navFetch = Nav("获取"); navFetch.Click += delegate { SetPage(2); };
             navSet = Nav("设置"); navSet.Click += delegate { SetPage(3); };
             navVip = Nav("会员"); navVip.Click += delegate { SetPage(4); };
+
+            // 有新版本时「设置」上亮红点（同一个点在设置页「系统更新」行上再标一次，见 SupportSettings）
+            dotUpd = new DotBadge();
+            dotUpd.Size = new Size(Z(8), Z(8));
+            dotUpd.Visible = false;
+            navSet.Controls.Add(dotUpd);
+            navSet.Resize += delegate { PlaceDotOn(navSet, dotUpd); };
 
             // 作者在客服里回消息时：「会员」右上角出红点（客服入口就在会员页），托盘再弹一条通知
             dotUnread = new DotBadge();
@@ -394,17 +404,66 @@ namespace AirPort
         /// </summary>
         void PlaceDot()
         {
-            if (dotUnread == null || navVip == null) return;
+            PlaceDotOn(navVip, dotUnread);
+        }
+
+        /// <summary>把一个红点摆到导航项文字右侧（与文字中线同轴），选中/未选中两种字号都重算宽度</summary>
+        void PlaceDotOn(PillButton nav, DotBadge dot)
+        {
+            if (dot == null || nav == null) return;
             int d = Z(8);
-            Font nf = Ui.F(10.5f, navVip.Style == PillButton.Kind.NavOn);
-            Size ts = TextRenderer.MeasureText(navVip.Text, nf);
-            int textRight = navVip.Width / 2 + (int)Math.Ceiling(ts.Width / 2f);
+            Font nf = Ui.F(10.5f, nav.Style == PillButton.Kind.NavOn);
+            Size ts = TextRenderer.MeasureText(nav.Text, nf);
+            int textRight = nav.Width / 2 + (int)Math.Ceiling(ts.Width / 2f);
             int left = textRight + Z(5);
-            int maxLeft = navVip.Width - Z(12) - d;          // 永远留出右侧内边距，不压到胶囊边缘
+            int maxLeft = nav.Width - Z(12) - d;          // 永远留出右侧内边距，不压到胶囊边缘
             if (left > maxLeft) left = maxLeft;
-            int top = (navVip.Height - d) / 2;               // 与文字中线同轴
-            dotUnread.SetBounds(left, top, d, d);
-            dotUnread.BringToFront();
+            int top = (nav.Height - d) / 2;               // 与文字中线同轴
+            dot.SetBounds(left, top, d, d);
+            dot.BringToFront();
+        }
+
+        /// <summary>「设置」要不要亮更新红点：查到了更新的版本、且这个版本还没被看过</summary>
+        internal bool UpdBadgeOn()
+        {
+            try
+            {
+                if (Updater.NewVer == null || Updater.NewVer.Length == 0) return false;
+                if (!Updater.IsNewer(Updater.NewVer, Updater.Version)) return false;
+                return set.UpdSeen != Updater.NewVer;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>同步两处红点：侧栏「设置」+ 设置页「系统更新」行标题右侧</summary>
+        internal void UpdateUpdDot()
+        {
+            bool on = UpdBadgeOn();
+            if (dotUpd != null)
+            {
+                dotUpd.Visible = on;
+                if (on) { PlaceDotOn(navSet, dotUpd); dotUpd.BringToFront(); }
+            }
+            if (dotUpdRow != null)
+            {
+                // 行内点只在「帮助与更新」这一页、且「系统更新」行真的显示时才亮：
+                // 别的分区里这一行不在屏幕上，点还留着就会飘到别的按钮上面（用户截图反馈过）。
+                bool rowOn = on && setTab == 5 && lbUpdHead != null && lbUpdHead.Visible;
+                dotUpdRow.Visible = rowOn;
+                if (rowOn) dotUpdRow.BringToFront();
+            }
+            if (dotUpdTab != null) dotUpdTab.Visible = false;   // 已改用胶囊自绘的点，防止旧控件残留
+            PillButton ptab = tabPills[TabNames.Length - 1];
+            if (ptab != null && ptab.Badge != on) { ptab.Badge = on; ptab.Invalidate(); }
+        }
+
+        /// <summary>看过「检查更新」之后这个版本不再亮红点（持久化，重启也不重复提醒）</summary>
+        internal void MarkUpdSeen()
+        {
+            if (Updater.NewVer == null || Updater.NewVer.Length == 0) return;
+            set.UpdSeen = Updater.NewVer;
+            SaveSet();
+            UpdateUpdDot();
         }
 
         /// <summary>概览页提醒条该不该出现：有未读的作者消息才亮</summary>
@@ -599,6 +658,7 @@ namespace AirPort
                 txtSrcEdit.Text = set.CustomSources == null ? "" : set.CustomSources;
             }
             LayoutAll();
+            UpdateUpdDot();
         }
 
         /// <summary>离线界面截图自检：把四个栏目按两种窗口尺寸各画一遍，方便交付前肉眼核对。</summary>
@@ -611,6 +671,9 @@ namespace AirPort
                 set.AutoTune = false;
                 ApplySetToUI();
             }
+            // 出图时想核对「有新版本」的红点：设 NP_SHOT_NEWVER=1.80
+            string nv = Environment.GetEnvironmentVariable("NP_SHOT_NEWVER");
+            if (!string.IsNullOrEmpty(nv)) { Updater.NewVer = nv; set.UpdSeen = ""; UpdateUpdDot(); }
             ShowInTaskbar = false;
             Location = new Point(-4000, -200);
             Opacity = 1.0;
@@ -760,8 +823,8 @@ namespace AirPort
                             up.ShotState("实测结果", r, null);
                         }
                         else if (Environment.GetEnvironmentVariable("NP_SHOT_UPDATE_SIM") == "latest")
-                            up.ShotState("线上最新　1.47", "已是最新版本。", null);
-                        else up.ShotState("线上最新　1.48", "发现新版本 1.48。点左下角「下载并安装」，下完会自动替换并重新启动。", "1.48");
+                            up.ShotState("—", "已是最新版本。", null);
+                        else up.ShotState("1.48", "发现新版本 1.48。点左下角「下载并安装」，下完会自动替换并重新启动。", "1.48");
                         for (int w = 0; w < 20; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(100); }
                         using (Bitmap bmpu = new Bitmap(up.Width, up.Height))
                         {
@@ -1591,6 +1654,7 @@ namespace AirPort
             cardFetch.Visible = p2;
             cardSub.Visible = p2;
             cardSrc.Visible = p2;   // 以前漏了这句：不在获取页时这张卡还留在左上角，压着侧栏
+            if (cardPool != null) cardPool.Visible = p2;   // 同一类漏项：内置免费源卡也只在获取页出现
             cardBar.Visible = p3;
             lbStatus.Visible = p2; pb.Visible = p2; lbProgress.Visible = p2; lbFetchPct.Visible = p2;
             cardLog.Visible = p2;
@@ -1756,6 +1820,7 @@ namespace AirPort
 
             LayoutInventory();
             LayoutSettings();
+            UpdateUpdDot();
             Invalidate();
         }
 

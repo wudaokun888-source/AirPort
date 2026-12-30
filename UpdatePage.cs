@@ -11,17 +11,18 @@ namespace AirPort
     /// </summary>
     class UpdatePage : Form
     {
-        const int W = 500, H = 386;
+        const int W = 500, H = 384;
 
         static UpdatePage open;
 
         PillButton btnMain, btnPage;
-        Label lbVer, lbLatest, lbState, lbNote;
+        Label lbKeyVer, lbVer, lbKeyLatest, lbLatest, lbState, lbNote;
+        bool laying;                 // 正在排版（改窗口高度会同步触发 Resize，防止递归进自己）
         bool checking, downloading, cancelled;
         string latest = "";
         int percent = -1;
         string tip = "";
-        Rectangle closeRect, infoRect, progRect, btnsRect;
+        Rectangle closeRect, infoRect, progRect;
 
         public static void ShowPage(IWin32Window owner)
         {
@@ -72,24 +73,43 @@ namespace AirPort
                 Cursor = closeRect.Contains(e.Location) ? Cursors.Hand : Cursors.Default;
             };
 
-            lbVer = Mk("当前版本　" + Updater.Version + "（电脑端）", 11f, false, Ui.Txt);
-            lbLatest = Mk("线上最新　—", 11f, false, Ui.Sub);
-            lbState = Mk("还没查过。点下面的「检查更新」，会同时问直连、反代和 release 页，取最高版本。", 11f, false, Ui.Sub);
-            lbNote = Mk("下载完会自动替换并重新启动，节点和设置都会保留。", 10f, false, Ui.Sub);
+            // 版本信息做成「标签 + 值」两栏：键列等宽，值左缘严格对齐，不再是靠全角空格凑出来的假对齐
+            // 字号分三层：键名（灰、9.5）< 值（11、正文色）< 状态说明（10、灰）。灰字整体压小一档，
+            // 画面才有主次，不然整页灰字和版本号一样重（用户反馈过）
+            lbKeyVer = Mk("当前版本", 9.5f, false, Ui.Sub);
+            lbVer = Mk(Updater.Version + "（电脑端）", 11f, false, Ui.Txt);
+            lbKeyLatest = Mk("线上最新", 9.5f, false, Ui.Sub);
+            lbLatest = Mk("—", 11f, false, Ui.Txt);
+            lbState = Mk("还没查过。点下面的「检查更新」，会同时问直连、反代和 release 页，取最高版本。", 10f, false, Ui.Sub);
+            lbNote = Mk("下载完会自动替换并重新启动，节点和设置都会保留。", 9f, false, Ui.Sub2);
+            // 单行标签按行高中线对齐：字号压小后还顶对齐会看着往上飘
+            lbKeyVer.TextAlign = ContentAlignment.MiddleLeft;
+            lbVer.TextAlign = ContentAlignment.MiddleLeft;
+            lbKeyLatest.TextAlign = ContentAlignment.MiddleLeft;
+            lbLatest.TextAlign = ContentAlignment.MiddleLeft;
+            lbNote.TextAlign = ContentAlignment.MiddleLeft;
 
+            // 两个按钮等宽、同高、同字号，只有字重和底色分主次（HIG：成对按钮等宽并列）
             btnMain = new PillButton();
             btnMain.Text = "检查更新";
             btnMain.Style = PillButton.Kind.Primary;
             btnMain.Radius = 11f;
+            btnMain.UseOwnFont = true;
+            btnMain.Font = Ui.F(11f, true);
             btnMain.Click += delegate { OnMain(); };
 
             btnPage = new PillButton();
             btnPage.Text = "打开发布页";
-            btnPage.Style = PillButton.Kind.Gray;
+            btnPage.Style = PillButton.Kind.Secondary;   // 白底 + 发丝边：浅灰页面上灰底几乎看不见
+            btnPage.EdgeColor = Ui.Line;
             btnPage.Radius = 11f;
+            btnPage.UseOwnFont = true;
+            btnPage.Font = Ui.F(11f, false);
             btnPage.Click += delegate { try { System.Diagnostics.Process.Start(Updater.PageUrl); } catch { } };
 
+            Controls.Add(lbKeyVer);
             Controls.Add(lbVer);
+            Controls.Add(lbKeyLatest);
             Controls.Add(lbLatest);
             Controls.Add(lbState);
             Controls.Add(lbNote);
@@ -121,25 +141,69 @@ namespace AirPort
 
         void LayoutChildren()
         {
-            int pad = Ui.Z(18);
-            int w = ClientSize.Width - pad * 2;
-            closeRect = new Rectangle(ClientSize.Width - Ui.Z(44), 0, Ui.Z(44), Ui.Z(44));
-            infoRect = new Rectangle(pad, Ui.Z(70), w, Ui.Z(168));
-            progRect = new Rectangle(pad + Ui.Z(16), infoRect.Bottom + Ui.Z(12), w - Ui.Z(32), Ui.Z(8));
-            int bh = Ui.Z(32);
-            btnsRect = new Rectangle(pad, ClientSize.Height - pad - bh, w, bh);
-            int w1 = Math.Min(Ui.Z(170), (w - Ui.Z(10)) / 2), w2 = Math.Min(Ui.Z(120), w - Ui.Z(10) - w1);
-            btnMain.SetBounds(btnsRect.X, btnsRect.Y, w1, bh);
-            btnPage.SetBounds(btnsRect.X + w1 + Ui.Z(10), btnsRect.Y, w2, bh);
+            if (laying) return;
+            if (lbState == null || btnMain == null || btnPage == null) return;   // 构造期控件还没建好
+            laying = true;
+            try
+            {
+                int pad = Ui.Z(18);
+                int w = ClientSize.Width - pad * 2;
+                closeRect = new Rectangle(ClientSize.Width - Ui.Z(44), 0, Ui.Z(44), Ui.Z(44));
 
-            int tx = infoRect.X + Ui.Z(16);
-            int tw = infoRect.Width - Ui.Z(32);
-            lbVer.SetBounds(tx, infoRect.Y + Ui.Z(12), tw, Ui.Z(20));
-            lbLatest.SetBounds(tx, infoRect.Y + Ui.Z(40), tw, Ui.Z(20));
-            int st = infoRect.Y + Ui.Z(76);
-            lbState.SetBounds(tx, st, tw, infoRect.Bottom - st - Ui.Z(10));
-            lbNote.SetBounds(pad, btnsRect.Y - Ui.Z(30), w, Ui.Z(18));
-            Invalidate();
+                int tx = pad + Ui.Z(16);
+                int tw = w - Ui.Z(32);
+
+                // 状态文案先按当前文字量出高度，卡片跟着长：三行、四行都不会被裁掉一截
+                int stateH = StateHeight(tw);
+                infoRect = new Rectangle(pad, Ui.Z(70), w, Ui.Z(76) + stateH + Ui.Z(26) + Ui.Z(12));
+
+                int bh = Ui.Z(40);
+                int noteH = Ui.Z(18);
+                int btnY = infoRect.Bottom + Ui.Z(12) + noteH + Ui.Z(12);
+                int needH = btnY + bh + pad;
+                if (ClientSize.Height != needH) ClientSize = new Size(ClientSize.Width, needH);
+
+                // 版本两行做成「键列 + 值列」：键列等宽，值的左缘严格对齐，
+                // 不再靠全角空格凑宽度（那个在不同字体下会漂）
+                int kw = Ui.Z(76);
+                int vx = tx + kw + Ui.Z(8);
+                int vw = Math.Max(Ui.Z(60), tw - kw - Ui.Z(8));
+                lbKeyVer.SetBounds(tx, infoRect.Y + Ui.Z(12), kw, Ui.Z(20));
+                lbVer.SetBounds(vx, infoRect.Y + Ui.Z(12), vw, Ui.Z(20));
+                lbKeyLatest.SetBounds(tx, infoRect.Y + Ui.Z(40), kw, Ui.Z(20));
+                lbLatest.SetBounds(vx, infoRect.Y + Ui.Z(40), vw, Ui.Z(20));
+                lbState.SetBounds(tx, infoRect.Y + Ui.Z(76), tw, stateH);
+
+                // 下载进度留在卡片内底部，恒定占 26px：出现与消失时整页不跳动
+                progRect = new Rectangle(tx, infoRect.Y + Ui.Z(76) + stateH + Ui.Z(6), tw, Ui.Z(8));
+
+                lbNote.SetBounds(pad, btnY - Ui.Z(12) - noteH, w, noteH);
+
+                // 主 / 次按钮等宽、同高、同字号：整条按钮带铺满卡片宽度，右边不留空档
+                int gap = Ui.Z(12);
+                int bw = (w - gap) / 2;
+                btnMain.SetBounds(pad, btnY, bw, bh);
+                btnPage.SetBounds(pad + bw + gap, btnY, w - bw - gap, bh);
+
+                Invalidate();
+            }
+            finally { laying = false; }
+        }
+
+        /// <summary>状态文案在这个宽度下要占多高（换行交给 Label，这里只量结果）</summary>
+        int StateHeight(int tw)
+        {
+            int h = Ui.Z(22);
+            try
+            {
+                Size sz = TextRenderer.MeasureText(lbState.Text, lbState.Font, new Size(tw, int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+                h = sz.Height + Ui.Z(2);
+            }
+            catch { }
+            if (h < Ui.Z(22)) h = Ui.Z(22);
+            if (h > Ui.Z(120)) h = Ui.Z(120);
+            return h;
         }
 
         void SetButton()
@@ -173,18 +237,19 @@ namespace AirPort
                     checking = false;
                     if (v == null || v.Length == 0)
                     {
-                        lbLatest.Text = "线上最新　—";
+                        lbLatest.Text = "—";
                         lbState.Text = "检查失败：" + why + "\n可以点「打开发布页」手动看看。";
                     }
                     else
                     {
                         latest = v;
-                        lbLatest.Text = "线上最新　" + v;
+                        lbLatest.Text = v;
                         lbState.Text = Updater.IsNewer(v, Updater.Version)
                             ? "发现新版本 " + v + "。点左下角「下载并安装」，下完会自动替换并重新启动。"
                             : "已是最新版本。";
                     }
                     SetButton();
+                    LayoutChildren();   // 文案行数变了，卡片高度跟着重排
                     Invalidate();
                 });
             });
@@ -269,6 +334,7 @@ namespace AirPort
             latest = ver == null ? "" : ver;
             if (stateTxt != null) lbState.Text = stateTxt;
             SetButton();
+            LayoutChildren();
             Invalidate();
         }
 
@@ -284,7 +350,7 @@ namespace AirPort
             using (Font ft = Ui.F(13f, true))
             using (SolidBrush sb = new SolidBrush(Ui.Txt))
                 g.DrawString("检查更新", ft, sb, pad, Ui.Z(10));
-            using (Font fs = Ui.F(10f, false))
+            using (Font fs = Ui.F(9.5f, false))
             using (SolidBrush sb = new SolidBrush(Ui.Sub2))
                 g.DrawString("版本检查与安装 · 下载后自动替换并重启", fs, sb, pad, Ui.Z(38));
 
@@ -307,9 +373,17 @@ namespace AirPort
                 Ui.FillRound(g, progRect, Ui.Z(4), Color.FromArgb(235, 235, 240));
                 int pw = (int)(progRect.Width * (Math.Max(0, Math.Min(100, percent)) / 100f));
                 if (pw > Ui.Z(4)) Ui.FillRound(g, new Rectangle(progRect.X, progRect.Y, pw, progRect.Height), Ui.Z(4), Ui.Accent);
-                using (Font f = Ui.F(11f, false))
+                string line = Math.Max(0, percent) + "%" + (tip.Length > 0 ? "　" + tip : "");
+                using (Font f = Ui.F(9.5f, false))
                 using (SolidBrush sb = new SolidBrush(Ui.Sub))
-                    g.DrawString(Math.Max(0, percent) + "%　" + tip, f, sb, progRect.X, progRect.Bottom + Ui.Z(4));
+                using (StringFormat sf = new StringFormat())
+                {
+                    // 单行 + 省略号：下载线路的说明再长也不会顶到卡片外面
+                    sf.FormatFlags = StringFormatFlags.NoWrap;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    g.DrawString(line, f, sb,
+                        new RectangleF(progRect.X, progRect.Bottom + Ui.Z(4), progRect.Width, Ui.Z(16)), sf);
+                }
             }
         }
     }
