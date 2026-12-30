@@ -11,6 +11,7 @@ namespace AirPort
     {
         Card cardVipStatus, cardVipQr, cardVipBuy, cardVipAct, cardVipHelp;
         Label lbVipTitle, lbVipState, lbVipDev, lbQrCap, lbVipAmt, lbVipAmtCap;
+        Panel vipHair;   // 身份卡里的发丝分隔线（非会员时不用）
         Label lbVipPlan, lbVipFlag;
         Label lbBuyCap, lbPlanNote, lbTxnCap, lbTxnHint, lbActCap, lbActHint;
         Label lbVipDisc;
@@ -53,6 +54,12 @@ namespace AirPort
                 catch { ShowToast("设备码 " + Vip.DeviceCode, Ui.Txt); }
             };
             cardVipStatus.Controls.Add(btnVipCopy);
+
+            // 已开通时，状态卡换成「身份卡」：PRO 小标 → 档位大字 → 有效期 → 发丝线 → 设备码
+            vipHair = new Panel();
+            vipHair.BackColor = Color.FromArgb(38, 255, 255, 255);
+            vipHair.Visible = false;
+            cardVipStatus.Controls.Add(vipHair);
 
             // ---- 左：收款码 ----
             cardVipQr = new Card(); cardVipQr.Radius = 16f;
@@ -267,7 +274,57 @@ namespace AirPort
                 btnAct.Text = "激活会员";
                 lbActHint.Text = "粘贴收到的激活码，格式 0000-XXXX-XXXX-XXXX，前后带说明文字也能识别。";
             }
+            StyleVipStatusCard(vip);
             lbVipDev.Invalidate();
+        }
+
+        /// <summary>
+        /// 会员状态卡的两种形态：已开通是深色金边的「身份卡」（只讲状态，不讲权益），
+        /// 未开通是浅色的普通卡（带未开通标记）。
+        /// </summary>
+        void StyleVipStatusCard(bool vip)
+        {
+            Color gold = Color.FromArgb(217, 178, 106);
+            Color deep = Color.FromArgb(11, 12, 15);
+            if (cardVipStatus == null) return;
+            cardVipStatus.DarkBg = vip;
+            cardVipStatus.BackColor = vip ? deep : Ui.CardBg;
+
+            Color bg = vip ? Color.Transparent : Color.White;   // 深色卡是渐变，标签必须透明才不压出色块
+            if (lbVipTitle != null) lbVipTitle.BackColor = bg;
+            if (lbVipPlan != null) lbVipPlan.BackColor = bg;
+            if (lbVipFlag != null) lbVipFlag.BackColor = bg;
+            if (lbVipState != null) lbVipState.BackColor = bg;
+            if (lbVipDev != null) lbVipDev.BackColor = bg;
+
+            if (vip)
+            {
+                lbVipTitle.Text = "PRO   MEMBER";
+                lbVipTitle.ForeColor = gold;
+                lbVipTitle.Font = Ui.F(9f, true);
+                lbVipPlan.ForeColor = Color.White;
+                lbVipPlan.Font = Ui.F(20f, true);
+                lbVipFlag.ForeColor = gold;
+                lbVipState.ForeColor = Color.FromArgb(184, 255, 255, 255);
+                lbVipDev.ForeColor = Color.FromArgb(130, 255, 255, 255);
+                btnVipCopy.CustomFill = Color.FromArgb(38, 217, 178, 106);
+                btnVipCopy.CustomText = gold;
+            }
+            else
+            {
+                lbVipTitle.Text = "会员中心";
+                lbVipTitle.ForeColor = Ui.Txt;
+                lbVipTitle.Font = Ui.F(12f, true);
+                lbVipPlan.ForeColor = Ui.Txt;
+                lbVipPlan.Font = Ui.F(15f, true);
+                lbVipFlag.ForeColor = Ui.Sub;
+                lbVipState.ForeColor = Ui.Sub;
+                lbVipDev.ForeColor = Ui.Sub;
+                btnVipCopy.CustomFill = Color.Empty;
+                btnVipCopy.CustomText = Color.Empty;
+            }
+            if (vipHair != null) vipHair.Visible = false;   // 分隔线改由卡片自绘（渐变上叠 Panel 会出硬边）
+            cardVipStatus.Invalidate();
         }
 
         void AutoFillCode()
@@ -480,10 +537,63 @@ namespace AirPort
             }
         }
 
+        /// <summary>已开通会员时的会员页：一张深色身份卡（PRO / 档位 / 有效期 / 设备码）+ 客服卡，没有购买控件。</summary>
+        void LayoutVipOwner(int x0, int cw)
+        {
+            int stH = Z(152);
+            cardVipStatus.SetBounds(x0, Z(44), cw, stH);
+            int pad = Z(20);
+            int innerW = Math.Max(Z(140), cw - pad * 2);
+            lbVipTitle.SetBounds(pad, Z(15), Z(240), Z(18));
+            if (lbVipFlag != null)
+                lbVipFlag.SetBounds(Math.Max(Z(120), cw - pad - Z(96)), Z(14), Z(96), Z(18));
+            lbVipPlan.SetBounds(pad, Z(33), Math.Max(Z(120), innerW - Z(96)), Z(42));
+            lbVipState.SetBounds(pad, Z(78), innerW, Z(20));
+            cardVipStatus.HairRect = new Rectangle(pad, Z(104), innerW, Math.Max(1, (int)(0.7 * Ui.K)));
+            lbVipDev.SetBounds(pad, Z(113), Math.Max(Z(120), innerW - Z(124)), Z(20));
+            btnVipCopy.SetBounds(cw - pad - Z(104), Z(108), Z(104), Z(30));
+
+            int helpH = Z(92);
+            int helpY = Z(44) + stH + Z(12);
+            SyncHelpUnread();
+            cardVipHelp.SetBounds(x0, helpY, cw, helpH);
+            int badgeY = (helpH - Z(34)) / 2;
+            badgeVipHelp.SetBounds(Z(18), badgeY, Z(34), Z(34));
+            int htx = Z(64);
+            int htw = Math.Max(Z(120), cw - Z(64) - Z(18) - Z(140));
+            int nameY = (helpH - Z(52)) / 2;
+            lbVipHelpSub.SetBounds(htx, nameY + Z(20), Math.Max(Z(80), htw), Z(17));
+            lbVipHelpState.SetBounds(htx, nameY + Z(36), Math.Max(Z(80), htw), Z(17));
+            int hbtnH = Z(34);
+            btnVipChat.SetBounds(cw - Z(18) - Z(128), (helpH - hbtnH) / 2, Z(128), hbtnH);
+            // 未读点挂在「联系客服」标题右侧：标题收到文字宽度就停，别把点盖掉
+            int dd = Math.Max(6, Z(8));
+            Size nsz = TextRenderer.MeasureText(lbVipHelpName.Text, lbVipHelpName.Font);
+            lbVipHelpName.SetBounds(htx, nameY, nsz.Width + Z(2), Z(20));
+            dotHelpRect = new Rectangle(htx + nsz.Width + Z(6), nameY + (Z(20) - dd) / 2, dd, dd);
+
+            bool on = page == 4;
+            cardVipStatus.Visible = on;
+            cardVipHelp.Visible = on;
+            cardVipQr.Visible = false;
+            cardVipBuy.Visible = false;
+            cardVipAct.Visible = false;
+            dotHelpOn = on && Notif.Unread > 0;
+            cardVipHelp.Invalidate();
+            if (vipTimer != null)
+            {
+                if (on && !vipTimer.Enabled) vipTimer.Start();
+                else if (!on && vipTimer.Enabled) vipTimer.Stop();
+            }
+        }
+
         void LayoutVip(int x0, int cw, int h)
         {
             // BuildClash 里 FillCountries 会先触发一次 LayoutAll，那时会员页还没建出来
             if (cardVipStatus == null) return;
+            // 已开通：只留一张身份卡 + 客服入口，收款码、套餐、激活码整块收起
+            if (Vip.IsVip) { LayoutVipOwner(x0, cw); return; }
+            cardVipStatus.HairRect = Rectangle.Empty;
             // 状态卡（档位大字 + 开通状态 + 明细 + 设备码）
             cardVipStatus.SetBounds(x0, Z(44), cw, Z(124));
             lbVipTitle.SetBounds(Z(18), Z(12), Z(200), Z(22));

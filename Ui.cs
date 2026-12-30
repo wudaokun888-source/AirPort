@@ -211,6 +211,15 @@ namespace AirPort
     {
         public float Radius = 14f;
         public bool UseShadow = true;
+        // 深色渐变卡（会员身份卡）：近黑底 + 金色细边，和安卓端是同一套观感
+        public bool DarkBg = false;
+        public Color DarkFrom = Color.FromArgb(45, 41, 35);
+        public Color DarkMid = Color.FromArgb(24, 25, 30);
+        public Color DarkTo = Color.FromArgb(10, 11, 14);
+        public Color DarkEdge = Color.FromArgb(89, 217, 178, 106);
+        // 卡片内部的一条发丝线（身份卡分隔用），由卡片自己画，避免用 Panel 盖住渐变
+        public Rectangle HairRect = Rectangle.Empty;
+        public Color HairColor = Color.FromArgb(38, 255, 255, 255);
 
         public Card()
         {
@@ -232,7 +241,28 @@ namespace AirPort
                 g.FillRectangle(b, ClientRectangle);
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             if (UseShadow) Ui.Shadow(g, r, Radius);
-            Ui.FillRound(g, r, Radius, Ui.CardBg);
+            if (!DarkBg) Ui.FillRound(g, r, Radius, Ui.CardBg);
+            else
+            {
+                using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(r, Radius))
+                {
+                    RectangleF gr = new RectangleF(0, 0, Math.Max(2, Width), Math.Max(2, Height));
+                    using (System.Drawing.Drawing2D.LinearGradientBrush br =
+                        new System.Drawing.Drawing2D.LinearGradientBrush(gr, DarkFrom, DarkTo, 45f))
+                    {
+                        br.InterpolationColors = new System.Drawing.Drawing2D.ColorBlend
+                        {
+                            Colors = new Color[] { DarkFrom, DarkMid, DarkTo },
+                            Positions = new float[] { 0f, 0.55f, 1f }
+                        };
+                        g.FillPath(br, p);
+                    }
+                    using (Pen pen = new Pen(DarkEdge, 1f)) g.DrawPath(pen, p);
+                }
+            }
+            if (HairRect.Width > 0)
+                using (SolidBrush hb = new SolidBrush(HairColor))
+                    g.FillRectangle(hb, HairRect);
             base.OnPaint(e);
         }
     }
@@ -500,6 +530,9 @@ namespace AirPort
         public bool Square { get { return square; } set { square = value; ApplyShape(); Invalidate(); } }   // true：直角矩形（不留圆角）
         public bool Small = false;
         public bool Big = false;
+        // 深色卡上用的自定义配色（会员身份卡里的胶囊）：为空时按 Kind 走原来的配色
+        public Color CustomFill = Color.Empty;
+        public Color CustomText = Color.Empty;
         public bool UseOwnFont = false;   // true：用控件自己的 Font，不再按 Kind 强制字号
         public float TextShiftY = 0f;     // 文字整体下移的像素数（侧栏导航用它把字压到视觉中心）
         public float Progress = -1f;   // 0~1：进度（文字百分比 + 边框进度环）
@@ -647,6 +680,7 @@ namespace AirPort
 
             // 禁用态：iOS 的做法是灰底灰字，而不是把蓝底冲淡成浅蓝
             if (!Enabled) { fill = Color.FromArgb(242, 242, 247); text = Color.FromArgb(174, 174, 178); }
+            else if (CustomFill.A > 0) { fill = CustomFill; if (CustomText.A > 0) text = CustomText; }
 
             if (fill.A > 0) Ui.FillRound(g, r, rad, fill);
 

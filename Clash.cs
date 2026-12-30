@@ -34,6 +34,10 @@ namespace AirPort
         FieldBox boxSrc;
         TextBox txtSrcEdit;
         PillButton btnSrcApply;
+        // 内置免费源（展示 + 可在线更新，不用发新版换源）
+        Card cardPool;
+        Label lbPoolT, lbPoolSum, lbPoolChips;
+        PillButton btnPoolUpd, btnPoolAll;
         Dictionary<string, string> cityOf = new Dictionary<string, string>();
         PillButton btnPower, btnFetchBig;
         PillButton segFetchQuick, segFetchFull;   // 获取节点：快速 / 完全 两种筛选模式
@@ -261,6 +265,42 @@ namespace AirPort
                 ShowToast("自定义源已保存，下次获取生效", Ui.Green);
             };
             cardSrc.Controls.Add(btnSrcApply);
+
+            // ---------------- 内置免费源：界面上能直接看到，并且能在线更新 ----------------
+            cardPool = new Card(); cardPool.Radius = 16f;
+            Controls.Add(cardPool);
+
+            lbPoolT = Mk("内置免费源", 11f, true, Ui.Txt);
+            cardPool.Controls.Add(lbPoolT);
+
+            lbPoolSum = Mk("", 8.0f, false, Ui.Sub);
+            cardPool.Controls.Add(lbPoolSum);
+
+            lbPoolChips = Mk("", 8.5f, false, Ui.Txt);
+            lbPoolChips.AutoEllipsis = true;
+            lbPoolChips.Cursor = Cursors.Hand;
+            lbPoolChips.Click += delegate { ShowSourcePool(); };
+            cardPool.Controls.Add(lbPoolChips);
+
+            btnPoolUpd = new PillButton();
+            btnPoolUpd.Text = "更新源";
+            btnPoolUpd.Style = PillButton.Kind.Gray;
+            btnPoolUpd.Radius = 12f;
+            btnPoolUpd.Small = true;
+            btnPoolUpd.Click += delegate { DoUpdateSources(); };
+            cardPool.Controls.Add(btnPoolUpd);
+
+            btnPoolAll = new PillButton();
+            btnPoolAll.Text = "查看全部";
+            btnPoolAll.Style = PillButton.Kind.Gray;
+            btnPoolAll.Radius = 12f;
+            btnPoolAll.Small = true;
+            btnPoolAll.Click += delegate { ShowSourcePool(); };
+            cardPool.Controls.Add(btnPoolAll);
+
+            Core.EnsurePools();
+            Core.LoadCloudSources();
+            RefreshPoolCard();
 
             // ---------------- 手机订阅链接 ----------------
             cardSub = new Card(); cardSub.Radius = 16f;
@@ -1296,6 +1336,177 @@ namespace AirPort
         // ---------------- 布局 ----------------
         /// <summary>刷新「快速 / 完全」两个胶囊的选中态，并把方案说明写进卡片文案（耗时与产出都说清楚）。</summary>
         /// <summary>切换获取筛选模式（快速 / 完全）。获取或测速进行中直接拒绝：中途切会重建内核，本轮握手几乎全废（实测 375 个候选只剩 1 个）。</summary>
+        // ---------------- 内置免费源：卡片摘要 / 在线更新 / 全部列表 ----------------
+        void RefreshPoolCard()
+        {
+            if (lbPoolSum == null) return;
+            Core.EnsurePools();
+            int ok = 0, tried = 0;
+            List<string> okNames = new List<string>();
+            foreach (Core.SrcState s in Core.SrcStates)
+            {
+                if (s.Tried) tried++;
+                if (s.Ok)
+                {
+                    ok++;
+                    if (!s.Extra && okNames.Count < 5) okNames.Add(Core.ShortSourceName(s.Url));
+                }
+            }
+            string sum = "内置 " + Core.BuiltinSources.Count + " 个 · 备用 " + Core.ExtraPool.Count + " 个";
+            sum += tried > 0 ? (" · 可用 " + ok + " 个") : " · 还没体检";
+            if (Core.SrcCheckedAt != "") sum += " · 体检 " + Core.SrcCheckedAt;
+            if (Core.SrcCloudAt != "") sum += " · 云端版 " + Core.SrcCloudAt;
+            lbPoolSum.Text = sum;
+            lbPoolChips.Text = okNames.Count == 0
+                ? "还没体检，点「查看全部」看每个源的地址和状态 ›"
+                : (string.Join(" · ", okNames.ToArray()) + (ok > okNames.Count ? ("  等 " + ok + " 个可用 ›") : "  ›"));
+        }
+
+        void DoUpdateSources()
+        {
+            if (btnPoolUpd == null || !btnPoolUpd.Enabled) return;
+            btnPoolUpd.Enabled = false;
+            btnPoolUpd.Text = "更新中";
+            lbPoolSum.Text = "正在从云端拉取最新源清单…";
+            Thread t = new Thread(new ThreadStart(delegate
+            {
+                string r = Core.UpdateCloudSources();
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        btnPoolUpd.Enabled = true;
+                        btnPoolUpd.Text = "更新源";
+                        RefreshPoolCard();
+                        ShowToast(r, r.StartsWith("源已更新") ? Ui.Green : Ui.Orange);
+                    });
+                }
+                catch { }
+            }));
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void ShowSourcePool()
+        {
+            Core.EnsurePools();
+            Form f = new Form();
+            f.FormBorderStyle = FormBorderStyle.None;
+            f.StartPosition = FormStartPosition.CenterParent;
+            f.ShowInTaskbar = false;
+            f.BackColor = Color.White;
+            f.Font = Ui.F(9.5f, false);
+            f.ClientSize = new Size(Ui.Z(660), Ui.Z(600));
+
+            Label t = new Label();
+            t.AutoSize = false;
+            t.Text = "内置免费源";
+            t.Font = Ui.F(13f, true);
+            t.ForeColor = Ui.Txt;
+            t.BackColor = Color.White;
+            t.SetBounds(Ui.Z(24), Ui.Z(20), Ui.Z(400), Ui.Z(26));
+            f.Controls.Add(t);
+
+            int okN = 0;
+            foreach (Core.SrcState s0 in Core.SrcStates) if (s0.Ok) okN++;
+            string subTxt = "共 " + (Core.BuiltinSources.Count + Core.ExtraPool.Count) + " 个（内置 " + Core.BuiltinSources.Count
+                + " · 备用 " + Core.ExtraPool.Count + "）";
+            if (Core.SrcStates.Count > 0) subTxt += " · 本轮可用 " + okN + " 个" + (Core.SrcCheckedAt != "" ? " · 体检 " + Core.SrcCheckedAt : "");
+            if (Core.SrcCloudAt != "") subTxt += " · 云端清单 " + Core.SrcCloudAt;
+            Label sub = new Label();
+            sub.AutoSize = false;
+            sub.Text = subTxt;
+            sub.Font = Ui.F(9f, false);
+            sub.ForeColor = Ui.Sub;
+            sub.BackColor = Color.White;
+            sub.SetBounds(Ui.Z(24), Ui.Z(48), Ui.Z(610), Ui.Z(18));
+            f.Controls.Add(sub);
+
+            ListBox lb = new ListBox();
+            lb.BorderStyle = BorderStyle.None;
+            lb.DrawMode = DrawMode.OwnerDrawFixed;
+            lb.ItemHeight = Ui.Z(36);
+            lb.BackColor = Color.White;
+            lb.ForeColor = Ui.Txt;
+            lb.Font = Ui.F(9.5f, false);
+            foreach (Core.SrcState s in Core.SrcStates) lb.Items.Add(s);
+            if (lb.Items.Count == 0)
+                foreach (string u in Core.BuiltinSources) { Core.SrcState st = new Core.SrcState(); st.Url = u; lb.Items.Add(st); }
+            lb.SetBounds(Ui.Z(20), Ui.Z(76), Ui.Z(620), Ui.Z(410));
+            lb.DrawItem += delegate (object sender, DrawItemEventArgs e)
+            {
+                if (e.Index < 0 || e.Index >= lb.Items.Count) return;
+                Core.SrcState s = (Core.SrcState)lb.Items[e.Index];
+                bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+                using (SolidBrush bg = new SolidBrush(sel ? Color.FromArgb(242, 242, 247) : Color.White))
+                    e.Graphics.FillRectangle(bg, e.Bounds);
+                Color dot = s.Ok ? Ui.Green : (s.Tried ? Color.FromArgb(198, 198, 200) : Color.FromArgb(214, 214, 216));
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (SolidBrush db = new SolidBrush(dot))
+                    e.Graphics.FillEllipse(db, e.Bounds.X + Ui.Z(4), e.Bounds.Y + e.Bounds.Height / 2 - Ui.Z(4), Ui.Z(8), Ui.Z(8));
+                string name = Core.ShortSourceName(s.Url);
+                string tag = s.Ok ? "可用" : (s.Tried ? "没连上" : "未测");
+                int tw = Ui.Z(78);
+                Rectangle tr = new Rectangle(e.Bounds.Right - tw - Ui.Z(6), e.Bounds.Y, tw, e.Bounds.Height);
+                TextRenderer.DrawText(e.Graphics, tag, Ui.F(9f, false), tr,
+                    s.Ok ? Ui.Green : Ui.Sub, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                Rectangle nr = new Rectangle(e.Bounds.X + Ui.Z(18), e.Bounds.Y, e.Bounds.Width - Ui.Z(18) - tw - Ui.Z(12), e.Bounds.Height);
+                TextRenderer.DrawText(e.Graphics, name + (s.Extra ? "   (备用)" : ""), Ui.F(9.5f, false), nr,
+                    Ui.Txt, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                using (Pen pen = new Pen(Color.FromArgb(240, 240, 242)))
+                    e.Graphics.DrawLine(pen, e.Bounds.X + Ui.Z(18), e.Bounds.Bottom - 1, e.Bounds.Right - Ui.Z(6), e.Bounds.Bottom - 1);
+            };
+            f.Controls.Add(lb);
+
+            Label tip = new Label();
+            tip.AutoSize = false;
+            tip.Text = "清单存在本地 sources-cloud.json，点「更新源」从 GitHub Pages 拉最新清单；换源只改那份 JSON，客户端不用重装。";
+            tip.Font = Ui.F(8.5f, false);
+            tip.ForeColor = Ui.Sub;
+            tip.BackColor = Color.White;
+            tip.SetBounds(Ui.Z(24), Ui.Z(494), Ui.Z(612), Ui.Z(34));
+            f.Controls.Add(tip);
+
+            PillButton upd = new PillButton();
+            upd.Style = PillButton.Kind.Gray;
+            upd.Text = "更新源";
+            upd.SetBounds(Ui.Z(24), Ui.Z(534), Ui.Z(112), Ui.Z(40));
+            upd.Click += delegate
+            {
+                upd.Enabled = false; upd.Text = "更新中";
+                Thread th = new Thread(new ThreadStart(delegate
+                {
+                    string r = Core.UpdateCloudSources();
+                    try
+                    {
+                        f.BeginInvoke((MethodInvoker)delegate
+                        {
+                            upd.Enabled = true; upd.Text = "更新源";
+                            lb.Items.Clear();
+                            foreach (Core.SrcState s in Core.SrcStates) lb.Items.Add(s);
+                            if (lb.Items.Count == 0)
+                                foreach (string u in Core.BuiltinSources) { Core.SrcState st = new Core.SrcState(); st.Url = u; lb.Items.Add(st); }
+                            RefreshPoolCard();
+                            ShowToast(r, r.StartsWith("源已更新") ? Ui.Green : Ui.Orange);
+                        });
+                    }
+                    catch { }
+                }));
+                th.IsBackground = true;
+                th.Start();
+            };
+            f.Controls.Add(upd);
+
+            PillButton close = new PillButton();
+            close.Style = PillButton.Kind.Primary;
+            close.Text = "关闭";
+            close.SetBounds(Ui.Z(524), Ui.Z(534), Ui.Z(112), Ui.Z(40));
+            close.Click += delegate { f.Close(); };
+            f.Controls.Add(close);
+
+            f.ShowDialog(this);
+        }
+
         void SetFetchMode(bool full)
         {
             if (BusyPublic)
@@ -1498,8 +1709,17 @@ namespace AirPort
                 txtSrcEdit.SetBounds(Z(10), Z(8), Math.Max(Z(40), cw - Z(36) - Z(96) - Z(20)), Z(18));
                 btnSrcApply.SetBounds(cw - Z(18) - Z(88), Z(58), Z(88), Z(34));
 
-                int logY = Z(520);   // 三张卡按 216/120/104 + 12 间距依次排下来，日志卡从 520 起
-                cardLog.SetBounds(x0, logY, cw, Math.Max(Z(110), h - pad - logY));
+                // 内置免费源：紧跟订阅源卡片，一行标题 + 一行统计 + 一行源名，右侧两个小胶囊
+                cardPool.SetBounds(x0, Z(520), cw, Z(80));
+                int pwAll = Z(92), pwUpd = Z(80);
+                lbPoolT.SetBounds(Z(18), Z(10), Math.Max(Z(80), cw - Z(36) - pwAll - pwUpd - Z(16)), Z(24));
+                btnPoolAll.SetBounds(cw - Z(18) - pwAll, Z(9), pwAll, Z(28));
+                btnPoolUpd.SetBounds(cw - Z(18) - pwAll - Z(8) - pwUpd, Z(9), pwUpd, Z(28));
+                lbPoolSum.SetBounds(Z(18), Z(36), cw - Z(36), Z(16));
+                lbPoolChips.SetBounds(Z(18), Z(54), cw - Z(36), Z(18));
+
+                int logY = Z(612);   // 四张卡按 216/120/104/80 + 12 间距依次排下来，日志卡从 612 起
+                cardLog.SetBounds(x0, logY, cw, Math.Max(Z(96), h - pad - logY));
                 txtLog.SetBounds(Z(18), Z(12), Math.Max(Z(10), cw - Z(36)), Math.Max(Z(30), h - pad - logY - Z(24)));
             }
             else if (p3)
