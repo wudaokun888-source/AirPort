@@ -441,6 +441,7 @@ namespace AirPort
                 LoadLastResult();
                 LoadSet();
                 Vip.Load();                   // 本机会员授权（离线，只读本地文件）
+                Stats.Start();                // 匿名装机统计：一天最多报一次，失败静默
             try { Core.Log("[core] ready=" + ApCore.Ready + " intact=" + Guard.Intact + " hardened=" + ApCore.Hardened() + " selftest=" + ApCore.SelfTest() + " vip=" + Vip.IsVip + " fetchLeft=" + Vip.FetchLeft); } catch { }
                 Notif.Load();                 // 客服未读状态（红点用）
                 UpdateUnreadDot();            // 启动就把红点亮出来，别等下一轮轮询
