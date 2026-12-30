@@ -935,7 +935,7 @@ namespace AirPort
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             BackColor = Ui.CardBg;
-            Size = new Size(51, 31);
+            Size = new Size(70, 31);
             Cursor = Cursors.Hand;
             t = 0f;
             anim = new Timer();
@@ -959,26 +959,30 @@ namespace AirPort
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+            // 底色跟随父容器：开关放在白卡片或浅灰页面上都不会露出一块异色方块
+            Color bgc = (Parent != null) ? Parent.BackColor : BackColor;
+            using (SolidBrush b = new SolidBrush(bgc)) g.FillRectangle(b, ClientRectangle);
 
-            // iOS 开关几何：轨道 51x31，圆钮直径 = 轨道高 - 5，四周留 2.5px 绿边。
-            // 以前圆钮只比轨道小 4px、又带 1px 外扩阴影，缩到小尺寸时白色会压到轨道边缘上，
-            // 看上去像开关被「挡住」了半截，所以这里把边距加厚并让阴影完全收在钮内。
-            float pad = 2f;
-            RectangleF track = new RectangleF(pad, pad, Math.Max(4f, Width - pad * 2), Math.Max(4f, Height - pad * 2));
+            // 按 iOS 系统开关（胶囊轨道 + 胶囊旋钮）实测比例还原：
+            // 轨道宽高比 ≈ 2.25:1；白色旋钮高 ≈ 轨道高的 0.97、宽 ≈ 轨道宽的 0.58，
+            // 也就是旋钮不是正圆而是横向药丸，四周只留极细的一道底色边。
+            RectangleF track = new RectangleF(0, 0, Math.Max(4f, Width), Math.Max(4f, Height));
             float rad = track.Height / 2f;
-            Color off = Ui.Lerp(Color.FromArgb(233, 233, 235), Color.FromArgb(220, 220, 224), hover * 0.8f);
+            Color off = Ui.Lerp(Color.FromArgb(233, 233, 234), Color.FromArgb(214, 214, 218), hover * 0.8f);
             Color trackColor = Ui.Lerp(off, Ui.Lerp(Ui.Green, Color.FromArgb(48, 185, 82), hover * 0.35f), t);
             Ui.FillRound(g, track, rad, trackColor);
 
-            float knob = Math.Max(6f, track.Height - 5f);
-            float x = track.X + 2.5f + Math.Max(0f, track.Width - knob - 5f) * t;
-            RectangleF kr = new RectangleF(x, track.Y + (track.Height - knob) / 2f, knob, knob);
-            // 轻微投影：整体缩在钮内，不会在轨道外面留白边
-            using (SolidBrush sh = new SolidBrush(Color.FromArgb(30, 0, 0, 0)))
-                g.FillEllipse(sh, kr.X + 0.8f, kr.Y + 1.2f, kr.Width - 1.6f, kr.Height - 1.6f);
-            using (SolidBrush wb = new SolidBrush(Color.White))
-                g.FillEllipse(wb, kr);
+            float knobH = Math.Max(6f, track.Height * 0.968f);
+            float knobW = Math.Max(knobH * 0.9f, track.Width * 0.576f);
+            float padX = Math.Max(1f, track.Width * 0.042f);      // 旋钮与轨道两端之间那道细边
+            if (knobW > track.Width - padX * 2f) knobW = track.Width - padX * 2f;
+            float xOff = padX;
+            float xOn = track.Width - padX - knobW;
+            float x = xOff + (xOn - xOff) * t;
+            RectangleF kr = new RectangleF(x, track.Y + (track.Height - knobH) / 2f, knobW, knobH);
+            // 旋钮：白色胶囊，只带极淡的一点投影，不再压出深色描边
+            Ui.FillRound(g, new RectangleF(kr.X, kr.Y + 0.8f, kr.Width, kr.Height), knobH / 2f, Color.FromArgb(26, 0, 0, 0));
+            Ui.FillRound(g, kr, knobH / 2f, Color.White);
         }
     }
 

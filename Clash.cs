@@ -1804,12 +1804,12 @@ namespace AirPort
                 };
                 int wA = lw(labelAuto);
                 labelAuto.SetBounds(x, barY, wA, barHh); x += wA + Z(6);
-                swAuto.SetBounds(x, barY, Z(51), Z(31)); x += Z(51) + Z(24);
+                swAuto.SetBounds(x, barY, Z(70), Z(31)); x += Z(70) + Z(24);
                 int wS = lw(labelSys);
                 labelSys.SetBounds(x, barY, wS, barHh); x += wS + Z(6);
-                swSys.SetBounds(x, barY, Z(51), Z(31)); x += Z(51) + Z(24);
+                swSys.SetBounds(x, barY, Z(70), Z(31)); x += Z(70) + Z(24);
                 if (labelBoot != null) { int wB = lw(labelBoot); labelBoot.SetBounds(x, barY, wB, barHh); x += wB + Z(6); }
-                if (swBoot != null) swBoot.SetBounds(x, barY, Z(68), Z(31));
+                if (swBoot != null) swBoot.SetBounds(x, barY, Z(70), Z(31));
             }
 
             // 会员页（第 5 页）排版在自己的 LayoutVip 里，这里统一调用：切走时它会把自己那几张卡收起来
@@ -1833,7 +1833,7 @@ namespace AirPort
             if (btnRetest != null) { right -= Z(96); btnRetest.SetBounds(right, Z(8), Z(96), Z(28)); right -= Z(16); }
             btnSortSpeed.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74) + Z(8);
             btnSortDelay.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74) + Z(20);
-            int swW = Z(51), swH = Z(27), lbW = Z(74);
+            int swW = Z(61), swH = Z(27), lbW = Z(74);
             int switchX = right - swW;
             if (switchX < Z(210)) switchX = Z(210);
             if (swAutoList != null) swAutoList.SetBounds(switchX, rowMid - swH / 2, swW, swH);
