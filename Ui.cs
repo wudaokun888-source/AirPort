@@ -935,7 +935,7 @@ namespace AirPort
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             BackColor = Ui.CardBg;
-            Size = new Size(70, 31);
+            Size = new Size(50, 22);
             Cursor = Cursors.Hand;
             t = 0f;
             anim = new Timer();
@@ -971,9 +971,9 @@ namespace AirPort
             Color trackColor = Ui.Lerp(off, Ui.Lerp(Ui.Green, Color.FromArgb(48, 185, 82), hover * 0.35f), t);
             Pill(g, track, trackColor);
 
-            float knobH = Math.Max(6f, track.Height * 0.968f);
-            float knobW = Math.Max(knobH * 0.9f, track.Width * 0.576f);
-            float padX = Math.Max(1f, track.Width * 0.042f);      // 滑块与轨道两端之间那道细边
+            float knobH = Math.Max(8f, track.Height - 3f);        // 桌面 1:1 缩放下要留出看得见的一线底色
+            float knobW = Math.Max(knobH * 1.3f, track.Width * 0.56f);
+            float padX = Math.Max(1.5f, track.Width * 0.04f);     // 滑块与轨道两端之间那道细边
             if (knobW > track.Width - padX * 2f) knobW = track.Width - padX * 2f;
             float xOff = padX;
             float xOn = track.Width - padX - knobW;
