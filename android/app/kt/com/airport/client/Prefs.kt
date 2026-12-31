@@ -129,6 +129,14 @@ object Prefs {
     fun chatUnread(c: Context) = sp(c).getBoolean("chat_unread", false)
     fun setChatUnread(c: Context, v: Boolean) = sp(c).edit().putBoolean("chat_unread", v).apply()
 
+    /** 已看过的新版本号：同电脑端，点过「检查更新」之后这个版本不再亮红点 */
+    fun updSeen(c: Context) = sp(c).getString("upd_seen", "") ?: ""
+    fun setUpdSeen(c: Context, v: String) = sp(c).edit().putString("upd_seen", v).apply()
+
+    /** 上次静默检查更新的时间（毫秒）：冷启动/回前台时节流用，别每次都去问 GitHub */
+    fun updCheckAt(c: Context) = sp(c).getLong("upd_check_at", 0L)
+    fun setUpdCheckAt(c: Context, v: Long) = sp(c).edit().putLong("upd_check_at", v).apply()
+
     /** App 退到后台的时刻：用于判断后台期间消息通道有没有被系统掐断 */
     fun watchLeaveAt(c: Context) = sp(c).getLong("watch_leave_at", 0L)
     fun setWatchLeaveAt(c: Context, v: Long) = sp(c).edit().putLong("watch_leave_at", v).apply()
@@ -358,4 +366,8 @@ object Prefs {
         sp(c).edit().putString("sources_ok", list.joinToString("\n")).putLong("sources_ok_time", System.currentTimeMillis()).apply()
 
     fun sourcesOkTime(c: Context) = sp(c).getLong("sources_ok_time", 0L)
+
+    // ---- 匿名装机统计：哪天已经上报过（yyyyMMdd，空=从未上报）----
+    fun statDay(c: Context) = sp(c).getString("stat_day", "") ?: ""
+    fun setStatDay(c: Context, d: String) = sp(c).edit().putString("stat_day", d).apply()
 }

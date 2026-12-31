@@ -107,7 +107,22 @@ class AirportService : VpnService() {
             .setSmallIcon(R.drawable.notif)
             .setOngoing(true)
             .setContentIntent(pi)
-        startForeground(NOTIFY_ID, b.build())
+        // 必须显式声明 specialUse：Android 14+ 强制要求带类型，而 dataSync 在 Android 15 下
+        // 24 小时内累计只能跑 6 小时，到点系统会掐断并抛 RemoteServiceException（代理直接掉线）。
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFY_ID, b.build(), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFY_ID, b.build())
+        }
+    }
+
+    /** 兜底：万一被系统判定超时，体面收尾，别让进程崩掉把 VPN 一起带走 */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w("AirPort", "onTimeout type=$fgsType startId=$startId")
+        try {
+            stopSelf()
+        } catch (ignored: Throwable) {
+        }
     }
 
     private fun startVpn() {

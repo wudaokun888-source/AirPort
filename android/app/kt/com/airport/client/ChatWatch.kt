@@ -59,7 +59,13 @@ class ChatWatch : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startForeground(NID, ongoing())
+        // 显式只报 mediaPlayback 一种类型：Android 15 下 dataSync 前台服务 24 小时里只能用 6 小时，
+        // 到点会被系统掐断（Fatal: did not stop within its timeout），保活就白做了。
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NID, ongoing(), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(NID, ongoing())
+        }
         Thread { loop() }.start()
         Thread { streamLoop() }.start()
         armHeartbeat()
@@ -289,19 +295,56 @@ class ChatWatch : Service() {
 
     /** 系统级闹钟心跳：MIUI 把进程冻结时，闹钟广播仍能把它叫醒去拉一次消息 */
     private fun armHeartbeat() {
+        val am = try {
+            getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        } catch (t: Throwable) {
+            Log.w("ChatWatch", "alarm service unavailable: $t")
+            return
+        }
+        val pi = PendingIntent.getBroadcast(
+            this, 31, Intent(this, ChatAlarm::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val at = System.currentTimeMillis() + 60 * 1000L
+        // 以前只调 setExactAndAllowWhileIdle，而清单里没有 SCHEDULE_EXACT_ALARM，
+        // Android 12+ 每次都抛 SecurityException 又被 catch 吞掉 —— 闹钟心跳其实从来没生效过。
+        val exactOk = if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                am.canScheduleExactAlarms()
+            } catch (t: Throwable) {
+                false
+            }
+        } else true
+        if (exactOk) {
+            try {
+                if (Build.VERSION.SDK_INT >= 23) {
+                    am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pi)
+                } else {
+                    am.setExact(android.app.AlarmManager.RTC_WAKEUP, at, pi)
+                }
+                return
+            } catch (t: Throwable) {
+                Log.w("ChatWatch", "exact alarm rejected: $t")
+            }
+        }
         try {
-            val am = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
-            val pi = PendingIntent.getBroadcast(
-                this, 31, Intent(this, ChatAlarm::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val at = System.currentTimeMillis() + 60 * 1000L
+            // 降级：不精确但允许在 Doze 里触发，不需要任何特殊权限
             if (Build.VERSION.SDK_INT >= 23) {
-                am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pi)
+                am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pi)
             } else {
-                am.setExact(android.app.AlarmManager.RTC_WAKEUP, at, pi)
+                am.set(android.app.AlarmManager.RTC_WAKEUP, at, pi)
             }
         } catch (t: Throwable) {
+            Log.w("ChatWatch", "alarm arm failed: $t")
+        }
+    }
+
+    /** Android 15 起 dataSync 类前台服务超时会回调这里；这里只报 mediaPlayback，理论上不会走到 */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w("ChatWatch", "onTimeout type=$fgsType startId=$startId")
+        try {
+            stopSelf()
+        } catch (ignored: Throwable) {
         }
     }
 

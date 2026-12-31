@@ -49,6 +49,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private var tabIcons: Array<TabIcon> = arrayOf()
     /** 设置页「联系客服」那一行的未读红点（页面重建后重新绑定） */
     private var serviceDot: View? = null
+    /** 设置页「检查更新」标题右缘的红点（有新版本没看过才亮，页面重建后重新绑定） */
+    private var updDotCard: View? = null
     private var page = 0
     private var chatOpen = false
     /** 启动免责声明门槛窗口（gate），随 Activity 销毁一起收掉 */
@@ -261,6 +263,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         ui.removeCallbacks(rvTick)
         if (pollAlive) ui.postDelayed(rvTick, 15000L)
         runAutoTasks()
+        checkUpdateSilent()      // 有新版本：tab 与设置页亮红点（6 小时最多问一次）
         syncKeepAwake()
         resumeInstallIfGranted()
         checkWatchHealth()
@@ -508,10 +511,17 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         return g
     }
 
-    private fun tv(text: String, size: Int, color: Int, bold: Boolean = false): TextView {
+    private fun tv(text: String, size: Int, color: Int, bold: Boolean = false, exact: Float = 0f): TextView {
         val t = TextView(this)
         t.text = text
-        t.textSize = size.toFloat()
+        // 字号阶梯（HIG）：整端抬一档 —— 说明字不能低于 12.5，正文 15→16，标题 17→18；
+        // 18 以上已经够大，不再往上顶，避免大标题把卡片撑开
+        val s = if (exact > 0f) exact else when {
+            size <= 11 -> 12.5f
+            size >= 18 -> size.toFloat()
+            else -> (size + 1).toFloat()
+        }
+        t.textSize = s
         t.setTextColor(color)
         if (bold) t.setTypeface(null, 1)
         return t
@@ -662,7 +672,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private fun edit(hint: String, multiline: Boolean = false): EditText {
         val e = EditText(this)
         e.hint = hint
-        e.textSize = 13f
+        e.textSize = 14f
         e.setTextColor(TXT)
         e.setHintTextColor(SUB)
         e.background = bgStroke(CARD2, 10f, LINE, 1f)
@@ -752,7 +762,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         navWrap.addView(nav, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val tabs = arrayOf("概览", "节点", "获取", "设置")
         tabIcons = Array(tabs.size) { i -> TabIcon(this, i) }
-        if (Prefs.chatUnread(this)) tabIcons.getOrNull(3)?.badge = true
+        refreshUpdBadges()   // 客服未读与「有新版本」合并成一个点
         navItems = Array(tabs.size) { i ->
             val item = LinearLayout(this)
             item.orientation = LinearLayout.VERTICAL
@@ -2994,56 +3004,49 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         if (setSub == 0) {
         col.addView(pageTitle("设置"))
         val pro = Prefs.isPro(this)
-        val m = LinearLayout(this)
-        m.orientation = LinearLayout.VERTICAL
-        val mHead = LinearLayout(this)
-        mHead.orientation = LinearLayout.HORIZONTAL
-        mHead.gravity = Gravity.CENTER_VERTICAL
-        val mt = LinearLayout(this)
-        mt.orientation = LinearLayout.VERTICAL
-        mt.addView(tv(if (pro) "会员已开通" else "升级会员", 18, TXT, true))
-        mt.addView(
-            tv(
-                if (pro) "永久有效 · 无限次获取节点"
-                else "年会员 ¥19.9 · 终身会员 ¥49.9",
-                12, SUB
-            )
-        )
-        mHead.addView(mt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        if (!pro) {
+        if (pro) {
+            // 已开通：换成深色金边「会员卡」，把状态做成一张身份卡，而不是一行设置项
+            col.addView(proCard())
+        } else {
+            val m = LinearLayout(this)
+            m.orientation = LinearLayout.VERTICAL
+            val mHead = LinearLayout(this)
+            mHead.orientation = LinearLayout.HORIZONTAL
+            mHead.gravity = Gravity.CENTER_VERTICAL
+            val mt = LinearLayout(this)
+            mt.orientation = LinearLayout.VERTICAL
+            mt.addView(tv("升级会员", 18, TXT, true))
+            mt.addView(tv("年会员 ¥19.9 · 终身会员 ¥49.9", 12, SUB))
+            mHead.addView(mt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val price = tv("¥19.9 起", 22, ACCENT, true)
             price.gravity = Gravity.CENTER_VERTICAL
             mHead.addView(price)
-        }
-        m.addView(mHead)
+            m.addView(mHead)
 
-        val perks = if (pro) arrayOf(
-            "不限次数获取节点，自动筛掉失效线路",
-            "节点源每日维护，失效自动剔除补充",
-            "悬浮窗网速、手机订阅等全部功能已解锁"
-        ) else arrayOf(
-            "不限次数、不限时长使用（免费版每日 2 次 · 代理每天累计 30 分钟）",
-            "节点源每日维护，失效线路自动剔除补充",
-            "解锁悬浮窗网速、手机订阅导出等全部功能",
-            "永久有效 · 换机可用同一设备码找作者迁移"
-        )
-        for (t in perks) {
-            val row = tv("✓  " + t, 12, if (pro) GREEN else TXT)
-            row.setPadding(0, dp(9f), 0, 0)
-            m.addView(row)
+            // 免费版：把权益摊开讲清楚，直接给出开通入口
+            val perks = arrayOf(
+                "不限次数、不限时长使用（免费版每日 2 次 · 代理每天累计 30 分钟）",
+                "节点源每日维护，失效线路自动剔除补充",
+                "解锁悬浮窗网速、手机订阅导出等全部功能",
+                "永久有效 · 换机可用同一设备码找作者迁移"
+            )
+            for (t in perks) {
+                val row = tv("✓  " + t, 12, TXT)
+                row.setPadding(0, dp(9f), 0, 0)
+                m.addView(row)
+            }
+            val mgo = button("选择套餐开通", ACCENT, Color.WHITE)
+            mgo.textSize = 15f
+            mgo.gravity = Gravity.CENTER
+            mgo.includeFontPadding = false
+            mgo.setPadding(dp(16f), 0, dp(16f), 0)
+            val mlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52f))
+            mlp.topMargin = dp(14f)
+            mgo.layoutParams = mlp
+            mgo.setOnClickListener { openMember() }
+            m.addView(mgo)
+            col.addView(card(m, 16f))
         }
-
-        val mgo = button(if (pro) "查看会员权益" else "选择套餐开通", ACCENT, Color.WHITE)
-        mgo.textSize = 15f
-        mgo.gravity = Gravity.CENTER
-        mgo.includeFontPadding = false
-        mgo.setPadding(dp(16f), 0, dp(16f), 0)
-        val mlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52f))
-        mlp.topMargin = dp(14f)
-        mgo.layoutParams = mlp
-        mgo.setOnClickListener { openMember() }
-        m.addView(mgo)
-        col.addView(card(m, 16f))
             col.addView(updateCard(vn ?: ""))
             col.addView(entryCard())
             col.addView(serviceEntryCard())
@@ -3394,7 +3397,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         dcol.addView(dv)
         dc.addView(dcol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val cp = smallBtn("复制", CARD2, TXT)
-        cp.textSize = 12f
+        cp.textSize = 13f
         cp.setOnClickListener {
             copy(dev)
             toast("设备码已复制：" + dev)
@@ -3459,7 +3462,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         head.gravity = Gravity.CENTER_VERTICAL
         head.addView(tv("免责声明与用户协议", 15, TXT, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val b = smallBtn("查看全文", CARD2, TXT)
-        b.textSize = 12f
+        b.textSize = 13f
         head.addView(b)
         box.addView(head)
         val sub = tv("本地代理工具，节点来自公开免费源；请在法律允许的范围内使用", 11, SUB)
@@ -3557,6 +3560,55 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         dlg.window?.setLayout(w, h)
     }
 
+    /** 有新版本还没看过：底部「设置」tab 与设置页「检查更新」标题同时亮红点（和电脑端同一规则） */
+    private fun updBadgeOn(): Boolean {
+        val nv = Updater.newVer
+        if (nv.isEmpty()) return false
+        val vn = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        } catch (t: Throwable) {
+            ""
+        }
+        return Updater.isNewer(nv, vn) && Prefs.updSeen(this) != nv
+    }
+
+    /** 两处红点一起刷新：tab 图标（与客服未读合并成一个点）＋「检查更新」标题右缘 */
+    private fun refreshUpdBadges() {
+        val on = updBadgeOn()
+        tabIcons.getOrNull(3)?.badge = on || Prefs.chatUnread(this)
+        updDotCard?.visibility = if (on) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * 静默检查更新：6 小时最多问一次，查到新版本只点红点、不弹窗。
+     * 冷启动和回到前台都会走这里，保证「启动时会自动检查一次」这句文案是真的。
+     */
+    private fun checkUpdateSilent() {
+        val now = System.currentTimeMillis()
+        if (now - Prefs.updCheckAt(this) < 6 * 3600_000L) {
+            refreshUpdBadges()
+            return
+        }
+        Prefs.setUpdCheckAt(this, now)
+        val vn = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        } catch (t: Throwable) {
+            ""
+        }
+        Thread {
+            try {
+                val info = Updater.latest(vn)
+                if (info != null && Updater.isNewer(info.version, vn)) {
+                    Updater.newVer = info.version
+                    runOnUiThread { refreshUpdBadges() }
+                }
+                // 这一次检查本身就说明「有台设备在跑」：顺手打一个匿名点（每台设备每天最多一次）
+                Stats.ping(this, vn, "a")
+            } catch (t: Throwable) {
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
     /** 一级菜单里的「检查更新」：不用再钻进「启动与更新」里找 */
     private fun updateCard(vn: String): View {
         val cu = LinearLayout(this)
@@ -3564,15 +3616,33 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         val head = LinearLayout(this)
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
-        head.addView(tv("检查更新", 15, TXT, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        // 标题 + 更新点合成一组：点紧贴「检查更新」文字右缘、与文字中线同轴，
+        // 和电脑端、以及设置行里的红点同一套规则（不是给整行加角标）
+        val titleGrp = LinearLayout(this)
+        titleGrp.orientation = LinearLayout.HORIZONTAL
+        titleGrp.gravity = Gravity.CENTER_VERTICAL
+        titleGrp.addView(tv("检查更新", 15, TXT, true))
+        val updDot = View(this)
+        updDot.background = bg(0xFFE5484D.toInt(), 4f)
+        val dlp = LinearLayout.LayoutParams(dp(8f), dp(8f))
+        dlp.leftMargin = dp(6f)
+        titleGrp.addView(updDot, dlp)
+        updDot.visibility = if (updBadgeOn()) View.VISIBLE else View.GONE
+        updDotCard = updDot
+        head.addView(titleGrp, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val upBtn = smallBtn("检查更新", CARD2, TXT)
-        upBtn.textSize = 12f
+        upBtn.textSize = 13f
         head.addView(upBtn)
         cu.addView(head)
         val verLine = tv("当前版本 AirPort " + vn + " · 启动时会自动检查一次", 11, SUB)
         verLine.setPadding(0, dp(4f), 0, 0)
         cu.addView(verLine)
-        upBtn.setOnClickListener { checkUpdate(upBtn, verLine, vn) }
+        upBtn.setOnClickListener {
+            // 点开就算看过了：tab 与这一行的红点立即熄灭，并记住这个版本
+            if (Updater.newVer.isNotEmpty()) Prefs.setUpdSeen(this, Updater.newVer)
+            refreshUpdBadges()
+            checkUpdate(upBtn, verLine, vn)
+        }
         return gap(card(cu, 14f))
     }
 
@@ -3814,6 +3884,8 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             var err = ""
             try {
                 info = Updater.latest(vn)
+                // 手动点「检查更新」也算一次真实活跃：顺手打一个匿名点（每天最多一次）
+                Stats.ping(this, vn, "a")
             } catch (t: Throwable) {
                 err = t.message ?: "网络异常"
             }
@@ -3841,6 +3913,9 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
                     return@runOnUiThread
                 }
                 line.text = "发现新版本 v" + got.version + "（当前 " + vn + "）"
+                // 记住这个新版本：用户点「稍后」不装，下次进来设置里仍然有红点提示
+                Updater.newVer = got.version
+                refreshUpdBadges()
                 val ready = cachedApk(got.version, got.apkSize)
                 cardDlg(
                     title = "发现新版本",
@@ -4122,7 +4197,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         st.setPadding(0, dp(6f), 0, 0)
         col.addView(st)
         val dl = button("下载 / 更新规则库", CARD2, TXT)
-        dl.textSize = 13f
+        dl.textSize = 14f
         dl.setOnClickListener {
             dl.text = "正在下载…"
             dl.isEnabled = false
@@ -4144,7 +4219,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         box.setText(Prefs.excludeDomains(this))
         col.addView(gap(box, 8f))
         val save = button("保存排除规则", ACCENT, Color.WHITE)
-        save.textSize = 13f
+        save.textSize = 14f
         save.setOnClickListener {
             Prefs.setExcludeDomains(this, box.text.toString())
             toast("已保存，重连后生效")
@@ -4376,6 +4451,82 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
      * 以前是「会员页 → 支付页」两级来回跳，档位和二维码各在一页，用户要反复进出才能换档；
      * 现在档位切换就地重绘二维码，和电脑端会员页是同一套结构。
      */
+    /**
+     * 已开通会员的身份卡：深色对角渐变 + 金色细边，标题用 Large Title 的尺度，
+     * 副标题只留档位与有效期，底部一条金色「管理会员」入口（48dp 命中区）。
+     * 对比度：金 #D9B26A 与白字在 #0B0C0F 底上均 > 7:1，符合 HIG 的可读性要求。
+     */
+    private fun proCard(): View {
+        val gold = 0xFFD9B26A.toInt()
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        val g = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(0xFF2E2A24.toInt(), 0xFF191A1F.toInt(), 0xFF0B0C0F.toInt())
+        )
+        g.cornerRadius = dp(20f).toFloat()
+        g.setStroke(Math.max(1, dp(0.8f)), 0x59D9B26A)
+        box.background = g
+        box.setPadding(dp(20f), dp(18f), dp(20f), dp(6f))
+
+        val badge = LinearLayout(this)
+        badge.orientation = LinearLayout.HORIZONTAL
+        badge.gravity = Gravity.CENTER_VERTICAL
+        val dot = View(this)
+        val dd = dp(6f)
+        val dg = GradientDrawable()
+        dg.shape = GradientDrawable.OVAL
+        dg.setColor(gold)
+        dot.background = dg
+        badge.addView(dot, LinearLayout.LayoutParams(dd, dd))
+        val bt = tv("PRO MEMBER", 10, gold, true, exact = 11.5f)   // 角标小字，比正文小一档
+        bt.letterSpacing = 0.18f
+        bt.includeFontPadding = false
+        val blp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        blp.leftMargin = dp(7f)
+        badge.addView(bt, blp)
+        box.addView(badge)
+
+        val title = tv("会员已开通", 26, Color.WHITE, true, exact = 24f)
+        title.letterSpacing = -0.01f
+        title.setPadding(0, dp(10f), 0, 0)
+        box.addView(title)
+
+        val sub = tv(proStatusLine(), 13, 0xB3FFFFFF.toInt(), exact = 13f)
+        sub.setPadding(0, dp(6f), 0, 0)
+        box.addView(sub)
+
+        val line = View(this)
+        line.setBackgroundColor(0x1FFFFFFF)
+        val llp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.5f)))
+        llp.topMargin = dp(16f)
+        line.layoutParams = llp
+        box.addView(line)
+
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.minimumHeight = dp(48f)
+        row.addView(tv("管理会员", 14, gold, true, exact = 14f),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(tv("\u203a", 20, gold, true))
+        row.setOnClickListener { openMember() }
+        pressable(row)
+        box.addView(row)
+        return box
+    }
+
+    /** 会员状态一行话：终身写「永久有效」，年会员写到期日与剩余天数。 */
+    private fun proStatusLine(): String {
+        val until = Prefs.proUntil(this)
+        if (until >= Pay.LIFETIME) return "终身会员 · 永久有效"
+        val left = ((until - System.currentTimeMillis()) / 86400000L).toInt() + 1
+        val base = "年会员 · 有效期至 " + Pay.fmtDate(until)
+        return if (left <= 7) base + "（剩余 " + left + " 天）" else base
+    }
+
     private fun openMember() {
         val pro = Prefs.isPro(this)
         val col = LinearLayout(this)
@@ -4387,7 +4538,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         box.orientation = LinearLayout.VERTICAL
         box.background = bgStroke(CARD, 16f, if (pro) GREEN else LINE, 1f)
         box.setPadding(dp(18f), dp(14f), dp(18f), dp(8f))
-        box.addView(tv("会员中心", 12, SUB))
+        box.addView(tv("会员中心", 12, SUB, exact = 12.5f))
         if (pro) {
             // 已是会员：档位 + 有效期，一行说清
             val big = tv(Prefs.proPlan(this), 22, GREEN, true)
@@ -4867,7 +5018,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         }
         box.setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
         if (revoked) {
-            val lab = tv("会员已撤销", 10, RED, true)
+            val lab = tv("会员已撤销", 10, RED, true, exact = 11.5f)
             box.addView(lab)
         }
         val show = if (m.kind == Wire.KIND_REVOKE || m.kind == Wire.KIND_RESTORE) {
@@ -4887,11 +5038,12 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
             val plan = jo?.optString("p", "").orEmpty()
             "作者已为你开通会员" + (if (plan.isEmpty()) "" else "（" + plan + "）") + "\n到期：" + Pay.fmtDate(u)
         } else m.text
-        val t = tv(show, 12, if (mine) Color.WHITE else TXT)
-        t.setLineSpacing(dp(1.5f).toFloat(), 1f)   // 12sp 正文配一点行距，密但不挤
+        // 对话正文按 HIG 正文尺寸走（iOS 17pt ≈ 安卓 16sp）；原来 12sp 在手机上确实偏小
+        val t = tv(show, 15, if (mine) Color.WHITE else TXT, exact = 15f)
+        t.setLineSpacing(dp(2f).toFloat(), 1f)   // 正文 16sp 配一点行距，长段落不挤
         box.addView(t)
         if (m.kind == Wire.KIND_CODE) {
-            val hint = tv("点按复制激活码", 10, SUB)
+            val hint = tv("点按复制激活码", 10, SUB, exact = 11.5f)
             hint.setPadding(0, dp(4f), 0, 0)
             box.addView(hint)
             box.setOnClickListener {
@@ -4906,7 +5058,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         wrap.setPadding(0, dp(4f), 0, dp(4f))
         if (!mine && !revoked) {
             // 作者消息统一左对齐并标一下是谁说的，免得和自己的混在一起
-            val who = tv("作者", 10, SUB)
+            val who = tv("作者", 10, SUB, exact = 11.5f)
             who.setPadding(dp(2f), 0, 0, dp(2f))
             wrap.addView(who)
         }
@@ -4959,7 +5111,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         chatOpen = true
         Prefs.setChatSeen(this, System.currentTimeMillis())
         Prefs.setChatUnread(this, false)
-        tabIcons.getOrNull(3)?.badge = false
+        refreshUpdBadges()   // 客服清掉了，但如果还有没看过的新版本，点要继续亮
         serviceDot?.visibility = View.GONE
         try {
             (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(911)
@@ -4972,7 +5124,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         val top = LinearLayout(this)
         top.orientation = LinearLayout.VERTICAL
         top.setPadding(0, dp(2f), 0, dp(8f))
-        top.addView(tv("作者回复会推到这里，激活码可直接点按复制", 11, SUB))
+        top.addView(tv("作者回复会推到这里，激活码可直接点按复制", 11, SUB, exact = 12f))
         col.addView(top)
 
         val list = LinearLayout(this)
@@ -5018,7 +5170,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         fun chip(label: String, payload: () -> String) {
             val c = TextView(this)
             c.text = label
-            c.textSize = 12f
+            c.textSize = 13f
             c.setTextColor(TXT)
             c.gravity = Gravity.CENTER
             c.minimumHeight = dp(44f)
@@ -5074,7 +5226,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         }
 
         val send = button("发送", ACCENT, Color.WHITE)
-        send.textSize = 14f
+        send.textSize = 15f
         send.setOnClickListener {
             // 点按钮发送：保留键盘，方便连着说几句
             doSend()
@@ -5552,7 +5704,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         row.orientation = LinearLayout.HORIZONTAL
         row.setPadding(0, dp(10f), 0, 0)
         val gen = button(if (pro) "生成订阅地址" else "升级会员后可用", CARD2, if (pro) TXT else SUB)
-        gen.textSize = 13f
+        gen.textSize = 14f
         gen.setOnClickListener {
             if (!Prefs.isPro(this)) {
                 freeWall("手机订阅导出")
@@ -5564,7 +5716,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         row.addView(gen, LinearLayout.LayoutParams(0, dp(42f), 1f))
 
         val cp = button("复制", CARD2, if (pro) TXT else SUB)
-        cp.textSize = 13f
+        cp.textSize = 14f
         cp.setOnClickListener {
             if (!Prefs.isPro(this)) {
                 freeWall("手机订阅导出")
@@ -5583,7 +5735,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         c.addView(row)
 
         val link = edit("生成后这里显示订阅地址")
-        link.textSize = 11f
+        link.textSize = 12.5f
         link.setText(if (pro) Prefs.subUrl(this) else maskUrl(Prefs.subUrl(this)))
         if (!pro) {
             link.isEnabled = false
