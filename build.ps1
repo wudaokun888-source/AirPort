@@ -1,5 +1,6 @@
 # 编译 AirPort（Windows，无需 Visual Studio）
 # 内核 mihomo.exe.gz 作为资源编译进 exe，运行时解压到 %LOCALAPPDATA%\AirPort\core\mihomo.exe
+param([switch]$Lite)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csc  = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -14,7 +15,7 @@ $src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Pr
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver='1.85'
+$ver='1.86'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
@@ -33,7 +34,11 @@ $src = @($asmInfo) + $src
 
 $res = @()
 $gz = Join-Path $here 'mihomo.exe.gz'
-if (Test-Path $gz) { $res = @("/resource:$gz,mihomo.exe.gz") }
+# -Lite 构建不含内核：给老用户做增量更新用（内核没变就不必重下 20 多 MB），
+# 运行时会直接复用数据目录里已经解压好的内核。
+if ($Lite) {
+    Write-Host "增量构建：不含内核，产物只能覆盖安装在已解压过内核的机器上"
+} elseif (Test-Path $gz) { $res = @("/resource:$gz,mihomo.exe.gz") }
 else { Write-Host "警告：未找到 mihomo.exe.gz，产物将不含内核" }
 # 收款码编进 exe：会员页要显示的固定收款码，外部文件丢了也不影响
 $qrYear = Join-Path $here 'pay_qr_year.png'
@@ -51,7 +56,7 @@ $coreDll = Join-Path $here 'apxcore.dll'
 if (Test-Path $coreDll) { $res += "/resource:$coreDll,AirPort.apxcore.dll" }
 else { throw "未找到 apxcore.dll（授权内核），先放回工程目录再编译" }
 
-$out = Join-Path $here 'AirPort.exe'
+$out = if ($Lite) { Join-Path $here 'AirPort-lite.exe' } else { Join-Path $here 'AirPort.exe' }
 & $csc /nologo /target:winexe /platform:anycpu /optimize+ "/win32icon:$here\app.ico" "/out:$out" @res @refs @src
 if ($LASTEXITCODE -ne 0) { throw "编译失败" }
 $len = (Get-Item $out).Length

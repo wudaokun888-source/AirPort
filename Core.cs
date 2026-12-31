@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -342,16 +343,27 @@ namespace AirPort
                 {
                     if (n.EndsWith("mihomo.exe.gz", StringComparison.OrdinalIgnoreCase)) { res = n; break; }
                 }
+                // 增量包（发布时不含内核）：直接用数据目录里已经解压好的内核
                 if (res == null) return File.Exists(exe) ? exe : null;
 
                 using (Stream st = asm.GetManifestResourceStream(res))
                 {
                     if (st == null) return File.Exists(exe) ? exe : null;
-                    // 已解压过就不用重复写 20 多 MB
-                    if (File.Exists(exe) && new FileInfo(exe).Length > 10 * 1024 * 1024) return exe;
 
-                    string dir = Path.GetDirectoryName(exe);
-                    Directory.CreateDirectory(dir);
+                    // 内核换代时要重写：只有资源和上次解压的是同一份才跳过，避免换了新内核还跑老版本
+                    string dir0 = Path.GetDirectoryName(exe);
+                    Directory.CreateDirectory(dir0);
+                    string stamp = Path.Combine(dir0, "kernel.gzhash");
+                    string gzHash = "";
+                    using (SHA256 sha = SHA256.Create())
+                        gzHash = BitConverter.ToString(sha.ComputeHash(st)).Replace("-", "").ToLowerInvariant();
+                    if (gzHash.Length > 0 && File.Exists(stamp) && File.Exists(exe) && new FileInfo(exe).Length > 10 * 1024 * 1024)
+                    {
+                        try { if (File.ReadAllText(stamp).Trim() == gzHash) return exe; } catch { }
+                    }
+
+                    st.Position = 0;
+                    string dir = dir0;
                     string tmp = exe + ".tmp";
                     using (GZipStream gz = new GZipStream(st, CompressionMode.Decompress))
                     using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
@@ -360,6 +372,8 @@ namespace AirPort
                     }
                     if (File.Exists(exe)) File.Delete(exe);
                     File.Move(tmp, exe);
+                    try { File.WriteAllText(stamp, gzHash); } catch { }
+                    try { File.Delete(Path.Combine(dir, "mihomo.sha256")); } catch { }   // 内核换了，摘要缓存作废
                     Log("内置内核已释放：" + exe);
                 }
                 return File.Exists(exe) ? exe : null;
@@ -369,6 +383,33 @@ namespace AirPort
                 Log("释放内置内核失败：" + ex.Message);
                 return File.Exists(exe) ? exe : null;
             }
+        }
+
+        /// <summary>本机内核文件的 SHA256（首次算完缓存成 mihomo.sha256，之后直接读）。</summary>
+        public static string KernelHash()
+        {
+            try
+            {
+                string exe = BundledKernelPath;
+                if (!File.Exists(exe) || new FileInfo(exe).Length < 1024 * 1024) return "";
+                string stamp = Path.Combine(Path.GetDirectoryName(exe), "mihomo.sha256");
+                if (File.Exists(stamp))
+                {
+                    try
+                    {
+                        string s = File.ReadAllText(stamp).Trim();
+                        if (s.Length == 64) return s.ToLowerInvariant();
+                    }
+                    catch { }
+                }
+                string h;
+                using (SHA256 sha = SHA256.Create())
+                using (FileStream fs = new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    h = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+                try { File.WriteAllText(stamp, h); } catch { }
+                return h;
+            }
+            catch { return ""; }
         }
 
         public static string FindKernel()

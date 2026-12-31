@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $root = 'C:\Users\wudao\Doubao\AirPort-1.22'
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$ver = '1.85'
+$ver = '1.86'
 $out = Join-Path $root "AirPort-Setup-$ver.exe"
 $obj = Join-Path $root 'obj'
 if (-not (Test-Path $obj)) { New-Item -ItemType Directory -Path $obj | Out-Null }

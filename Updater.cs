@@ -65,6 +65,22 @@ namespace AirPort
             if (e.IndexOf("SSL") >= 0 || e.IndexOf("TLS") >= 0) return "TLS 握手失败";
             return e.Length > 40 ? e.Substring(0, 40) : e;
         }
+        /// <summary>粗检是不是一个 PE 可执行文件：增量包只有几百 KB，不能再用「大于 1MB」当完整性判据。</summary>
+        static bool LooksLikeExe(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (fs.Length < 200 * 1024) return false;
+                    byte[] b = new byte[2];
+                    if (fs.Read(b, 0, 2) != 2) return false;
+                    return b[0] == 0x4D && b[1] == 0x5A;   // "MZ"
+                }
+            }
+            catch { return false; }
+        }
+
         static IWebProxy ProxyFor(bool useLocal)
         {
             if (!useLocal) return null;
@@ -204,25 +220,74 @@ namespace AirPort
         /// <summary>从版本号挑出真实的资产文件名：有的版本发的是 AirPort-1.45.exe，有的叫 AirPort.exe。</summary>
         public static string Download(string version, Action<int, string> progress, Func<bool> cancelled, out string reason)
         {
-            string name = ResolveAsset(version);
-            string why = "", file = DownloadOne(version, name, progress, cancelled, out why);
-            if (file != null) { reason = ""; return file; }
-            if (!why.Contains("404") && !why.Contains("文件不存在")) { reason = why; return null; }
-            // 名字猜错了（发版时叫 AirPort.exe 而不是 AirPort-x.y.exe）：换另一个名字再来一遍
-            string other = name == "AirPort.exe" ? ("AirPort-" + version + ".exe") : "AirPort.exe";
-            string why2 = "";
-            string alt = DownloadOne(version, other, progress, cancelled, out why2);
-            if (alt != null) { reason = ""; return alt; }
-            reason = why;
+            // 内核没换代时优先下「增量包」：几百 KB 就能完成升级，不用每次重下 20 多 MB
+            bool lite = LiteEligible(version);
+            List<string> names = new List<string>();
+            if (lite) names.Add(ResolveAsset(version, true));
+            names.Add(ResolveAsset(version, false));
+            if (lite) names.Add("AirPort-lite-" + version + ".exe");
+            names.Add("AirPort-" + version + ".exe");
+            names.Add("AirPort.exe");
+
+            string why = "";
+            for (int i = 0; i < names.Count; i++)
+            {
+                string n = names[i];
+                if (n == null || n.Length == 0) continue;
+                bool dup = false;
+                for (int j = 0; j < i; j++) if (names[j] == n) dup = true;
+                if (dup) continue;
+                string w = "";
+                string file = DownloadOne(version, n, progress, cancelled, out w);
+                if (file != null) { reason = ""; return file; }
+                if (why.Length == 0) why = w;
+                if (!w.Contains("404") && !w.Contains("文件不存在")) { reason = w; return null; }
+            }
+            reason = why.Length > 0 ? why : "服务器上没有找到这个版本的安装包";
             return null;
+        }
+
+        /// <summary>线上这个版本用的内核摘要（发布时随包放的 core.txt）。取不到返回空。</summary>
+        public static string ReleaseKernelHash(string version)
+        {
+            string path = "https://github.com/" + Repo + "/releases/download/v" + version + "/core.txt";
+            for (int i = 0; i < ApiMirrors.Length; i++)
+            {
+                try
+                {
+                    string body = Core.HttpGet(Via(ApiMirrors[i], path), 8000);
+                    if (body == null || body.Length == 0) continue;
+                    Match m = Regex.Match(body, @"\b[0-9a-fA-F]{64}\b");
+                    if (m.Success) return m.Value.ToLowerInvariant();
+                }
+                catch { }
+            }
+            return "";
+        }
+
+        /// <summary>这次更新能不能只下小包：本机内核摘要与线上一致就说明内核没换代。</summary>
+        public static bool LiteEligible(string version)
+        {
+            try
+            {
+                string local = Core.KernelHash();
+                if (local.Length != 64) return false;
+                string remote = ReleaseKernelHash(version);
+                if (remote.Length != 64) return false;
+                if (local != remote) { Core.Log("内核已换代，本次走完整包"); return false; }
+                Core.Log("内核与线上一致，本次走增量小包");
+                return true;
+            }
+            catch { return false; }
         }
 
 
         /// <summary>问一下这个版本到底叫什么文件名：有的版本发的是 AirPort-1.45.exe，有的是 AirPort.exe。
-        /// 先问 GitHub API 拿资产列表（快），问不到就按惯例猜，下载失败还会换另一个名字再试。</summary>
-        static string ResolveAsset(string version)
+        /// 先问 GitHub API 拿资产列表（快），问不到就按惯例猜，下载失败还会换另一个名字再试。
+        /// lite=true 只找增量小包，lite=false 只找带内核的完整包。</summary>
+        static string ResolveAsset(string version, bool lite)
         {
-            string dflt = "AirPort-" + version + ".exe";
+            string dflt = lite ? ("AirPort-lite-" + version + ".exe") : ("AirPort-" + version + ".exe");
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/" + Repo + "/releases/tags/v" + version);
@@ -240,6 +305,8 @@ namespace AirPort
                 {
                     string n = m.Groups[1].Value;
                     if (n.IndexOf("Setup", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    bool isLite = n.IndexOf("lite", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (isLite != lite) continue;
                     if (n.IndexOf(version, StringComparison.Ordinal) >= 0) return n;   // 带版本号的最准确
                     if (best.Length == 0) best = n;
                 }
@@ -607,6 +674,12 @@ namespace AirPort
                 File.Move(tmp, outFile);
             }
             catch (Exception ex) { reason = "保存失败: " + ex.Message; TryDelete(tmp); return null; }
+            if (!LooksLikeExe(outFile))
+            {
+                reason = "下载到的不是完整程序";
+                TryDelete(outFile);
+                return null;
+            }
             double totalSec = Math.Max((DateTime.Now - t0).TotalSeconds, 0.4);
             Core.Log("更新包下载完成：" + outFile + "（" + Math.Round(size / 1048576.0, 1) + " MB，"
                 + Math.Round(totalSec, 1) + " 秒，" + (long)(size / 1024 / totalSec) + " KB/s，" + usedWorkers + " 连接）");
@@ -686,7 +759,7 @@ namespace AirPort
                         }
                     }
                     fs.Close(); fs = null;
-                    if (got > 1024 * 1024) return outFile;
+                    if (got > 200 * 1024 && LooksLikeExe(outFile)) return outFile;
                     reason = "下载的文件不完整";
                 }
             }
@@ -697,7 +770,7 @@ namespace AirPort
             finally
             {
                 if (fs != null) { try { fs.Close(); } catch { } }
-                try { if (File.Exists(outFile) && new FileInfo(outFile).Length < 1024 * 1024) File.Delete(outFile); }
+                try { if (File.Exists(outFile) && new FileInfo(outFile).Length < 200 * 1024) File.Delete(outFile); }
                 catch { }
             }
             return null;
