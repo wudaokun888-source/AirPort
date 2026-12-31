@@ -24,6 +24,10 @@ object Updater {
     @Volatile
     var diag = ""
 
+    /** 已经知道的新版本号（静默检查或手动检查发现时写入）：底部「设置」tab 与设置页据此亮红点 */
+    @Volatile
+    var newVer = ""
+
     /** 这次成功用的出口，下载安装包沿用同一条路 */
     @Volatile
     var mirror = ""

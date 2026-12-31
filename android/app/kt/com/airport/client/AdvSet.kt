@@ -45,7 +45,12 @@ object AdvSet {
     private fun label(c: Context, s: String, size: Float, color: Int, bold: Boolean = false): TextView {
         val t = TextView(c)
         t.text = s
-        t.textSize = size
+        // 与主界面同一套阶梯：小于 12.5 的说明字抬到 12.5，其余抬 1sp（设置子页字太小看不清）
+        t.textSize = when {
+            size <= 11.5f -> 12.5f
+            size >= 18f -> size
+            else -> size + 1f
+        }
         t.setTextColor(color)
         t.includeFontPadding = false
         if (bold) t.setTypeface(null, 1)
