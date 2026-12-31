@@ -144,6 +144,28 @@ namespace AirPort
             return s != null && s.Trim().StartsWith("http", StringComparison.OrdinalIgnoreCase) && s.Trim().Length > 12;
         }
 
+        /// <summary>是不是本机局域网地址：这种订阅链接只在程序运行期间、且手机与电脑同网段时有效</summary>
+        public static bool IsLanUrl(string url)
+        {
+            try
+            {
+                Uri u;
+                if (url == null || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out u)) return false;
+                string h = u.Host;
+                if (h.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
+                System.Net.IPAddress ip;
+                if (!System.Net.IPAddress.TryParse(h, out ip)) return false;
+                byte[] b = ip.GetAddressBytes();
+                if (b.Length != 4) return false;
+                if (b[0] == 127) return true;
+                if (b[0] == 10) return true;
+                if (b[0] == 192 && b[1] == 168) return true;
+                if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+                return false;
+            }
+            catch { return false; }
+        }
+
         static string Snip(string s)
         {
             s = (s ?? "").Replace("\r", " ").Replace("\n", " ");

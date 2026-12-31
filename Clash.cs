@@ -1118,8 +1118,13 @@ namespace AirPort
                 if (File.Exists(s))
                 {
                     string[] ls = File.ReadAllLines(s);
-                    if (ls.Length > 0 && ls[0].Trim().Length > 8)
-                        SetSubUrl(ls[0].Trim(), ls.Length > 1 ? ls[1].Trim() : "");
+                    string u0 = ls.Length > 0 ? ls[0].Trim() : "";
+                    // 局域网订阅地址只在本次运行有效（程序退出服务就没了），而且换 Wi-Fi 后 IP 也会变，
+                    // 所以启动时不把这类地址恢复出来，免得显示一条死链接、复制到手机导入必失败
+                    if (u0.Length > 8 && !Core.IsLanUrl(u0))
+                        SetSubUrl(u0, ls.Length > 1 ? ls[1].Trim() : "");
+                    else if (u0.Length > 8)
+                        Core.Log("忽略上次的局域网订阅地址（仅程序运行期间有效）: " + u0);
                 }
             }
             catch (Exception ex) { Core.Log("读取本地记录失败: " + ex.Message); }

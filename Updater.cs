@@ -353,10 +353,24 @@ namespace AirPort
             if (!SlotSigned(file)) { reason = "安装包缺少完整签名，已拦下（可能被镜像替换）"; return false; }
             Dictionary<string, string> map = ReleaseHashes(version);
             if (map == null) return true;
-            string want;
-            if (!map.TryGetValue(name, out want)) { reason = "线上摘要表里没有 " + name + "，已拦下"; return false; }
             string got = Sha256File(file);
             if (got.Length != 64) { reason = "无法计算安装包摘要"; return false; }
+            string want;
+            if (!map.TryGetValue(name, out want))
+            {
+                // 线上可能把同一个包登记成了另一个文件名（例如 AirPort-1.87.exe 与 AirPort.exe 并存），
+                // 所以先按文件名找；找不到就拿实际哈希去表里对一遍，对上了同样算校验通过
+                foreach (KeyValuePair<string, string> kv in map)
+                {
+                    if (string.Equals(kv.Value, got, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Core.Log("安装包哈希校验通过（线上登记名 " + kv.Key + "）：" + got.Substring(0, 16) + "…");
+                        return true;
+                    }
+                }
+                reason = "线上摘要表里没有 " + name + "，已拦下";
+                return false;
+            }
             if (!string.Equals(got, want, StringComparison.OrdinalIgnoreCase))
             {
                 reason = "安装包哈希与线上登记不一致，已拦下（下载被篡改或线路坏了）";

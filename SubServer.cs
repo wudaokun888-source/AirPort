@@ -113,6 +113,8 @@ namespace AirPort
             worker.IsBackground = true;
             worker.Start();
             Core.Log("订阅服务已启动: " + Url);
+            Core.Log("手机导入提示：手机需与电脑同一 Wi-Fi；iOS/安卓 Clash 用「从 URL 导入」。若手机打不开，"
+                + "请在 Windows 防火墙允许 AirPort 入站（专用网络与公用网络都要允许）");
         }
 
         public static void Stop()
