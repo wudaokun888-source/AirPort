@@ -47,6 +47,8 @@ namespace AirPort
             public bool CloseToTray = true;   // 点关闭按钮最小化到托盘（默认开启）
             public string CustomSources = ""; // 自定义订阅源，一行一个（已移到「获取」页）
             public int Port = 7897;           // 本地代理端口
+            /// <summary>Liquid Glass 透明度档位：0 极致通透 → 4 完全不透（对应 iOS 27 外观里的滑杆）</summary>
+            public int GlassLevel = 2;
             public bool DailyFetch = true;    // 每天固定时间自动更新节点
             public int DailyHour = 20;        // 自动更新时刻（0-23）
             // ---- 分流规则 ----
@@ -538,6 +540,7 @@ namespace AirPort
             AddNum(2, "代理端口", "号", 7897, 1, 65535, delegate { return set.Port; }, delegate(int v) { set.Port = v; }, "端口 port 7897");
             foreach (SetRow rp in rows) if (rp.Name == "代理端口") txtPortSet = rp.Txt;   // 底部那条端口输入框要跟这里同步
             AddSw(2, "接管 Windows 系统代理", true, delegate { return set.TakeSystemProxy; }, delegate(bool v) { set.TakeSystemProxy = v; }, "系统代理 注册表 接管");
+            AddSliderNum(2, "Liquid Glass 玻璃透明度", "", 2, 0, 4, delegate { return set.GlassLevel; }, delegate(int v) { set.GlassLevel = v; Glass.Level = v; Glass.RefreshAll(this); }, "外观 玻璃 透明 材质 liquid glass");
             AddSw(2, "允许局域网共用（手机 / 车机同 Wi-Fi 可用）", false, delegate { return set.AllowLan; }, delegate(bool v) { set.AllowLan = v; }, "局域网 lan 手机 车机 共享");
             swLan = rows[rows.Count - 1].Sw;
             // 第一次打开时自动把用法教程摆到眼前，以后靠右边的「用法教程」按钮随时再看
@@ -1639,6 +1642,7 @@ namespace AirPort
                 if (set.FloatSize > 160) set.FloatSize = 160;
                 if (set.FloatColor == null || set.FloatColor.Length == 0) set.FloatColor = "#FFFFFF";
                 Core.LogLevel = set.LogLevel;
+                Glass.Level = set.GlassLevel < 0 ? 0 : (set.GlassLevel > 4 ? 4 : set.GlassLevel);
                 Core.LogDays = set.LogDays;
                 Core.Log("载入设置: 门槛 " + set.MinSpeed + " 保底 " + set.TargetCount + " 上限 " + set.MaxKeep);
             }

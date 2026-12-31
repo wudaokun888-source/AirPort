@@ -115,8 +115,22 @@ namespace AirPort
             return p;
         }
 
+        /// <summary>
+        /// 圆角填充。白色面与浅灰面一律走 Liquid Glass（玻璃面 / 内嵌），
+        /// 其它颜色（进度条、语义色、遮罩）保持实心——玻璃只换材质，不改变语义。
+        /// </summary>
         public static void FillRound(Graphics g, RectangleF r, float rad, Color c)
         {
+            if (c.A == 255 && (c.R == 255 && c.G == 255 && c.B == 255))
+            {
+                Glass.Fill(g, r, rad, Color.Empty, 0);
+                return;
+            }
+            if (c.A == 255 && c.R == 242 && c.G == 242 && c.B == 247)
+            {
+                Glass.Fill(g, r, rad, Color.Empty, 1);
+                return;
+            }
             using (GraphicsPath p = Round(r, rad))
             using (SolidBrush b = new SolidBrush(c))
             {
@@ -224,24 +238,23 @@ namespace AirPort
         public Card()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-            // 卡片自身按下层颜色铺满，再画白色圆角；子控件取 Parent.BackColor 作底，必须拿到卡片白，
+            // 卡片是玻璃：子控件取 Parent.BackColor 作底，必须拿到玻璃的平均观感色，
             // 否则按钮、胶囊的方底会在圆角外露出页面灰，看着像多了一圈方块。
-            BackColor = Ui.CardBg;
+            BackColor = Glass.Surface;
+            // 玻璃是透的：卡片里的普通控件把底色交出去，才能看见玻璃的体积色与边缘，
+            // 否则每个 Label 都自带一块纯白底，玻璃上就贴满白补丁。
+            ControlAdded += delegate(object s, ControlEventArgs ce) { Glass.Clear(ce.Control); };
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            // 圆角外的四角用父容器的颜色：白卡里再套一层卡（设置页的分区面板）时，
-            // 四角不能刷成页面灰，否则在白底上就是四块多出来的灰色方块。
-            Color corner = (Parent != null) ? Parent.BackColor : Ui.Bg;
-            if (corner.A < 255) corner = Ui.Bg;
-            using (SolidBrush b = new SolidBrush(corner))
-                g.FillRectangle(b, ClientRectangle);
+            // 玻璃要透出身下的东西：先把父容器在这一块重画一遍（底景或上一层玻璃），再叠玻璃本体
+            Glass.PaintParentUnder(this, g);
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             if (UseShadow) Ui.Shadow(g, r, Radius);
-            if (!DarkBg) Ui.FillRound(g, r, Radius, Ui.CardBg);
+            if (!DarkBg) Glass.Fill(g, r, Radius, Color.Empty, 0);
             else
             {
                 using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(r, Radius))
@@ -280,8 +293,9 @@ namespace AirPort
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            using (SolidBrush b = new SolidBrush(Ui.CardBg)) g.FillRectangle(b, ClientRectangle);
-            Ui.FillRound(g, new RectangleF(0, 0, Width - 1, Height - 1), 8f, Color.FromArgb(242, 242, 247));
+            // 输入框是"挖进玻璃里"的一格：先把卡片玻璃重画一遍，再压一层内嵌
+            Glass.PaintParentUnder(this, g);
+            Glass.Fill(g, new RectangleF(0, 0, Width - 1, Height - 1), 8f, Color.Empty, 1);
         }
     }
     // ---------------- 速度曲线（迷你折线） ----------------
@@ -301,10 +315,10 @@ namespace AirPort
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+            Glass.PaintParentUnder(this, g);
 
             RectangleF box = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            Ui.FillRound(g, box, 12f, Color.FromArgb(247, 247, 250));
+            Glass.Fill(g, box, 12f, Color.Empty, 1);
 
             float padL = 14f, padR = 14f, padT = 30f, padB = 12f;
             float cw = Width - padL - padR, ch = Height - padT - padB;
@@ -383,11 +397,10 @@ namespace AirPort
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+            Glass.PaintParentUnder(this, g);
 
             RectangleF box = new RectangleF(0.5f, 2.5f, Width - 1.5f, Height - 5f);
-            Ui.FillRound(g, box, box.Height / 2f, Color.FromArgb(26, accent));
-            Ui.StrokeRound(g, box, box.Height / 2f, Color.FromArgb(40, accent), 1f);
+            Glass.Fill(g, box, box.Height / 2f, Color.FromArgb(30, accent), 3);
             using (SolidBrush dot = new SolidBrush(accent))
                 g.FillEllipse(dot, 11f, box.Y + box.Height / 2f - 3.2f, 6.4f, 6.4f);
             using (SolidBrush tb = new SolidBrush(accent))
@@ -697,7 +710,12 @@ namespace AirPort
             if (!Enabled) { fill = Color.FromArgb(242, 242, 247); text = Color.FromArgb(174, 174, 178); }
             else if (CustomFill.A > 0) { fill = CustomFill; if (CustomText.A > 0) text = CustomText; }
 
-            if (fill.A > 0) Ui.FillRound(g, r, rad, fill);
+            if (fill.A > 0)
+            {
+                if (kind == Kind.Gray || kind == Kind.Secondary) Glass.Fill(g, r, rad, fill, 0);
+                else if (kind == Kind.Nav) Ui.FillRound(g, r, rad, fill);
+                else Glass.Fill(g, r, rad, fill, 2);
+            }
 
             Font f = UseOwnFont ? Font : (Big ? Ui.F(12f, true) : (Small ? Ui.F(9f, false) : (kind == Kind.Nav || kind == Kind.NavOn ? Ui.F(10.5f, kind == Kind.NavOn) : Ui.F(9.5f, kind == Kind.Primary))));
             RectangleF tr = TextShiftY == 0f ? r : new RectangleF(r.X, r.Y + TextShiftY, r.Width, r.Height);
@@ -959,17 +977,24 @@ namespace AirPort
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            // 底色跟随父容器：开关放在白卡片或浅灰页面上都不会露出一块异色方块
-            Color bgc = (Parent != null) ? Parent.BackColor : BackColor;
-            using (SolidBrush b = new SolidBrush(bgc)) g.FillRectangle(b, ClientRectangle);
+            // 开关也是玻璃：先把卡片玻璃透出来，再压轨道
+            Glass.PaintParentUnder(this, g);
 
             // 按 iOS 系统开关实测比例还原：胶囊轨道（宽高比 ≈ 2.25:1）+ 横向药丸滑块。
             // 关键在圆角——轨道两端必须是真正的半圆（半径 = 高度/2），不能用超椭圆的 squircle，
             // 否则两端会显得「方」，和 iPhone 上一眼就能看出差别。
             RectangleF track = new RectangleF(0, 0, Math.Max(4f, Width), Math.Max(4f, Height));
-            Color off = Ui.Lerp(Color.FromArgb(233, 233, 234), Color.FromArgb(214, 214, 218), hover * 0.8f);
-            Color trackColor = Ui.Lerp(off, Ui.Lerp(Ui.Green, Color.FromArgb(48, 185, 82), hover * 0.35f), t);
-            Pill(g, track, trackColor);
+            Color green = Ui.Lerp(Ui.Green, Color.FromArgb(48, 185, 82), hover * 0.35f);
+            if (t <= 0.01f)
+            {
+                // 关：无色的玻璃轨道
+                Glass.Fill(g, track, track.Height / 2f, Color.Empty, 0);
+            }
+            else
+            {
+                Color trackColor = Ui.Lerp(Color.FromArgb(244, 246, 250), green, t);
+                Glass.Fill(g, track, track.Height / 2f, trackColor, 2);
+            }
 
             float knobH = Math.Max(8f, track.Height - 3f);        // 桌面 1:1 缩放下要留出看得见的一线底色
             float knobW = Math.Max(knobH * 1.3f, track.Width * 0.56f);
@@ -979,9 +1004,11 @@ namespace AirPort
             float xOn = track.Width - padX - knobW;
             float x = xOff + (xOn - xOff) * t;
             RectangleF kr = new RectangleF(x, track.Y + (track.Height - knobH) / 2f, knobW, knobH);
-            // 滑块同样是有阴影的胶囊：先落一层极淡的投影，再压白色本体
-            Pill(g, new RectangleF(kr.X, kr.Y + 0.9f, kr.Width, kr.Height), Color.FromArgb(24, 0, 0, 0));
-            Pill(g, kr, Color.White);
+            // 滑块同样有玻璃高光与暗边：先落一层极淡投影，再压白色玻璃本体
+            using (GraphicsPath sp = Ui.Round(new RectangleF(kr.X, kr.Y + 0.9f, kr.Width, kr.Height), kr.Height / 2f))
+            using (SolidBrush sb = new SolidBrush(Color.FromArgb(24, 0, 0, 0)))
+                g.FillPath(sb, sp);
+            Glass.Fill(g, kr, kr.Height / 2f, Color.Empty, 2);
         }
 
         /// <summary>真·胶囊：两端是半径 = 高度/2 的圆弧，不是超椭圆圆角</summary>

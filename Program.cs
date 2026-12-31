@@ -718,8 +718,9 @@ namespace AirPort
                 // 结果超过 12 小时就在后台自动更新一次（旧节点先可用，点启用代理会立即放弃更新）
                 // --uicheck 自检期间不自动抓取：抓取会占住测速内核，把「启用代理」这一步搅黄，
                 // 以前因此出现假失败（阶段4 kernelUp=False），跟真实功能无关。
-                bool uiCheckMode = Environment.GetCommandLineArgs().Length > 1
-                                   && Environment.GetCommandLineArgs()[1] == "--uicheck";
+                string modeArg = Environment.GetCommandLineArgs().Length > 1
+                    ? Environment.GetCommandLineArgs()[1] : "";
+                bool uiCheckMode = modeArg == "--uicheck" || modeArg == "--shot";
                 bool stale = lastFetch == DateTime.MinValue || DateTime.Now.Subtract(lastFetch).TotalHours >= 12;
                 if (uiCheckMode) { }
                 else if (set.AutoFetch) { BeginFetch(); }
@@ -872,7 +873,8 @@ namespace AirPort
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            using (SolidBrush b = new SolidBrush(BG)) g.FillRectangle(b, ClientRectangle);
+            // 底景：雾化的彩色光斑，Liquid Glass 就浮在这上面
+            Glass.Backdrop(g, new RectangleF(0, 0, ClientSize.Width, ClientSize.Height));
             Ui.Text(g, "AirPort", Ui.F(9.5f, true), Ui.Txt, 20, 12);
             base.OnPaint(e);
         }
@@ -3687,6 +3689,9 @@ namespace AirPort
                 return LiveProbe(args.Length > 1 ? args[1] : "");
             if (args.Length > 0 && args[0] == "--proxyfetch")
                 return ProxyDuringFetchTest();
+            // --shot <png路径>：把主界面渲染成截图（发布前核验材质用，不联网、不抓节点、不动系统代理）
+            if (args.Length > 1 && args[0] == "--shot")
+                return ShotMode(args[1]);
             // --guard <主进程pid> <端口>：系统代理守护进程，主进程被强杀时负责还原代理
             if (args.Length > 2 && args[0] == "--guard")
             {
@@ -4043,6 +4048,41 @@ namespace AirPort
             {
                 Core.Log("[liveprobe] 异常: " + ex.Message);
                 try { System.IO.File.WriteAllText(outFile, "异常: " + ex.Message); } catch { }
+                return 1;
+            }
+        }
+
+        /// <summary>
+        /// 截图核验：把主界面按真实绘制流程渲染成 PNG。
+        /// 只用于发布前看材质有没有画错，不抓节点、不改系统代理、不写用户设置。
+        /// </summary>
+        static int ShotMode(string outPath)
+        {
+            try
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                MainForm f = new MainForm();
+                f.StartPosition = FormStartPosition.Manual;
+                f.Location = new Point(0, 0);
+                f.Show();
+                DateTime end = DateTime.Now.AddSeconds(5);
+                while (DateTime.Now < end)
+                {
+                    Application.DoEvents();
+                    System.Threading.Thread.Sleep(40);
+                }
+                using (Bitmap b = new Bitmap(f.Width, f.Height))
+                {
+                    f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
+                    b.Save(outPath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                f.Close();
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                try { File.WriteAllText(outPath + ".err", ex.ToString()); } catch { }
                 return 1;
             }
         }
