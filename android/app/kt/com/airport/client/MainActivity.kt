@@ -44,6 +44,8 @@ import java.util.Locale
 class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private var content: LinearLayout? = null
+    /** 全屏底景（Liquid Glass 的可折射层），切深浅色时重画 */
+    private var backdrop: GlassBackdrop? = null
     private var navBar: View? = null
     private var navItems: Array<TextView> = arrayOf()
     private var tabIcons: Array<TabIcon> = arrayOf()
@@ -498,17 +500,29 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
     private fun dp(v: Float): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
-    private fun bg(color: Int, radius: Float): GradientDrawable {
-        val g = GradientDrawable()
-        g.setColor(color)
-        g.cornerRadius = dp(radius).toFloat()
-        return g
+    /**
+     * 全端唯一的底面工厂：颜色语义不变，材质统一换成 Liquid Glass。
+     * 传进来的 CARD 是"玻璃面"、CARD2 是"内嵌灰底"、带透明度的色是"着色玻璃"、
+     * 不透明语义色（系统蓝/红/白）是"彩色实心玻璃"——同一套光照，不同的体积色。
+     */
+    private fun bg(color: Int, radius: Float): android.graphics.drawable.Drawable {
+        val a = (color ushr 24) and 0xFF
+        val kind = when {
+            color == Color.TRANSPARENT && a == 0 -> 3
+            color == CARD -> 0
+            color == CARD2 -> 1
+            a < 255 -> 0
+            else -> 2
+        }
+        val tint = if (kind == 0) Color.TRANSPARENT else color
+        return GlassFactory.panel(this, tint, kind, radius)
     }
 
-    private fun bgStroke(color: Int, radius: Float, stroke: Int, w: Float): GradientDrawable {
-        val g = bg(color, radius)
-        g.setStroke(dp(w), stroke)
-        return g
+    private fun bgStroke(color: Int, radius: Float, stroke: Int, w: Float): android.graphics.drawable.Drawable {
+        val a = (color ushr 24) and 0xFF
+        val kind = if (a < 255 || color == CARD) 0 else if (color == CARD2) 1 else 2
+        val tint = if (kind == 0) Color.TRANSPARENT else color
+        return PanelDrawable(tint, kind, dp(radius).toFloat(), stroke, dp(w).toFloat())
     }
 
     private fun tv(text: String, size: Int, color: Int, bold: Boolean = false, exact: Float = 0f): TextView {
@@ -689,7 +703,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
     private fun buildUi() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(BG)
+        root.setBackgroundColor(Color.TRANSPARENT)   // 底色交给 GlassBackdrop，玻璃才透得出东西
         root.fitsSystemWindows = true
 
         val head = LinearLayout(this)
@@ -748,17 +762,19 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         content = c
 
         // 底部 tab bar：按 iOS 规范 —— 49dp 高、图标 + 10pt 标签、顶部 0.5dp 发丝线、选中系统蓝
+        // Liquid Glass：不再是一条贴着底边的实心栏，而是浮在底景上的一块玻璃胶囊
         val navWrap = LinearLayout(this)
         navWrap.orientation = LinearLayout.VERTICAL
-        navWrap.setBackgroundColor(NAVBG)
-        navWrap.addView(
-            hairline(),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.5f)))
-        )
+        navWrap.setBackgroundColor(Color.TRANSPARENT)
+        navWrap.setPadding(dp(12f), dp(2f), dp(12f), dp(10f))
         val nav = LinearLayout(this)
         nav.orientation = LinearLayout.HORIZONTAL
         nav.gravity = Gravity.CENTER_VERTICAL
-        nav.setPadding(dp(2f), dp(6f), dp(2f), dp(8f))
+        nav.setPadding(dp(2f), dp(6f), dp(2f), dp(6f))
+        nav.minimumHeight = dp(56f)
+        nav.background = bg(CARD, 99f)
+        nav.clipToOutline = true
+        nav.elevation = dp(8f).toFloat()
         navWrap.addView(nav, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val tabs = arrayOf("概览", "节点", "获取", "设置")
         tabIcons = Array(tabs.size) { i -> TabIcon(this, i) }
@@ -795,7 +811,13 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         }
         root.addView(navWrap)
         navBar = navWrap
-        setContentView(root)
+        val stage = FrameLayout(this)
+        stage.addView(GlassBackdrop(this), FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        stage.addView(root, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        backdrop = stage.getChildAt(0) as GlassBackdrop
+        setContentView(stage)
         switchPage(if (lastPage in 0..3) lastPage else 0)
     }
 
@@ -2531,7 +2553,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         // 一行一个 TextView，按行追加：整段 TextView 一旦重设 text 就会先跳回开头再滚到底（看起来就是乱跳），
         // 按行追加天然不会回顶，也不用为了控制长度整段重排
         val sc = ScrollView(this)
-        sc.setBackgroundColor(BG)
+        sc.setBackgroundColor(Color.TRANSPARENT)
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
         box.setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
@@ -2583,7 +2605,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         content.addView(logWrap, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         val guideSc = ScrollView(this)
-        guideSc.setBackgroundColor(BG)
+        guideSc.setBackgroundColor(Color.TRANSPARENT)
         val guideCol = LinearLayout(this)
         guideCol.orientation = LinearLayout.VERTICAL
         guideCol.setPadding(0, dp(8f), 0, dp(6f))
@@ -3190,6 +3212,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                     chip.setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
                     chip.setOnClickListener {
                         Prefs.setThemeMode(this, mo)
+                        Theme.apply(this)
+                        backdrop?.refresh()
                         recreate()
                     }
                     val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -3197,6 +3221,43 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                     themeRow.addView(chip, lp)
                 }
                 ap.addView(themeRow)
+
+                // 玻璃透明度：对应 iOS 27 外观里的 Liquid Glass 滑杆（极致通透 → 完全不透）
+                ap.addView(gap(hairline(0f), 12f))
+                val glassRow = LinearLayout(this)
+                glassRow.orientation = LinearLayout.HORIZONTAL
+                glassRow.gravity = Gravity.CENTER_VERTICAL
+                glassRow.minimumHeight = dp(44f)
+                val glassCol = LinearLayout(this)
+                glassCol.orientation = LinearLayout.VERTICAL
+                glassCol.addView(tv("玻璃透明度", 15, TXT, true))
+                val gs = tv(Glass.levelLabel(Prefs.glassLevel(this)), 11, SUB)
+                gs.setPadding(0, dp(3f), 0, 0)
+                glassCol.addView(gs)
+                glassRow.addView(glassCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                glassRow.addView(tv("\u203a", 22, SUB, true))
+                glassRow.setOnClickListener {
+                    var dlg: android.app.Dialog? = null
+                    val box = LinearLayout(this)
+                    box.orientation = LinearLayout.VERTICAL
+                    val cur = Prefs.glassLevel(this)
+                    for (i in 0..4) {
+                        val label = Glass.levelLabel(i) + if (i == cur) "  \u2713" else ""
+                        val row = tv(label, 15, if (i == cur) ACCENT else TXT, i == cur)
+                        row.minimumHeight = dp(44f)
+                        row.gravity = Gravity.CENTER_VERTICAL
+                        row.setPadding(0, dp(6f), 0, dp(6f))
+                        row.setOnClickListener {
+                            Prefs.setGlassLevel(this, i)
+                            Theme.apply(this)
+                            dlg?.dismiss()
+                            recreate()
+                        }
+                        box.addView(row)
+                    }
+                    dlg = cardDlg("玻璃透明度", "同 iOS 27：从极致通透到完全不透", box, cancelText = "取消")
+                }
+                ap.addView(glassRow)
                 col.addView(gap(card(ap, 14f)))
             }
             // 7 权限与后台
