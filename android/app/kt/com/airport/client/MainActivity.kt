@@ -4117,6 +4117,17 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
                     toast("安装包保存失败，请重试")
                     return@runningOnUi
                 }
+                // 下完先验包名、版本、签名：对不上就删掉重来，别让用户点了安装才发现装不上
+                val bad = Updater.verifyApk(this, out, version)
+                if (bad != null) {
+                    try {
+                        out.delete()
+                    } catch (ignored: Throwable) {
+                    }
+                    toast("安装包校验未通过：" + bad)
+                    openUrl(pageUrl)
+                    return@runningOnUi
+                }
                 // 旧版本的包留着占地方，顺手清掉
                 try {
                     dir.listFiles()?.forEach { f ->

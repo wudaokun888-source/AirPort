@@ -189,6 +189,15 @@ class AirportService : VpnService() {
             builder.addRoute("0.0.0.0", 0)
             builder.addDnsServer("223.5.5.5")
             builder.addDnsServer("119.29.29.29")
+            // 隧道只转发 IPv4（hev 侧未配 IPv6 地址）。如果不把 ::/0 收进来，
+            // 手机有 IPv6 时 App 会绕过代理直连 v6 地址，属于实打实的泄漏；
+            // 收进来后 v6 包在隧道里被丢弃，系统随即回落到 v4，走代理正常。
+            try {
+                builder.addAddress("fc00::1", 128)
+                builder.addRoute("::", 0)
+            } catch (t: Throwable) {
+                slog("ipv6 capture skipped: " + t)
+            }
             try {
                 builder.addDisallowedApplication(packageName)
             } catch (ignored: Exception) {
