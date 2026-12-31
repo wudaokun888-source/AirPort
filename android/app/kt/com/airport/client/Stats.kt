@@ -22,7 +22,7 @@ import java.util.Locale
  */
 object Stats {
 
-    private const val TOPIC = "airport-stat-75a1652bsj56xty"
+    private const val TOPIC = "apst-9eff786156af7cdb5cf3"
     private val HOSTS = arrayOf("https://ntfy.sh", "https://ntfy.envs.net")
 
     private fun fp(c: Context): String = try {
