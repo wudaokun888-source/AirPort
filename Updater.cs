@@ -265,6 +265,107 @@ namespace AirPort
             return "";
         }
 
+        static readonly Dictionary<string, Dictionary<string, string>> hashCache = new Dictionary<string, Dictionary<string, string>>();
+
+        /// <summary>线上这个版本登记的资产摘要表（发布时随包放的 sha256.txt，每行「64 位哈希  文件名」）。
+        /// 取不到返回 null：老版本还没这份清单，只能退回签名槽粗检。</summary>
+        public static Dictionary<string, string> ReleaseHashes(string version)
+        {
+            lock (hashCache)
+            {
+                Dictionary<string, string> hit;
+                if (hashCache.TryGetValue(version, out hit)) return hit;
+            }
+            Dictionary<string, string> map = null;
+            string path = "https://github.com/" + Repo + "/releases/download/v" + version + "/sha256.txt";
+            for (int i = 0; i < ApiMirrors.Length && map == null; i++)
+            {
+                try
+                {
+                    string body = Core.HttpGet(Via(ApiMirrors[i], path), 8000);
+                    if (body == null || body.Length == 0) continue;
+                    Dictionary<string, string> m = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string line in body.Split('\n'))
+                    {
+                        Match mm = Regex.Match(line.Trim(), @"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$");
+                        if (!mm.Success) continue;
+                        m[mm.Groups[2].Value] = mm.Groups[1].Value.ToLowerInvariant();
+                    }
+                    if (m.Count > 0) map = m;
+                }
+                catch { }
+            }
+            lock (hashCache) { hashCache[version] = map; }
+            if (map == null) Core.Log("线上没有 v" + version + " 的 sha256.txt，本次只做签名槽粗检");
+            return map;
+        }
+
+        public static string Sha256File(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    byte[] h = sha.ComputeHash(fs);
+                    StringBuilder sb = new StringBuilder();
+                    foreach (byte b in h) sb.Append(b.ToString("x2"));
+                    return sb.ToString();
+                }
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>新包的签名槽里是不是写过真签名（不是发布前留的那串全 A 占位）。</summary>
+        static bool SlotSigned(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    byte[] all = new byte[fs.Length];
+                    int read = 0;
+                    while (read < all.Length)
+                    {
+                        int n = fs.Read(all, read, all.Length - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    string mk = Guard.Marker();
+                    string text = Encoding.ASCII.GetString(all, 0, read);
+                    int at = text.IndexOf(mk, StringComparison.Ordinal);
+                    if (at < 0) return false;
+                    int start = at + mk.Length;
+                    if (start + Guard.SlotLen > text.Length) return false;
+                    for (int i = start; i < start + Guard.SlotLen; i++) if (text[i] != 'A') return true;
+                    return false;
+                }
+            }
+            catch { return false; }
+        }
+
+        /// <summary>下载完的包必须过这一关：线上有 sha256.txt 就逐字节比哈希，没有就只查签名槽。
+        /// 以前只判「MZ + 大于 200KB」，镜像塞一个长相正常的坏包就能把程序顶掉，且覆盖完没有回滚。</summary>
+        public static bool VerifyPackage(string version, string file, string name, out string reason)
+        {
+            reason = "";
+            if (!LooksLikeExe(file)) { reason = "下载到的不是完整程序"; return false; }
+            if (!SlotSigned(file)) { reason = "安装包缺少完整签名，已拦下（可能被镜像替换）"; return false; }
+            Dictionary<string, string> map = ReleaseHashes(version);
+            if (map == null) return true;
+            string want;
+            if (!map.TryGetValue(name, out want)) { reason = "线上摘要表里没有 " + name + "，已拦下"; return false; }
+            string got = Sha256File(file);
+            if (got.Length != 64) { reason = "无法计算安装包摘要"; return false; }
+            if (!string.Equals(got, want, StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "安装包哈希与线上登记不一致，已拦下（下载被篡改或线路坏了）";
+                return false;
+            }
+            Core.Log("安装包哈希校验通过：" + name + " " + got.Substring(0, 16) + "…");
+            return true;
+        }
+
         /// <summary>这次更新能不能只下小包：本机内核摘要与线上一致就说明内核没换代。</summary>
         public static bool LiteEligible(string version)
         {
@@ -378,11 +479,25 @@ namespace AirPort
                     List<Route> one = new List<Route>();
                     one.Add(r);
                     string multi = FetchParallel(path, outFile, size, progress, cancelled, one, out lastErr);
-                    if (multi != null) { CleanOld(dir, outFile); return multi; }
+                    if (multi != null)
+                    {
+                        string w2;
+                        if (VerifyPackage(version, multi, name, out w2)) { CleanOld(dir, multi); return multi; }
+                        TryDelete(multi);
+                        lastErr = w2;
+                        Core.Log("分段下载的包没通过校验（" + via + "）: " + w2);
+                    }
                     Core.Log("分段下载失败（" + via + "）: " + lastErr);
                 }
                 string single = FetchSingle(u, outFile, progress, cancelled, via, ProxyFor(r.Proxy), out lastErr);
-                if (single != null) { CleanOld(dir, outFile); return single; }
+                if (single != null)
+                {
+                    string w3;
+                    if (VerifyPackage(version, single, name, out w3)) { CleanOld(dir, single); return single; }
+                    TryDelete(single);
+                    lastErr = w3;
+                    Core.Log("单连接下载的包没通过校验（" + via + "）: " + w3);
+                }
                 Core.Log("单连接下载失败（" + via + "）: " + lastErr);
                 if (fails.Length > 0) fails.Append("；");
                 fails.Append(HostName(r.Host) + (r.Proxy ? "(代理)" : "") + " " + ShortErr(lastErr));
@@ -674,6 +789,7 @@ namespace AirPort
                 File.Move(tmp, outFile);
             }
             catch (Exception ex) { reason = "保存失败: " + ex.Message; TryDelete(tmp); return null; }
+            // 分片下载只保证「字节数对得上」；哈希/签名校验统一由调用方 DownloadOne 做（这里拿不到版本号与文件名）
             if (!LooksLikeExe(outFile))
             {
                 reason = "下载到的不是完整程序";
@@ -776,13 +892,16 @@ namespace AirPort
             return null;
         }
 
-        /// <summary>把下载好的 exe 顶替自己：写一个等待本进程退出的批处理，替换后重新拉起</summary>
+        /// <summary>把下载好的 exe 顶替自己：写一个等待本进程退出的批处理，替换后重新拉起。
+        /// 替换前先把旧程序备份成 xxx.exe.old，新程序起不来（或复制失败）时自动回滚，
+        /// 避免以前那种「copy 覆盖了但新包是坏的 → 程序再也打不开」的死局。</summary>
         public static bool InstallAndRestart(string newExe, out string reason)
         {
             reason = "";
             try
             {
                 string self = Application.ExecutablePath;
+                string exeName = Path.GetFileName(self);
                 string dir = Path.Combine(Core.DataDir, "update");
                 Directory.CreateDirectory(dir);
                 string cmd = Path.Combine(dir, "apply-update.cmd");
@@ -792,6 +911,9 @@ namespace AirPort
                 sb.AppendLine("@echo off");
                 sb.AppendLine("setlocal");
                 sb.AppendLine("chcp 65001 >nul");
+                sb.AppendLine("set \"SELF=" + self + "\"");
+                sb.AppendLine("set \"NEW=" + newExe + "\"");
+                sb.AppendLine("set \"OLD=%SELF%.old\"");
                 sb.AppendLine("echo [%date% %time%] 等待 AirPort 退出 >> \"" + log + "\"");
                 sb.AppendLine(":wait");
                 sb.AppendLine("tasklist /FI \"PID eq " + pid + "\" | find \"" + pid + "\" >nul");
@@ -801,16 +923,32 @@ namespace AirPort
                 sb.AppendLine("  goto wait");
                 sb.AppendLine(")");
                 sb.AppendLine("ping -n 3 127.0.0.1 >nul");
+                sb.AppendLine("echo [%date% %time%] 备份旧程序 >> \"" + log + "\"");
+                sb.AppendLine("if exist \"%OLD%\" del /f /q \"%OLD%\" >nul 2>&1");
+                sb.AppendLine("copy /y \"%SELF%\" \"%OLD%\" >> \"" + log + "\" 2>&1");
                 sb.AppendLine("echo [%date% %time%] 替换程序 >> \"" + log + "\"");
-                sb.AppendLine("copy /y \"" + newExe + "\" \"" + self + "\" >> \"" + log + "\" 2>&1");
+                sb.AppendLine("copy /y \"%NEW%\" \"%SELF%\" >> \"" + log + "\" 2>&1");
                 sb.AppendLine("if errorlevel 1 (");
-                sb.AppendLine("  echo [%date% %time%] 替换失败，直接用新包启动 >> \"" + log + "\"");
-                sb.AppendLine("  start \"\" \"" + newExe + "\"");
+                sb.AppendLine("  echo [%date% %time%] 替换失败，回滚并直接用新包启动 >> \"" + log + "\"");
+                sb.AppendLine("  if exist \"%OLD%\" copy /y \"%OLD%\" \"%SELF%\" >> \"" + log + "\" 2>&1");
+                sb.AppendLine("  start \"\" \"%NEW%\"");
                 sb.AppendLine("  del \"%~f0\"");
                 sb.AppendLine("  exit /b 1");
                 sb.AppendLine(")");
                 sb.AppendLine("echo [%date% %time%] 替换完成，重新启动 >> \"" + log + "\"");
-                sb.AppendLine("start \"\" \"" + self + "\"");
+                sb.AppendLine("start \"\" \"%SELF%\"");
+                // 给新程序 12 秒：能留在这个进程列表里就认为起得来，否则回滚旧版
+                sb.AppendLine("ping -n 13 127.0.0.1 >nul");
+                sb.AppendLine("tasklist /FI \"IMAGENAME eq " + exeName + "\" | find /I \"" + exeName + "\" >nul");
+                sb.AppendLine("if errorlevel 1 (");
+                sb.AppendLine("  echo [%date% %time%] 新版本没有启动，回滚 >> \"" + log + "\"");
+                sb.AppendLine("  if exist \"%OLD%\" copy /y \"%OLD%\" \"%SELF%\" >> \"" + log + "\" 2>&1");
+                sb.AppendLine("  start \"\" \"%SELF%\"");
+                sb.AppendLine("  del \"%~f0\"");
+                sb.AppendLine("  exit /b 2");
+                sb.AppendLine(")");
+                sb.AppendLine("echo [%date% %time%] 新版本已启动，清理备份 >> \"" + log + "\"");
+                sb.AppendLine("del /f /q \"%OLD%\" >nul 2>&1");
                 sb.AppendLine("del \"%~f0\"");
                 File.WriteAllText(cmd, sb.ToString(), new UTF8Encoding(false));
 

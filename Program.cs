@@ -3676,10 +3676,15 @@ namespace AirPort
                 return SelfTest();
             if (args.Length > 0 && args[0] == "--proxycheck")
                 return ProxyCheck();
+            if (args.Length > 0 && args[0] == "--subcheck")
+                return SubCheck();
             if (args.Length > 0 && args[0] == "--watchdog")
                 return WatchdogTest();
             if (args.Length > 1 && args[0] == "--dlcheck")
                 return DownloadCheck(args[1]);
+            // --liveprobe [版本号]：真跑一遍检查+下载（不安装），结果写 liveprobe.txt，供发布前自测
+            if (args.Length > 0 && args[0] == "--liveprobe")
+                return LiveProbe(args.Length > 1 ? args[1] : "");
             if (args.Length > 0 && args[0] == "--proxyfetch")
                 return ProxyDuringFetchTest();
             // --guard <主进程pid> <端口>：系统代理守护进程，主进程被强杀时负责还原代理
@@ -4003,6 +4008,90 @@ namespace AirPort
         // 看门狗实测：启动内核 -> 强杀进程 -> 自动恢复 -> 校验节点是否选回
 
         /// <summary>只测「检查更新」的下载链路：镜像竞速 + 多线程分段下载，日志里能看到每条线路的实测速度</summary>
+        /// <summary>自检：真跑一遍「检查 + 下载」，把结论写 liveprobe.txt。用来验证增量包这条链路。</summary>
+        static int LiveProbe(string ver)
+        {
+            string outFile = System.IO.Path.Combine(Core.DataDir, "liveprobe.txt");
+            try
+            {
+                string why = "", v = ver;
+                if (v == null || v.Length == 0)
+                {
+                    v = Updater.Check(out why);
+                    if (string.IsNullOrEmpty(v)) { Core.Log("[liveprobe] 检查失败：" + why); return 1; }
+                }
+                bool lite = Updater.LiteEligible(v);
+                string liteIp = lite ? "走" : "不走";
+                string file = Updater.Download(v, delegate(int p, string m) { }, delegate() { return false; }, out why);
+                string line;
+                if (file == null)
+                {
+                    line = "v" + v + " 下载失败：" + why;
+                    Core.Log("[liveprobe] " + line);
+                    System.IO.File.WriteAllText(outFile, line);
+                    return 1;
+                }
+                long len = new FileInfo(file).Length;
+                line = "v" + v + " 下载成功 " + len + " 字节 -> " + file + "（增量包 " + liteIp + "）";
+                Core.Log("[liveprobe] " + line);
+                System.IO.File.WriteAllText(outFile, line + Environment.NewLine
+                    + "本机内核摘要 " + Core.KernelHash() + Environment.NewLine
+                    + "线上内核摘要 " + Updater.ReleaseKernelHash(v));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Core.Log("[liveprobe] 异常: " + ex.Message);
+                try { System.IO.File.WriteAllText(outFile, "异常: " + ex.Message); } catch { }
+                return 1;
+            }
+        }
+
+        /// <summary>自检：局域网订阅服务真起一遍，并用本机 HTTP 请求把它自己拉一遍（验证 TcpListener 方案在非管理员下可用）</summary>
+        static int SubCheck()
+        {
+            string outFile = System.IO.Path.Combine(Core.DataDir, "subcheck.txt");
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            int code = 0;
+            string body = "";
+            try
+            {
+                SubServer.SetPayload("# AirPort subcheck\nproxies: []\n");
+                SubServer.Start();
+                Thread.Sleep(400);
+                sb.AppendLine("running=" + (SubServer.Running ? "1" : "0") + " port=" + SubServer.Port + " url=" + SubServer.Url);
+                if (SubServer.Running && SubServer.Url.Length > 10)
+                {
+                    System.Net.HttpWebRequest req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(SubServer.Url);
+                    req.Timeout = 5000;
+                    req.ReadWriteTimeout = 5000;
+                    req.Proxy = null;
+                    req.UserAgent = "AirPort/" + Updater.Version;
+                    using (System.Net.HttpWebResponse resp = (System.Net.HttpWebResponse)req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), System.Text.Encoding.UTF8))
+                    {
+                        code = (int)resp.StatusCode;
+                        body = sr.ReadToEnd();
+                    }
+                    sb.AppendLine("http=" + code + " bytes=" + body.Length);
+                    sb.AppendLine("head=" + (body.Length > 60 ? body.Substring(0, 60) : body).Replace("\r", "").Replace("\n", "|"));
+                }
+                SubServer.Stop();
+                sb.AppendLine("stopped=" + (SubServer.Running ? "0" : "1"));
+                Core.Log("[subcheck] " + sb.ToString().Replace("\r", "").Replace("\n", " | "));
+                System.IO.File.WriteAllText(outFile, sb.ToString(), new System.Text.UTF8Encoding(false));
+                return (code == 200 && body.Length > 0) ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("err=" + ex.Message);
+                try { SubServer.Stop(); } catch { }
+                Core.Log("[subcheck] 异常: " + ex.Message);
+                try { System.IO.File.WriteAllText(outFile, sb.ToString(), new System.Text.UTF8Encoding(false)); } catch { }
+                return 1;
+            }
+        }
+
         static int DownloadCheck(string ver)
         {
             try
