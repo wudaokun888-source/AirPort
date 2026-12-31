@@ -74,13 +74,13 @@ namespace AirPort
             };
 
             // 版本信息做成「标签 + 值」两栏：键列等宽，值左缘严格对齐，不再是靠全角空格凑出来的假对齐
-            // 字号分三层：键名（灰、9.5）< 值（11、正文色）< 状态说明（10、灰）。灰字整体压小一档，
-            // 画面才有主次，不然整页灰字和版本号一样重（用户反馈过）
+            // 字号分两层：灰字（键名 / 状态说明，9.5）< 值（11、正文色）。灰字整体压小一档，
+            // 画面才有主次；状态说明不许比键名再大一档（用户反馈「这段字太大，要和上下对齐」）
             lbKeyVer = Mk("当前版本", 9.5f, false, Ui.Sub);
             lbVer = Mk(Updater.Version + "（电脑端）", 11f, false, Ui.Txt);
             lbKeyLatest = Mk("线上最新", 9.5f, false, Ui.Sub);
             lbLatest = Mk("—", 11f, false, Ui.Txt);
-            lbState = Mk("还没查过。点下面的「检查更新」，会同时问直连、反代和 release 页，取最高版本。", 10f, false, Ui.Sub);
+            lbState = Mk("还没查过。点下面的「检查更新」，会同时问直连、反代和 release 页，取最高版本。", 9.5f, false, Ui.Sub);
             lbNote = Mk("下载完会自动替换并重新启动，节点和设置都会保留。", 9f, false, Ui.Sub2);
             // 单行标签按行高中线对齐：字号压小后还顶对齐会看着往上飘
             lbKeyVer.TextAlign = ContentAlignment.MiddleLeft;
