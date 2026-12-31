@@ -15,6 +15,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -28,12 +29,14 @@ import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -81,10 +84,11 @@ class SellerActivity : Activity() {
     /** 会话页常驻操作条：固定在标题栏下方，上下翻聊天记录也不跟着滚走 */
     private lateinit var chatBar: LinearLayout
     private var chatBarH = 0
-    /** 侧滑返回手势起点 x / 是否在跟踪 */
+    /** 侧滑返回手势起点 x / 是否在跟踪 / 是否已进入边缘返回手势 */
     private var swipeX = 0f
     private var swipeY = 0f
     private var swipeOn = false
+    private var edgeOn = false
 
     private var page = "dash"          // dash / customers / chat / ledger / codes / me
     private var query = ""
@@ -676,6 +680,19 @@ class SellerActivity : Activity() {
         chatInput.setPadding(dp(14f), dp(9f), dp(14f), dp(9f))
         chatInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         chatInput.maxLines = 4
+        // 回车即发送：软键盘右下角变「发送」，物理键盘 Enter 也直接发（Shift+Enter 才是换行）
+        chatInput.imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        chatInput.setOnEditorActionListener { _, actionId, ev ->
+            val enterDown = ev != null && ev.keyCode == KeyEvent.KEYCODE_ENTER && ev.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE || enterDown) {
+                sendChat(); true
+            } else false
+        }
+        chatInput.setOnKeyListener { _, keyCode, ev ->
+            if (keyCode == KeyEvent.KEYCODE_ENTER && ev.action == KeyEvent.ACTION_DOWN && !ev.isShiftPressed) {
+                sendChat(); true
+            } else false
+        }
         chatInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -699,6 +716,16 @@ class SellerActivity : Activity() {
         frame.addView(composer, clp)
 
         setContentView(frame)
+        // 屏幕左缘这条竖带从系统返回手势里排除，交给本页自己的边缘返回手势处理（Android 10+）
+        if (Build.VERSION.SDK_INT >= 29) {
+            val dv = window.decorView
+            dv.post {
+                val ph = resources.displayMetrics.heightPixels
+                val eh = kotlin.math.min(dp(200f), ph / 3)
+                val top = (ph - eh) / 2
+                dv.systemGestureExclusionRects = listOf(Rect(0, top, dp(24f), top + eh))
+            }
+        }
         render()
         val open = intent?.getStringExtra("open")
         if (!open.isNullOrEmpty()) { current = open; page = "chat"; render() }
@@ -706,6 +733,7 @@ class SellerActivity : Activity() {
 
     private fun render() {
         buildBar()
+        sc.translationX = 0f
         content.removeAllViews()
         (sc.parent as? FrameLayout)?.let { host ->
             var i = host.childCount - 1
@@ -1397,26 +1425,52 @@ class SellerActivity : Activity() {
         }
     }
 
-    /** 屏幕左缘右滑返回上一页（不直接退出程序） */
+    /** 当前是否可以返回上一页（首页不动，不退出程序） */
+    private fun canGoBack(): Boolean = page != "dash" || current != null
+
+    /**
+     * 屏幕左缘「往内滑」返回上一页（iOS 边缘返回手势）：
+     * 只有从左边 24dp 以内按下才算，页面中间随便一拖不会误触发；
+     * 拖动时页面跟手右移，松手超过 1/4 屏宽（不足 1/4 时按 72dp）就返回，否则弹回原位。
+     */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 swipeX = ev.x; swipeY = ev.y
-                swipeOn = true
+                swipeOn = ev.x <= dp(24f) && canGoBack()
+                edgeOn = false
             }
             MotionEvent.ACTION_MOVE -> {
                 if (swipeOn) {
                     val dx = ev.x - swipeX
                     val dy = ev.y - swipeY
-                    if (dx > dp(80f) && kotlin.math.abs(dy) < dx) {
+                    val sw = resources.displayMetrics.widthPixels.toFloat()
+                    if (kotlin.math.abs(dy) > dp(16f) && kotlin.math.abs(dy) > kotlin.math.abs(dx)) {
+                        // 纵向手势，让列表正常滚动，不再当返回手势
                         swipeOn = false
-                        goBack()
+                        if (edgeOn) { edgeOn = false; sc.translationX = 0f }
+                    } else if (dx > dp(6f)) {
+                        edgeOn = true
+                        sc.translationX = kotlin.math.min(dx, sw * 0.6f)
                         return true
                     }
-                    if (kotlin.math.abs(dy) > dp(28f) && kotlin.math.abs(dy) > dx) swipeOn = false
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> swipeOn = false
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (edgeOn) {
+                    val dx = sc.translationX
+                    edgeOn = false; swipeOn = false
+                    val th = kotlin.math.max(dp(72f).toFloat(), resources.displayMetrics.widthPixels * 0.25f)
+                    if (dx > th) {
+                        sc.translationX = 0f
+                        goBack()
+                    } else {
+                        sc.animate().translationX(0f).setDuration(150).start()
+                    }
+                    return true
+                }
+                swipeOn = false
+            }
         }
         return super.dispatchTouchEvent(ev)
     }
