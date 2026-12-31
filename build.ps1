@@ -15,7 +15,7 @@ $src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Pr
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver='1.88'
+$ver='1.89'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
@@ -92,6 +92,7 @@ if (-not (Test-Path $signer)) {
 & $signer $out
 if ($LASTEXITCODE -ne 0) { throw "完整性签名失败（会员功能会不可用）" }
 Write-Host "完整性签名完成"
+
 
 
 
