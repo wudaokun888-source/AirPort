@@ -24,5 +24,11 @@ class BootReceiver : BroadcastReceiver() {
         } catch (t: Throwable) {
             Log.w("BootReceiver", "boot start fail: " + t)
         }
+        // 开机后立刻排一次心跳，保证后面即使进程被冻住也有闹钟兜底
+        try {
+            ChatWatch.armHeartbeatIn(c, 5 * 60 * 1000L)
+        } catch (t: Throwable) {
+            Log.w("BootReceiver", "boot alarm fail: " + t)
+        }
     }
 }

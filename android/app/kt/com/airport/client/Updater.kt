@@ -328,6 +328,48 @@ object Updater {
         return true
     }
 
+    /**
+     * 安装包落盘后的硬校验：包名、版本号、签名必须与当前 App 一致。
+     * 以前只判「下载字节数够不够」，镜像给一个同名但别处签名的包时全交给系统安装器去拒，
+     * 用户看到的只是「应用未安装」，不知道是包不对。
+     * 返回 null 表示通过，否则是可读的失败原因。
+     */
+    fun verifyApk(ctx: android.content.Context, f: java.io.File, wantVer: String): String? {
+        try {
+            if (!f.exists() || f.length() < 512 * 1024) return "安装包不完整"
+            val pm = ctx.packageManager
+            val flags = if (android.os.Build.VERSION.SDK_INT >= 28)
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            else
+                @Suppress("DEPRECATION") android.content.pm.PackageManager.GET_SIGNATURES
+            val ai = pm.getPackageArchiveInfo(f.absolutePath, flags) ?: return "安装包无法解析，可能没下完整"
+            if (ai.packageName != ctx.packageName) return "包名不符（" + ai.packageName + "）"
+            if (!ai.versionName.isNullOrEmpty() && wantVer.isNotEmpty() && ai.versionName != wantVer)
+                return "包内版本是 " + ai.versionName + "，与即将更新的 " + wantVer + " 不符"
+
+            val mine = mutableListOf<String>()
+            val theirs = mutableListOf<String>()
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                val s1 = ai.signingInfo
+                if (s1 != null) s1.apkContentsSigners.forEach { mine.add(it.toCharsString()) }
+                val s2 = pm.getPackageInfo(ctx.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
+                if (s2 != null) s2.apkContentsSigners.forEach { theirs.add(it.toCharsString()) }
+            } else {
+                @Suppress("DEPRECATION")
+                ai.signatures?.forEach { mine.add(it.toCharsString()) }
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(ctx.packageName, android.content.pm.PackageManager.GET_SIGNATURES).signatures?.forEach { theirs.add(it.toCharsString()) }
+            }
+            if (mine.isEmpty()) return "安装包里读不到签名"
+            if (theirs.isEmpty()) return "读不到本机签名"
+            if (mine.size != theirs.size) return "签名数量不一致"
+            for (i in mine.indices) if (mine[i] != theirs[i]) return "签名与已安装版本不一致"
+            return null
+        } catch (t: Throwable) {
+            return "校验异常：" + (t.message ?: t.javaClass.simpleName)
+        }
+    }
+
     private fun single(
         u: String,
         out: java.io.File,
