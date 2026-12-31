@@ -53,6 +53,11 @@ object Prefs {
     fun themeMode(c: Context) = sp(c).getInt("theme_mode", 0)
     fun setThemeMode(c: Context, v: Int) = sp(c).edit().putInt("theme_mode", v).apply()
 
+    // ---- 玻璃透明度（对应 iOS 27 外观里的 Liquid Glass 滑杆）----
+    // 0 极致通透 / 1 通透 / 2 标准 / 3 着色 / 4 完全不透
+    fun glassLevel(c: Context) = sp(c).getInt("glass_level", 2).coerceIn(0, 4)
+    fun setGlassLevel(c: Context, v: Int) = sp(c).edit().putInt("glass_level", v.coerceIn(0, 4)).apply()
+
     // ---- 分流规则：smart（智能分流）/ global（全部走代理）----
     fun routeMode(c: Context): String =
         sp(c).getString("route_mode", if (sp(c).getBoolean("smart_route", true)) "smart" else "global") ?: "smart"

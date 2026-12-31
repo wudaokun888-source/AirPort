@@ -20,6 +20,9 @@ object Theme {
                 f == Configuration.UI_MODE_NIGHT_YES
             }
         }
+        // Liquid Glass 材质跟着深浅色换配方，透明度档位来自设置里的滑杆
+        Glass.dark = dark
+        Glass.level = Prefs.glassLevel(ctx)
     }
 
     fun label(mode: Int): String = when (mode) {

@@ -35,11 +35,17 @@ object AdvSet {
     private fun accent(): Int = 0xFF2F7BFF.toInt()
     private fun green(): Int = 0xFF34C759.toInt()
 
-    private fun bg(color: Int, radius: Float, c: Context): GradientDrawable {
-        val g = GradientDrawable()
-        g.setColor(color)
-        g.cornerRadius = dp(c, radius).toFloat()
-        return g
+    /** 统一走 Liquid Glass：卡片是玻璃面、灰底是内嵌、语义色是彩色玻璃 */
+    private fun bg(color: Int, radius: Float, c: Context): android.graphics.drawable.Drawable {
+        val a = (color ushr 24) and 0xFF
+        val kind = when {
+            color == cardColor(c) -> 0
+            color == card2(c) -> 1
+            a < 255 -> 0
+            else -> 2
+        }
+        val tint = if (kind == 0) android.graphics.Color.TRANSPARENT else color
+        return GlassFactory.panel(c, tint, kind, radius)
     }
 
     private fun label(c: Context, s: String, size: Float, color: Int, bold: Boolean = false): TextView {
