@@ -555,6 +555,114 @@ namespace AirPort
         /// <summary>体检后可用的源列表。空表示还没体检过，抓取时退回内置 16 个。</summary>
         public static List<string> ActiveSources = new List<string>();
 
+        // ---------------- 内置免费源：可被云端清单覆盖，界面直接展示 ----------------
+        /// <summary>当前生效的内置源（默认取 Sources，拉到云端清单后被覆盖）。</summary>
+        public static List<string> BuiltinSources = new List<string>();
+        /// <summary>当前生效的备用池（内置源不够数时从这里补）。</summary>
+        public static List<string> ExtraPool = new List<string>();
+
+        /// <summary>界面用的逐源状态（体检后填充）。</summary>
+        public class SrcState
+        {
+            public string Url = "";
+            public bool Tried = false;   // 本轮是否试过
+            public bool Ok = false;      // 是否可用
+            public bool Extra = false;   // 是否来自备用池
+        }
+        public static List<SrcState> SrcStates = new List<SrcState>();
+        public static string SrcCheckedAt = "";     // 最近一次体检时间
+        public static string SrcCloudAt = "";       // 云端清单更新时间（空=用的内置清单）
+
+        /// <summary>云端源清单地址：改了它两端都能在线更新免费源，不用发新版本。</summary>
+        public const string SourcesCloudUrl = "https://wudaokun888-source.github.io/AirPort/sources.json";
+
+        static string CloudSourcesFile() { return Path.Combine(DataDir, "sources-cloud.json"); }
+
+        /// <summary>第一次用的时候把内置清单灌进可编辑的池子。</summary>
+        public static void EnsurePools()
+        {
+            if (BuiltinSources.Count == 0)
+                foreach (string u in Sources)
+                    if (!string.IsNullOrEmpty(u) && u.Trim().Length > 8 && !BuiltinSources.Contains(u.Trim())) BuiltinSources.Add(u.Trim());
+            if (ExtraPool.Count == 0)
+                foreach (string u in ExtraSources)
+                    if (!string.IsNullOrEmpty(u) && u.Trim().Length > 8 && !ExtraPool.Contains(u.Trim())) ExtraPool.Add(u.Trim());
+        }
+
+        /// <summary>读上次拉下来的云端清单（启动时调用，有就用）。</summary>
+        public static void LoadCloudSources()
+        {
+            EnsurePools();
+            try
+            {
+                if (!File.Exists(CloudSourcesFile())) return;
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> d = ser.DeserializeObject(File.ReadAllText(CloudSourcesFile())) as Dictionary<string, object>;
+                if (d == null) return;
+                List<string> bi = new List<string>(), ex = new List<string>();
+                object v;
+                if (d.TryGetValue("builtin", out v) && v is object[])
+                    foreach (object o in (object[])v) if (o != null && o.ToString().Trim().Length > 8) bi.Add(o.ToString().Trim());
+                if (d.TryGetValue("extra", out v) && v is object[])
+                    foreach (object o in (object[])v) if (o != null && o.ToString().Trim().Length > 8) ex.Add(o.ToString().Trim());
+                if (bi.Count < 4) return;   // 太少当作坏清单，继续用内置
+                BuiltinSources = bi;
+                if (ex.Count > 0) ExtraPool = ex;
+                if (d.TryGetValue("updated", out v) && v != null) SrcCloudAt = v.ToString();
+                Log("云端源清单已载入：内置 " + BuiltinSources.Count + " 个 · 备用 " + ExtraPool.Count + " 个");
+            }
+            catch (Exception ex2) { Log("读云端源清单失败: " + ex2.Message); }
+        }
+
+        /// <summary>从云端拉最新源清单并立即生效。返回给界面看的一句话结果。</summary>
+        public static string UpdateCloudSources()
+        {
+            EnsurePools();
+            try
+            {
+                string txt = HttpGet(SourcesCloudUrl + "?t=" + DateTime.Now.Ticks, 15000);
+                if (txt == null || txt.Trim().Length < 20) return "更新失败：云端清单没取到";
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                Dictionary<string, object> d = ser.DeserializeObject(txt) as Dictionary<string, object>;
+                if (d == null) return "更新失败：清单格式不对";
+                List<string> bi = new List<string>(), ex = new List<string>();
+                object v;
+                if (d.TryGetValue("builtin", out v) && v is object[])
+                    foreach (object o in (object[])v) if (o != null && o.ToString().Trim().Length > 8) bi.Add(o.ToString().Trim());
+                if (d.TryGetValue("extra", out v) && v is object[])
+                    foreach (object o in (object[])v) if (o != null && o.ToString().Trim().Length > 8) ex.Add(o.ToString().Trim());
+                if (bi.Count < 4) return "更新失败：清单里可用源太少";
+                BuiltinSources = bi;
+                if (ex.Count > 0) ExtraPool = ex;
+                object up; SrcCloudAt = (d.TryGetValue("updated", out up) && up != null) ? up.ToString() : DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+                File.WriteAllText(CloudSourcesFile(), txt, Encoding.UTF8);
+                Log("云端源清单已更新：内置 " + BuiltinSources.Count + " 个 · 备用 " + ExtraPool.Count + " 个 · " + SrcCloudAt);
+                return "源已更新：" + BuiltinSources.Count + " 个内置 + " + ExtraPool.Count + " 个备用";
+            }
+            catch (Exception ex2)
+            {
+                Log("更新源清单失败: " + ex2.Message);
+                return "更新失败：" + ex2.Message;
+            }
+        }
+
+        /// <summary>界面展示用：源的短名（github 仓库或域名）。</summary>
+        public static string ShortSourceName(string url)
+        {
+            try
+            {
+                Uri u = new Uri(url);
+                string host = u.Host;
+                string[] seg = u.AbsolutePath.Trim('/').Split('/');
+                if (host.IndexOf("githubusercontent", StringComparison.OrdinalIgnoreCase) >= 0 && seg.Length >= 2)
+                    return seg[0] + "/" + seg[1];
+                if (host.StartsWith("raw.", StringComparison.OrdinalIgnoreCase) || host.StartsWith("cdn.", StringComparison.OrdinalIgnoreCase))
+                    return seg.Length >= 2 ? seg[0] + "/" + seg[1] : host;
+                return host;
+            }
+            catch { return url.Length > 40 ? url.Substring(0, 40) : url; }
+        }
+
         static string SourcesFile() { return Path.Combine(DataDir, "sources.json"); }
 
         /// <summary>读上次体检出来的可用源（只用来在第一次抓取前兜底，启动时仍会重新体检）。</summary>
@@ -614,10 +722,17 @@ namespace AirPort
         /// </summary>
         public static string CheckSources(Action<int, int> progress)
         {
+            EnsurePools();
             List<string> candidates = new List<string>();
-            foreach (string u in Sources) if (u != null && u.Trim().Length > 8 && !candidates.Contains(u.Trim())) candidates.Add(u.Trim());
+            foreach (string u in BuiltinSources) if (u != null && u.Trim().Length > 8 && !candidates.Contains(u.Trim())) candidates.Add(u.Trim());
             List<string> extraPool = new List<string>();
-            foreach (string u in ExtraSources) if (u != null && u.Trim().Length > 8 && !candidates.Contains(u.Trim())) extraPool.Add(u.Trim());
+            foreach (string u in ExtraPool) if (u != null && u.Trim().Length > 8 && !candidates.Contains(u.Trim())) extraPool.Add(u.Trim());
+
+            // 界面用：整池逐源状态，试过之后回填是否可用
+            SrcStates = new List<SrcState>();
+            foreach (string u in candidates) SrcStates.Add(new SrcState { Url = u, Extra = false });
+            foreach (string u in extraPool) SrcStates.Add(new SrcState { Url = u, Extra = true });
+            SrcCheckedAt = "";
 
             List<string> okList = new List<string>();
             int okBuiltin = 0;
@@ -648,6 +763,7 @@ namespace AirPort
                     lock (gate)
                     {
                         done++;
+                        if (idx < SrcStates.Count) { SrcStates[idx].Tried = true; SrcStates[idx].Ok = ok; }
                         if (progress != null) { try { progress(done, total); } catch { } }
                         if (!ok) continue;
                         if (okList.Contains(url)) continue;
@@ -674,6 +790,7 @@ namespace AirPort
                 SaveActiveSources();
             }
             int extra = okList.Count - okBuiltin;
+            SrcCheckedAt = DateTime.Now.ToString("MM-dd HH:mm");
             string note = "可用 " + okList.Count + " 个（内置 " + okBuiltin + " + 补充 " + extra + "）";
             if (okList.Count < SourcesMin) note += " · 不足 " + SourcesMin + " 个，已把备用池试完";
             return note;
@@ -682,8 +799,9 @@ namespace AirPort
         /// <summary>抓取用的源列表：体检结果优先，没有结果就退回内置 16 个。</summary>
         public static List<string> FetchSources()
         {
+            EnsurePools();
             List<string> r = new List<string>();
-            IEnumerable<string> src = (ActiveSources != null && ActiveSources.Count >= SourcesMin) ? (IEnumerable<string>)ActiveSources : Sources;
+            IEnumerable<string> src = (ActiveSources != null && ActiveSources.Count >= SourcesMin) ? (IEnumerable<string>)ActiveSources : BuiltinSources;
             foreach (string u in src) if (u != null && u.Trim().Length > 8 && !r.Contains(u.Trim())) r.Add(u.Trim());
             return r;
         }

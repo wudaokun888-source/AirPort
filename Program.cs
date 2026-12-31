@@ -441,6 +441,7 @@ namespace AirPort
                 LoadLastResult();
                 LoadSet();
                 Vip.Load();                   // 本机会员授权（离线，只读本地文件）
+                Stats.Start();                // 匿名装机统计：一天最多报一次，失败静默
             try { Core.Log("[core] ready=" + ApCore.Ready + " intact=" + Guard.Intact + " hardened=" + ApCore.Hardened() + " selftest=" + ApCore.SelfTest() + " vip=" + Vip.IsVip + " fetchLeft=" + Vip.FetchLeft); } catch { }
                 Notif.Load();                 // 客服未读状态（红点用）
                 UpdateUnreadDot();            // 启动就把红点亮出来，别等下一轮轮询
@@ -450,6 +451,13 @@ namespace AirPort
                 string sp = Environment.GetEnvironmentVariable("NP_START_PAGE");
                 int spn = 0;
                 if (!string.IsNullOrEmpty(sp) && int.TryParse(sp, out spn) && spn >= 0 && spn <= 4) SetPage(spn);
+                // 自测用：NP_SET_TAB=1 直接落到设置页的第 2 个分区（核对红点是否跟着分区走）
+                string stb = Environment.GetEnvironmentVariable("NP_SET_TAB");
+                int stbn = 0;
+                if (!string.IsNullOrEmpty(stb) && int.TryParse(stb, out stbn) && stbn >= 0 && stbn <= 5)
+                {
+                    try { SetTab(stbn); } catch { }
+                }
                 // 自动化核对用：NP_AUTO_FETCH=1 时启动后自动跑一次获取（不影响正常使用）
                 if (Environment.GetEnvironmentVariable("NP_AUTO_FETCH") == "1")
                 {
@@ -964,6 +972,14 @@ namespace AirPort
         // 启动后自动查一次新版本（设置里可关）。只提示不偷偷装，点确认才走更新流程。
         void AutoCheckUpdateOnce()
         {
+            // 桌面自检用：AIRPORT_NEWVER=1.80 直接当「查到了新版本」，走真实的红点链路
+            string forced = Environment.GetEnvironmentVariable("AIRPORT_NEWVER");
+            if (!string.IsNullOrEmpty(forced))
+            {
+                Updater.NewVer = forced;
+                Safe(delegate { if (lbVerUpd != null) lbVerUpd.Text = "发现新版本 " + forced; UpdateUpdDot(); });
+                return;
+            }
             if (!set.AutoCheckUpdate) return;
             if (Environment.GetCommandLineArgs().Length > 1) return;   // 自检 / 截图模式不联网查版本
             Thread t = new Thread(new ThreadStart(delegate
@@ -978,9 +994,11 @@ namespace AirPort
                 // 启动时只提示，不弹窗、不自动装：更新一律由用户自己点「检查更新」触发
                 Safe(delegate
                 {
+                    Updater.NewVer = v;      // 设置入口的红点跟着它亮，读到具体「检查更新」那一行
                     if (lbVerUpd != null) lbVerUpd.Text = "发现新版本 " + v;
+                    UpdateUpdDot();
                     Status("发现新版本 " + v + "（当前 " + Updater.Version + "），点设置里的「检查更新」可升级", Ui.Orange);
-                    ShowToast("发现新版本 " + v + "，可在更新与切换里升级", Ui.Orange);
+                    ShowToast("发现新版本 " + v + "，可在设置 › 系统更新里升级", Ui.Orange);
                 });
             }));
             t.IsBackground = true;

@@ -13,6 +13,9 @@ namespace AirPort
     {
         PillButton navHome, navNodes, navFetch, navSet, navVip;
         DotBadge dotUnread;
+        DotBadge dotUpd;          // 有新版本：侧栏「设置」上的红点
+        DotBadge dotUpdRow;       // 同上，下钻到设置页「系统更新」这一行标题右侧
+        DotBadge dotUpdTab;       // 同上，再上钻一层：设置页「帮助与更新」分区胶囊右上角
         int unreadBallooned;   // 已经为几条未读弹过托盘通知
         System.Windows.Forms.Timer notifTimer;
         PictureBox logoNav;
@@ -34,6 +37,10 @@ namespace AirPort
         FieldBox boxSrc;
         TextBox txtSrcEdit;
         PillButton btnSrcApply;
+        // 内置免费源（展示 + 可在线更新，不用发新版换源）
+        Card cardPool;
+        Label lbPoolT, lbPoolSum, lbPoolChips;
+        PillButton btnPoolUpd, btnPoolAll;
         Dictionary<string, string> cityOf = new Dictionary<string, string>();
         PillButton btnPower, btnFetchBig;
         PillButton segFetchQuick, segFetchFull;   // 获取节点：快速 / 完全 两种筛选模式
@@ -80,6 +87,13 @@ namespace AirPort
             navFetch = Nav("获取"); navFetch.Click += delegate { SetPage(2); };
             navSet = Nav("设置"); navSet.Click += delegate { SetPage(3); };
             navVip = Nav("会员"); navVip.Click += delegate { SetPage(4); };
+
+            // 有新版本时「设置」上亮红点（同一个点在设置页「系统更新」行上再标一次，见 SupportSettings）
+            dotUpd = new DotBadge();
+            dotUpd.Size = new Size(Z(8), Z(8));
+            dotUpd.Visible = false;
+            navSet.Controls.Add(dotUpd);
+            navSet.Resize += delegate { PlaceDotOn(navSet, dotUpd); };
 
             // 作者在客服里回消息时：「会员」右上角出红点（客服入口就在会员页），托盘再弹一条通知
             dotUnread = new DotBadge();
@@ -262,6 +276,42 @@ namespace AirPort
             };
             cardSrc.Controls.Add(btnSrcApply);
 
+            // ---------------- 内置免费源：界面上能直接看到，并且能在线更新 ----------------
+            cardPool = new Card(); cardPool.Radius = 16f;
+            Controls.Add(cardPool);
+
+            lbPoolT = Mk("内置免费源", 11f, true, Ui.Txt);
+            cardPool.Controls.Add(lbPoolT);
+
+            lbPoolSum = Mk("", 8.0f, false, Ui.Sub);
+            cardPool.Controls.Add(lbPoolSum);
+
+            lbPoolChips = Mk("", 8.5f, false, Ui.Txt);
+            lbPoolChips.AutoEllipsis = true;
+            lbPoolChips.Cursor = Cursors.Hand;
+            lbPoolChips.Click += delegate { ShowSourcePool(); };
+            cardPool.Controls.Add(lbPoolChips);
+
+            btnPoolUpd = new PillButton();
+            btnPoolUpd.Text = "更新源";
+            btnPoolUpd.Style = PillButton.Kind.Gray;
+            btnPoolUpd.Radius = 12f;
+            btnPoolUpd.Small = true;
+            btnPoolUpd.Click += delegate { DoUpdateSources(); };
+            cardPool.Controls.Add(btnPoolUpd);
+
+            btnPoolAll = new PillButton();
+            btnPoolAll.Text = "查看全部";
+            btnPoolAll.Style = PillButton.Kind.Gray;
+            btnPoolAll.Radius = 12f;
+            btnPoolAll.Small = true;
+            btnPoolAll.Click += delegate { ShowSourcePool(); };
+            cardPool.Controls.Add(btnPoolAll);
+
+            Core.EnsurePools();
+            Core.LoadCloudSources();
+            RefreshPoolCard();
+
             // ---------------- 手机订阅链接 ----------------
             cardSub = new Card(); cardSub.Radius = 16f;
             Controls.Add(cardSub);
@@ -354,17 +404,66 @@ namespace AirPort
         /// </summary>
         void PlaceDot()
         {
-            if (dotUnread == null || navVip == null) return;
+            PlaceDotOn(navVip, dotUnread);
+        }
+
+        /// <summary>把一个红点摆到导航项文字右侧（与文字中线同轴），选中/未选中两种字号都重算宽度</summary>
+        void PlaceDotOn(PillButton nav, DotBadge dot)
+        {
+            if (dot == null || nav == null) return;
             int d = Z(8);
-            Font nf = Ui.F(10.5f, navVip.Style == PillButton.Kind.NavOn);
-            Size ts = TextRenderer.MeasureText(navVip.Text, nf);
-            int textRight = navVip.Width / 2 + (int)Math.Ceiling(ts.Width / 2f);
+            Font nf = Ui.F(10.5f, nav.Style == PillButton.Kind.NavOn);
+            Size ts = TextRenderer.MeasureText(nav.Text, nf);
+            int textRight = nav.Width / 2 + (int)Math.Ceiling(ts.Width / 2f);
             int left = textRight + Z(5);
-            int maxLeft = navVip.Width - Z(12) - d;          // 永远留出右侧内边距，不压到胶囊边缘
+            int maxLeft = nav.Width - Z(12) - d;          // 永远留出右侧内边距，不压到胶囊边缘
             if (left > maxLeft) left = maxLeft;
-            int top = (navVip.Height - d) / 2;               // 与文字中线同轴
-            dotUnread.SetBounds(left, top, d, d);
-            dotUnread.BringToFront();
+            int top = (nav.Height - d) / 2;               // 与文字中线同轴
+            dot.SetBounds(left, top, d, d);
+            dot.BringToFront();
+        }
+
+        /// <summary>「设置」要不要亮更新红点：查到了更新的版本、且这个版本还没被看过</summary>
+        internal bool UpdBadgeOn()
+        {
+            try
+            {
+                if (Updater.NewVer == null || Updater.NewVer.Length == 0) return false;
+                if (!Updater.IsNewer(Updater.NewVer, Updater.Version)) return false;
+                return set.UpdSeen != Updater.NewVer;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>同步两处红点：侧栏「设置」+ 设置页「系统更新」行标题右侧</summary>
+        internal void UpdateUpdDot()
+        {
+            bool on = UpdBadgeOn();
+            if (dotUpd != null)
+            {
+                dotUpd.Visible = on;
+                if (on) { PlaceDotOn(navSet, dotUpd); dotUpd.BringToFront(); }
+            }
+            if (dotUpdRow != null)
+            {
+                // 行内点只在「帮助与更新」这一页、且「系统更新」行真的显示时才亮：
+                // 别的分区里这一行不在屏幕上，点还留着就会飘到别的按钮上面（用户截图反馈过）。
+                bool rowOn = on && setTab == 5 && lbUpdHead != null && lbUpdHead.Visible;
+                dotUpdRow.Visible = rowOn;
+                if (rowOn) dotUpdRow.BringToFront();
+            }
+            if (dotUpdTab != null) dotUpdTab.Visible = false;   // 已改用胶囊自绘的点，防止旧控件残留
+            PillButton ptab = tabPills[TabNames.Length - 1];
+            if (ptab != null && ptab.Badge != on) { ptab.Badge = on; ptab.Invalidate(); }
+        }
+
+        /// <summary>看过「检查更新」之后这个版本不再亮红点（持久化，重启也不重复提醒）</summary>
+        internal void MarkUpdSeen()
+        {
+            if (Updater.NewVer == null || Updater.NewVer.Length == 0) return;
+            set.UpdSeen = Updater.NewVer;
+            SaveSet();
+            UpdateUpdDot();
         }
 
         /// <summary>概览页提醒条该不该出现：有未读的作者消息才亮</summary>
@@ -559,6 +658,7 @@ namespace AirPort
                 txtSrcEdit.Text = set.CustomSources == null ? "" : set.CustomSources;
             }
             LayoutAll();
+            UpdateUpdDot();
         }
 
         /// <summary>离线界面截图自检：把四个栏目按两种窗口尺寸各画一遍，方便交付前肉眼核对。</summary>
@@ -571,6 +671,9 @@ namespace AirPort
                 set.AutoTune = false;
                 ApplySetToUI();
             }
+            // 出图时想核对「有新版本」的红点：设 NP_SHOT_NEWVER=1.80
+            string nv = Environment.GetEnvironmentVariable("NP_SHOT_NEWVER");
+            if (!string.IsNullOrEmpty(nv)) { Updater.NewVer = nv; set.UpdSeen = ""; UpdateUpdDot(); }
             ShowInTaskbar = false;
             Location = new Point(-4000, -200);
             Opacity = 1.0;
@@ -720,8 +823,8 @@ namespace AirPort
                             up.ShotState("实测结果", r, null);
                         }
                         else if (Environment.GetEnvironmentVariable("NP_SHOT_UPDATE_SIM") == "latest")
-                            up.ShotState("线上最新　1.47", "已是最新版本。", null);
-                        else up.ShotState("线上最新　1.48", "发现新版本 1.48。点左下角「下载并安装」，下完会自动替换并重新启动。", "1.48");
+                            up.ShotState("—", "已是最新版本。", null);
+                        else up.ShotState("1.48", "发现新版本 1.48。点左下角「下载并安装」，下完会自动替换并重新启动。", "1.48");
                         for (int w = 0; w < 20; w++) { Application.DoEvents(); System.Threading.Thread.Sleep(100); }
                         using (Bitmap bmpu = new Bitmap(up.Width, up.Height))
                         {
@@ -1296,6 +1399,177 @@ namespace AirPort
         // ---------------- 布局 ----------------
         /// <summary>刷新「快速 / 完全」两个胶囊的选中态，并把方案说明写进卡片文案（耗时与产出都说清楚）。</summary>
         /// <summary>切换获取筛选模式（快速 / 完全）。获取或测速进行中直接拒绝：中途切会重建内核，本轮握手几乎全废（实测 375 个候选只剩 1 个）。</summary>
+        // ---------------- 内置免费源：卡片摘要 / 在线更新 / 全部列表 ----------------
+        void RefreshPoolCard()
+        {
+            if (lbPoolSum == null) return;
+            Core.EnsurePools();
+            int ok = 0, tried = 0;
+            List<string> okNames = new List<string>();
+            foreach (Core.SrcState s in Core.SrcStates)
+            {
+                if (s.Tried) tried++;
+                if (s.Ok)
+                {
+                    ok++;
+                    if (!s.Extra && okNames.Count < 5) okNames.Add(Core.ShortSourceName(s.Url));
+                }
+            }
+            string sum = "内置 " + Core.BuiltinSources.Count + " 个 · 备用 " + Core.ExtraPool.Count + " 个";
+            sum += tried > 0 ? (" · 可用 " + ok + " 个") : " · 还没体检";
+            if (Core.SrcCheckedAt != "") sum += " · 体检 " + Core.SrcCheckedAt;
+            if (Core.SrcCloudAt != "") sum += " · 云端版 " + Core.SrcCloudAt;
+            lbPoolSum.Text = sum;
+            lbPoolChips.Text = okNames.Count == 0
+                ? "还没体检，点「查看全部」看每个源的地址和状态 ›"
+                : (string.Join(" · ", okNames.ToArray()) + (ok > okNames.Count ? ("  等 " + ok + " 个可用 ›") : "  ›"));
+        }
+
+        void DoUpdateSources()
+        {
+            if (btnPoolUpd == null || !btnPoolUpd.Enabled) return;
+            btnPoolUpd.Enabled = false;
+            btnPoolUpd.Text = "更新中";
+            lbPoolSum.Text = "正在从云端拉取最新源清单…";
+            Thread t = new Thread(new ThreadStart(delegate
+            {
+                string r = Core.UpdateCloudSources();
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        btnPoolUpd.Enabled = true;
+                        btnPoolUpd.Text = "更新源";
+                        RefreshPoolCard();
+                        ShowToast(r, r.StartsWith("源已更新") ? Ui.Green : Ui.Orange);
+                    });
+                }
+                catch { }
+            }));
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void ShowSourcePool()
+        {
+            Core.EnsurePools();
+            Form f = new Form();
+            f.FormBorderStyle = FormBorderStyle.None;
+            f.StartPosition = FormStartPosition.CenterParent;
+            f.ShowInTaskbar = false;
+            f.BackColor = Color.White;
+            f.Font = Ui.F(9.5f, false);
+            f.ClientSize = new Size(Ui.Z(660), Ui.Z(600));
+
+            Label t = new Label();
+            t.AutoSize = false;
+            t.Text = "内置免费源";
+            t.Font = Ui.F(13f, true);
+            t.ForeColor = Ui.Txt;
+            t.BackColor = Color.White;
+            t.SetBounds(Ui.Z(24), Ui.Z(20), Ui.Z(400), Ui.Z(26));
+            f.Controls.Add(t);
+
+            int okN = 0;
+            foreach (Core.SrcState s0 in Core.SrcStates) if (s0.Ok) okN++;
+            string subTxt = "共 " + (Core.BuiltinSources.Count + Core.ExtraPool.Count) + " 个（内置 " + Core.BuiltinSources.Count
+                + " · 备用 " + Core.ExtraPool.Count + "）";
+            if (Core.SrcStates.Count > 0) subTxt += " · 本轮可用 " + okN + " 个" + (Core.SrcCheckedAt != "" ? " · 体检 " + Core.SrcCheckedAt : "");
+            if (Core.SrcCloudAt != "") subTxt += " · 云端清单 " + Core.SrcCloudAt;
+            Label sub = new Label();
+            sub.AutoSize = false;
+            sub.Text = subTxt;
+            sub.Font = Ui.F(9f, false);
+            sub.ForeColor = Ui.Sub;
+            sub.BackColor = Color.White;
+            sub.SetBounds(Ui.Z(24), Ui.Z(48), Ui.Z(610), Ui.Z(18));
+            f.Controls.Add(sub);
+
+            ListBox lb = new ListBox();
+            lb.BorderStyle = BorderStyle.None;
+            lb.DrawMode = DrawMode.OwnerDrawFixed;
+            lb.ItemHeight = Ui.Z(36);
+            lb.BackColor = Color.White;
+            lb.ForeColor = Ui.Txt;
+            lb.Font = Ui.F(9.5f, false);
+            foreach (Core.SrcState s in Core.SrcStates) lb.Items.Add(s);
+            if (lb.Items.Count == 0)
+                foreach (string u in Core.BuiltinSources) { Core.SrcState st = new Core.SrcState(); st.Url = u; lb.Items.Add(st); }
+            lb.SetBounds(Ui.Z(20), Ui.Z(76), Ui.Z(620), Ui.Z(410));
+            lb.DrawItem += delegate (object sender, DrawItemEventArgs e)
+            {
+                if (e.Index < 0 || e.Index >= lb.Items.Count) return;
+                Core.SrcState s = (Core.SrcState)lb.Items[e.Index];
+                bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+                using (SolidBrush bg = new SolidBrush(sel ? Color.FromArgb(242, 242, 247) : Color.White))
+                    e.Graphics.FillRectangle(bg, e.Bounds);
+                Color dot = s.Ok ? Ui.Green : (s.Tried ? Color.FromArgb(198, 198, 200) : Color.FromArgb(214, 214, 216));
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (SolidBrush db = new SolidBrush(dot))
+                    e.Graphics.FillEllipse(db, e.Bounds.X + Ui.Z(4), e.Bounds.Y + e.Bounds.Height / 2 - Ui.Z(4), Ui.Z(8), Ui.Z(8));
+                string name = Core.ShortSourceName(s.Url);
+                string tag = s.Ok ? "可用" : (s.Tried ? "没连上" : "未测");
+                int tw = Ui.Z(78);
+                Rectangle tr = new Rectangle(e.Bounds.Right - tw - Ui.Z(6), e.Bounds.Y, tw, e.Bounds.Height);
+                TextRenderer.DrawText(e.Graphics, tag, Ui.F(9f, false), tr,
+                    s.Ok ? Ui.Green : Ui.Sub, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                Rectangle nr = new Rectangle(e.Bounds.X + Ui.Z(18), e.Bounds.Y, e.Bounds.Width - Ui.Z(18) - tw - Ui.Z(12), e.Bounds.Height);
+                TextRenderer.DrawText(e.Graphics, name + (s.Extra ? "   (备用)" : ""), Ui.F(9.5f, false), nr,
+                    Ui.Txt, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                using (Pen pen = new Pen(Color.FromArgb(240, 240, 242)))
+                    e.Graphics.DrawLine(pen, e.Bounds.X + Ui.Z(18), e.Bounds.Bottom - 1, e.Bounds.Right - Ui.Z(6), e.Bounds.Bottom - 1);
+            };
+            f.Controls.Add(lb);
+
+            Label tip = new Label();
+            tip.AutoSize = false;
+            tip.Text = "清单存在本地 sources-cloud.json，点「更新源」从 GitHub Pages 拉最新清单；换源只改那份 JSON，客户端不用重装。";
+            tip.Font = Ui.F(8.5f, false);
+            tip.ForeColor = Ui.Sub;
+            tip.BackColor = Color.White;
+            tip.SetBounds(Ui.Z(24), Ui.Z(494), Ui.Z(612), Ui.Z(34));
+            f.Controls.Add(tip);
+
+            PillButton upd = new PillButton();
+            upd.Style = PillButton.Kind.Gray;
+            upd.Text = "更新源";
+            upd.SetBounds(Ui.Z(24), Ui.Z(534), Ui.Z(112), Ui.Z(40));
+            upd.Click += delegate
+            {
+                upd.Enabled = false; upd.Text = "更新中";
+                Thread th = new Thread(new ThreadStart(delegate
+                {
+                    string r = Core.UpdateCloudSources();
+                    try
+                    {
+                        f.BeginInvoke((MethodInvoker)delegate
+                        {
+                            upd.Enabled = true; upd.Text = "更新源";
+                            lb.Items.Clear();
+                            foreach (Core.SrcState s in Core.SrcStates) lb.Items.Add(s);
+                            if (lb.Items.Count == 0)
+                                foreach (string u in Core.BuiltinSources) { Core.SrcState st = new Core.SrcState(); st.Url = u; lb.Items.Add(st); }
+                            RefreshPoolCard();
+                            ShowToast(r, r.StartsWith("源已更新") ? Ui.Green : Ui.Orange);
+                        });
+                    }
+                    catch { }
+                }));
+                th.IsBackground = true;
+                th.Start();
+            };
+            f.Controls.Add(upd);
+
+            PillButton close = new PillButton();
+            close.Style = PillButton.Kind.Primary;
+            close.Text = "关闭";
+            close.SetBounds(Ui.Z(524), Ui.Z(534), Ui.Z(112), Ui.Z(40));
+            close.Click += delegate { f.Close(); };
+            f.Controls.Add(close);
+
+            f.ShowDialog(this);
+        }
+
         void SetFetchMode(bool full)
         {
             if (BusyPublic)
@@ -1380,6 +1654,7 @@ namespace AirPort
             cardFetch.Visible = p2;
             cardSub.Visible = p2;
             cardSrc.Visible = p2;   // 以前漏了这句：不在获取页时这张卡还留在左上角，压着侧栏
+            if (cardPool != null) cardPool.Visible = p2;   // 同一类漏项：内置免费源卡也只在获取页出现
             cardBar.Visible = p3;
             lbStatus.Visible = p2; pb.Visible = p2; lbProgress.Visible = p2; lbFetchPct.Visible = p2;
             cardLog.Visible = p2;
@@ -1498,8 +1773,17 @@ namespace AirPort
                 txtSrcEdit.SetBounds(Z(10), Z(8), Math.Max(Z(40), cw - Z(36) - Z(96) - Z(20)), Z(18));
                 btnSrcApply.SetBounds(cw - Z(18) - Z(88), Z(58), Z(88), Z(34));
 
-                int logY = Z(520);   // 三张卡按 216/120/104 + 12 间距依次排下来，日志卡从 520 起
-                cardLog.SetBounds(x0, logY, cw, Math.Max(Z(110), h - pad - logY));
+                // 内置免费源：紧跟订阅源卡片，一行标题 + 一行统计 + 一行源名，右侧两个小胶囊
+                cardPool.SetBounds(x0, Z(520), cw, Z(80));
+                int pwAll = Z(92), pwUpd = Z(80);
+                lbPoolT.SetBounds(Z(18), Z(10), Math.Max(Z(80), cw - Z(36) - pwAll - pwUpd - Z(16)), Z(24));
+                btnPoolAll.SetBounds(cw - Z(18) - pwAll, Z(9), pwAll, Z(28));
+                btnPoolUpd.SetBounds(cw - Z(18) - pwAll - Z(8) - pwUpd, Z(9), pwUpd, Z(28));
+                lbPoolSum.SetBounds(Z(18), Z(36), cw - Z(36), Z(16));
+                lbPoolChips.SetBounds(Z(18), Z(54), cw - Z(36), Z(18));
+
+                int logY = Z(612);   // 四张卡按 216/120/104/80 + 12 间距依次排下来，日志卡从 612 起
+                cardLog.SetBounds(x0, logY, cw, Math.Max(Z(96), h - pad - logY));
                 txtLog.SetBounds(Z(18), Z(12), Math.Max(Z(10), cw - Z(36)), Math.Max(Z(30), h - pad - logY - Z(24)));
             }
             else if (p3)
@@ -1520,12 +1804,12 @@ namespace AirPort
                 };
                 int wA = lw(labelAuto);
                 labelAuto.SetBounds(x, barY, wA, barHh); x += wA + Z(6);
-                swAuto.SetBounds(x, barY, Z(51), Z(31)); x += Z(51) + Z(24);
+                swAuto.SetBounds(x, barY + Z(4), Z(50), Z(22)); x += Z(50) + Z(18);
                 int wS = lw(labelSys);
                 labelSys.SetBounds(x, barY, wS, barHh); x += wS + Z(6);
-                swSys.SetBounds(x, barY, Z(51), Z(31)); x += Z(51) + Z(24);
+                swSys.SetBounds(x, barY + Z(4), Z(50), Z(22)); x += Z(50) + Z(18);
                 if (labelBoot != null) { int wB = lw(labelBoot); labelBoot.SetBounds(x, barY, wB, barHh); x += wB + Z(6); }
-                if (swBoot != null) swBoot.SetBounds(x, barY, Z(68), Z(31));
+                if (swBoot != null) swBoot.SetBounds(x, barY + Z(4), Z(50), Z(22));
             }
 
             // 会员页（第 5 页）排版在自己的 LayoutVip 里，这里统一调用：切走时它会把自己那几张卡收起来
@@ -1536,6 +1820,7 @@ namespace AirPort
 
             LayoutInventory();
             LayoutSettings();
+            UpdateUpdDot();
             Invalidate();
         }
 
@@ -1548,7 +1833,7 @@ namespace AirPort
             if (btnRetest != null) { right -= Z(96); btnRetest.SetBounds(right, Z(8), Z(96), Z(28)); right -= Z(16); }
             btnSortSpeed.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74) + Z(8);
             btnSortDelay.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74) + Z(20);
-            int swW = Z(51), swH = Z(27), lbW = Z(74);
+            int swW = Z(44), swH = Z(19), lbW = Z(74);
             int switchX = right - swW;
             if (switchX < Z(210)) switchX = Z(210);
             if (swAutoList != null) swAutoList.SetBounds(switchX, rowMid - swH / 2, swW, swH);

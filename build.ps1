@@ -10,11 +10,11 @@ $refs = @('System.dll','System.Core.dll','System.Windows.Forms.dll','System.Draw
         ForEach-Object { "/r:$fw\$_" }
 
 # MakeIcon.cs 是单独生成 app.ico 的小工具，自带 Main，不能一起编进主程序
-$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs','FloatSpeed.cs','MenuPopup.cs','AlertBox.cs','Legal.cs','Support.cs','SupportSettings.cs','UpdatePage.cs','Vip.cs','Vault.cs','Sig.cs','Guard.cs','ApCore.cs','VipPage.cs','Notif.cs') |
+$src = @('Core.cs','Ui.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs','FloatSpeed.cs','MenuPopup.cs','AlertBox.cs','Legal.cs','Support.cs','SupportSettings.cs','UpdatePage.cs','Vip.cs','Vault.cs','Sig.cs','Guard.cs','ApCore.cs','VipPage.cs','Notif.cs','Stats.cs') |
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver='1.78'
+$ver='1.85'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
@@ -87,6 +87,7 @@ if (-not (Test-Path $signer)) {
 & $signer $out
 if ($LASTEXITCODE -ne 0) { throw "完整性签名失败（会员功能会不可用）" }
 Write-Host "完整性签名完成"
+
 
 
 

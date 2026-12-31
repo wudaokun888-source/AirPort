@@ -33,7 +33,8 @@ namespace AirPort
                 using (SolidBrush rb = new SolidBrush(Ring))
                     e.Graphics.FillEllipse(rb, 0, 0, Width - 1, Height - 1);
             }
-            float inset = Ring.A > 0 ? 1.6f : 0f;
+            // 白圈按控件尺寸取比例：写死 1.6 会把 8px 的点吃掉一半，红芯只剩 4.8px（实测看着像粒灰）
+            float inset = Ring.A > 0 ? Math.Max(1f, Width * 0.15f) : 0f;
             using (SolidBrush b = new SolidBrush(Fill))
                 e.Graphics.FillEllipse(b, inset, inset, Width - 1 - inset * 2, Height - 1 - inset * 2);
         }

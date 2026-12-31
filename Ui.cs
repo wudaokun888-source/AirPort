@@ -211,6 +211,15 @@ namespace AirPort
     {
         public float Radius = 14f;
         public bool UseShadow = true;
+        // 深色渐变卡（会员身份卡）：近黑底 + 金色细边，和安卓端是同一套观感
+        public bool DarkBg = false;
+        public Color DarkFrom = Color.FromArgb(45, 41, 35);
+        public Color DarkMid = Color.FromArgb(24, 25, 30);
+        public Color DarkTo = Color.FromArgb(10, 11, 14);
+        public Color DarkEdge = Color.FromArgb(89, 217, 178, 106);
+        // 卡片内部的一条发丝线（身份卡分隔用），由卡片自己画，避免用 Panel 盖住渐变
+        public Rectangle HairRect = Rectangle.Empty;
+        public Color HairColor = Color.FromArgb(38, 255, 255, 255);
 
         public Card()
         {
@@ -232,7 +241,28 @@ namespace AirPort
                 g.FillRectangle(b, ClientRectangle);
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             if (UseShadow) Ui.Shadow(g, r, Radius);
-            Ui.FillRound(g, r, Radius, Ui.CardBg);
+            if (!DarkBg) Ui.FillRound(g, r, Radius, Ui.CardBg);
+            else
+            {
+                using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(r, Radius))
+                {
+                    RectangleF gr = new RectangleF(0, 0, Math.Max(2, Width), Math.Max(2, Height));
+                    using (System.Drawing.Drawing2D.LinearGradientBrush br =
+                        new System.Drawing.Drawing2D.LinearGradientBrush(gr, DarkFrom, DarkTo, 45f))
+                    {
+                        br.InterpolationColors = new System.Drawing.Drawing2D.ColorBlend
+                        {
+                            Colors = new Color[] { DarkFrom, DarkMid, DarkTo },
+                            Positions = new float[] { 0f, 0.55f, 1f }
+                        };
+                        g.FillPath(br, p);
+                    }
+                    using (Pen pen = new Pen(DarkEdge, 1f)) g.DrawPath(pen, p);
+                }
+            }
+            if (HairRect.Width > 0)
+                using (SolidBrush hb = new SolidBrush(HairColor))
+                    g.FillRectangle(hb, HairRect);
             base.OnPaint(e);
         }
     }
@@ -485,7 +515,7 @@ namespace AirPort
     // ---------------- 胶囊按钮 ----------------
     class PillButton : Control
     {
-        public enum Kind { Primary, Tinted, Gray, Plain, Danger, Nav, NavOn }
+        public enum Kind { Primary, Tinted, Gray, Secondary, Plain, Danger, Nav, NavOn }
 
         Kind kind = Kind.Gray;
         float hover = 0f, press = 0f;
@@ -500,7 +530,16 @@ namespace AirPort
         public bool Square { get { return square; } set { square = value; ApplyShape(); Invalidate(); } }   // true：直角矩形（不留圆角）
         public bool Small = false;
         public bool Big = false;
+        // 深色卡上用的自定义配色（会员身份卡里的胶囊）：为空时按 Kind 走原来的配色
+        public Color CustomFill = Color.Empty;
+        public Color CustomText = Color.Empty;
+        /// <summary>可选的一圈发丝边（浅灰页面上放白底次级按钮时用，不然按钮会和背景糊在一起）</summary>
+        public Color EdgeColor = Color.Empty;
         public bool UseOwnFont = false;   // true：用控件自己的 Font，不再按 Kind 强制字号
+        /// <summary>未读/更新指示点：由按钮自己画，紧贴文字右缘、与文字中线同轴。
+        /// 不用独立子控件叠在自绘按钮上——那会在点周围留下不透明方块底（看着像小旗子）。</summary>
+        public bool Badge = false;
+        public Color BadgeColor = Color.FromArgb(255, 59, 48);   // systemRed
         public float TextShiftY = 0f;     // 文字整体下移的像素数（侧栏导航用它把字压到视觉中心）
         public float Progress = -1f;   // 0~1：进度（文字百分比 + 边框进度环）
         public bool Busy = false;      // 进度环：沿边框按进度顺时针填充，红 → 绿
@@ -570,6 +609,7 @@ namespace AirPort
             if (kind == Kind.Primary) return Ui.Accent;
             if (kind == Kind.Tinted) return Color.FromArgb(230, 240, 255);
             if (kind == Kind.Gray) return Color.FromArgb(118, 118, 128);
+            if (kind == Kind.Secondary) return Color.White;
             if (kind == Kind.Danger) return Color.FromArgb(232, 60, 55);
             return Color.Transparent;
         }
@@ -619,6 +659,14 @@ namespace AirPort
                 fill = Ui.Lerp(fill, Color.FromArgb(223, 223, 230), press * 0.85f);
                 text = Color.FromArgb(60, 60, 67);   // secondaryLabel
             }
+            else if (kind == Kind.Secondary)
+            {
+                // 白底 + 发丝边：浅灰页面上和蓝色主按钮成对出现时，主次要一眼分清；
+                // 用中性深灰字而不是蓝字，免得两个按钮都在抢注意力
+                fill = Ui.Lerp(Color.White, Color.FromArgb(246, 246, 249), hover * 0.9f);
+                fill = Ui.Lerp(fill, Color.FromArgb(236, 236, 241), press * 0.85f);
+                text = Color.FromArgb(60, 60, 67);
+            }
             else if (kind == Kind.Danger)
             {
                 fill = Ui.Lerp(Color.FromArgb(238, 86, 80), Color.FromArgb(214, 48, 44), hover * 0.75f);
@@ -647,12 +695,26 @@ namespace AirPort
 
             // 禁用态：iOS 的做法是灰底灰字，而不是把蓝底冲淡成浅蓝
             if (!Enabled) { fill = Color.FromArgb(242, 242, 247); text = Color.FromArgb(174, 174, 178); }
+            else if (CustomFill.A > 0) { fill = CustomFill; if (CustomText.A > 0) text = CustomText; }
 
             if (fill.A > 0) Ui.FillRound(g, r, rad, fill);
 
             Font f = UseOwnFont ? Font : (Big ? Ui.F(12f, true) : (Small ? Ui.F(9f, false) : (kind == Kind.Nav || kind == Kind.NavOn ? Ui.F(10.5f, kind == Kind.NavOn) : Ui.F(9.5f, kind == Kind.Primary))));
             RectangleF tr = TextShiftY == 0f ? r : new RectangleF(r.X, r.Y + TextShiftY, r.Width, r.Height);
             Ui.TextCenter(g, Text, f, text, tr);
+
+            // 未读/更新点：画在文字右缘 6px、与文字中线同轴（和设置页行内那颗点同一套规则）
+            if (Badge && Text != null && Text.Length > 0)
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int d = Ui.Z(8);
+                SizeF ms = g.MeasureString(Text, f);
+                int bx = (int)(tr.X + (tr.Width - ms.Width) / 2f + ms.Width + Ui.Z(6));
+                if (bx + d > Width - Ui.Z(4)) bx = Width - Ui.Z(4) - d;   // 窄按钮里收回来，不越界
+                int by = (int)(tr.Y + (tr.Height - d) / 2f);
+                using (SolidBrush bd = new SolidBrush(BadgeColor))
+                    g.FillEllipse(bd, bx, by, d, d);
+            }
 
             // 边框进度环：从正上方起顺时针按进度填充，颜色随进度由红渐变到绿
             if (Busy || shownP > 0.002f)
@@ -873,7 +935,7 @@ namespace AirPort
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             BackColor = Ui.CardBg;
-            Size = new Size(51, 31);
+            Size = new Size(50, 22);
             Cursor = Cursors.Hand;
             t = 0f;
             anim = new Timer();
@@ -897,26 +959,43 @@ namespace AirPort
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            using (SolidBrush b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+            // 底色跟随父容器：开关放在白卡片或浅灰页面上都不会露出一块异色方块
+            Color bgc = (Parent != null) ? Parent.BackColor : BackColor;
+            using (SolidBrush b = new SolidBrush(bgc)) g.FillRectangle(b, ClientRectangle);
 
-            // iOS 开关几何：轨道 51x31，圆钮直径 = 轨道高 - 5，四周留 2.5px 绿边。
-            // 以前圆钮只比轨道小 4px、又带 1px 外扩阴影，缩到小尺寸时白色会压到轨道边缘上，
-            // 看上去像开关被「挡住」了半截，所以这里把边距加厚并让阴影完全收在钮内。
-            float pad = 2f;
-            RectangleF track = new RectangleF(pad, pad, Math.Max(4f, Width - pad * 2), Math.Max(4f, Height - pad * 2));
-            float rad = track.Height / 2f;
-            Color off = Ui.Lerp(Color.FromArgb(233, 233, 235), Color.FromArgb(220, 220, 224), hover * 0.8f);
+            // 按 iOS 系统开关实测比例还原：胶囊轨道（宽高比 ≈ 2.25:1）+ 横向药丸滑块。
+            // 关键在圆角——轨道两端必须是真正的半圆（半径 = 高度/2），不能用超椭圆的 squircle，
+            // 否则两端会显得「方」，和 iPhone 上一眼就能看出差别。
+            RectangleF track = new RectangleF(0, 0, Math.Max(4f, Width), Math.Max(4f, Height));
+            Color off = Ui.Lerp(Color.FromArgb(233, 233, 234), Color.FromArgb(214, 214, 218), hover * 0.8f);
             Color trackColor = Ui.Lerp(off, Ui.Lerp(Ui.Green, Color.FromArgb(48, 185, 82), hover * 0.35f), t);
-            Ui.FillRound(g, track, rad, trackColor);
+            Pill(g, track, trackColor);
 
-            float knob = Math.Max(6f, track.Height - 5f);
-            float x = track.X + 2.5f + Math.Max(0f, track.Width - knob - 5f) * t;
-            RectangleF kr = new RectangleF(x, track.Y + (track.Height - knob) / 2f, knob, knob);
-            // 轻微投影：整体缩在钮内，不会在轨道外面留白边
-            using (SolidBrush sh = new SolidBrush(Color.FromArgb(30, 0, 0, 0)))
-                g.FillEllipse(sh, kr.X + 0.8f, kr.Y + 1.2f, kr.Width - 1.6f, kr.Height - 1.6f);
-            using (SolidBrush wb = new SolidBrush(Color.White))
-                g.FillEllipse(wb, kr);
+            float knobH = Math.Max(8f, track.Height - 3f);        // 桌面 1:1 缩放下要留出看得见的一线底色
+            float knobW = Math.Max(knobH * 1.3f, track.Width * 0.56f);
+            float padX = Math.Max(1.5f, track.Width * 0.04f);     // 滑块与轨道两端之间那道细边
+            if (knobW > track.Width - padX * 2f) knobW = track.Width - padX * 2f;
+            float xOff = padX;
+            float xOn = track.Width - padX - knobW;
+            float x = xOff + (xOn - xOff) * t;
+            RectangleF kr = new RectangleF(x, track.Y + (track.Height - knobH) / 2f, knobW, knobH);
+            // 滑块同样是有阴影的胶囊：先落一层极淡的投影，再压白色本体
+            Pill(g, new RectangleF(kr.X, kr.Y + 0.9f, kr.Width, kr.Height), Color.FromArgb(24, 0, 0, 0));
+            Pill(g, kr, Color.White);
+        }
+
+        /// <summary>真·胶囊：两端是半径 = 高度/2 的圆弧，不是超椭圆圆角</summary>
+        static void Pill(Graphics g, RectangleF r, Color c)
+        {
+            float d = Math.Min(r.Height, r.Width);
+            if (d < 1f) return;
+            using (GraphicsPath p = new GraphicsPath())
+            {
+                p.AddArc(r.X, r.Y, d, d, 90, 180);
+                p.AddArc(r.Right - d, r.Y, d, d, 270, 180);
+                p.CloseFigure();
+                using (SolidBrush b = new SolidBrush(c)) g.FillPath(b, p);
+            }
         }
     }
 
