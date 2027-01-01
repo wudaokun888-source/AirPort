@@ -4720,6 +4720,40 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         return box
     }
 
+    /** 会员权益清单：和设置页那张卡同一套口径，这里把每一项摊开，避免两处说法不一致 */
+    private fun perkCard(): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.addView(tv("会员权益", 13, TXT, true))
+        val items = arrayOf(
+            "获取节点不限次数（免费版每天 2 次）",
+            "代理不限时长（免费版每天累计 30 分钟）",
+            "悬浮窗实时网速 · 桌面小条常驻",
+            "手机订阅导出 · 节点可导入其他客户端",
+            "历史节点全部保留，不受上限清理影响"
+        )
+        for (t in items) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            val ok = tv("✓", 12, GREEN, true)
+            ok.includeFontPadding = false
+            row.addView(ok, LinearLayout.LayoutParams(dp(16f), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val tx = tv(t, 12, TXT)
+            tx.setLineSpacing(dp(2f).toFloat(), 1f)
+            row.addView(tx, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val rl = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            rl.topMargin = dp(9f)
+            col.addView(row, rl)
+        }
+        val foot = tv("到期后自动回到免费版，已获取的节点照常可用；换机用同一设备码找作者迁移，不用重新买。", 11, SUB)
+        foot.setLineSpacing(dp(3f).toFloat(), 1f)
+        val fl = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        fl.topMargin = dp(12f)
+        col.addView(foot, fl)
+        return card(col, 16f)
+    }
+
     /** 会员状态一行话：终身写「永久有效」，年会员写到期日与剩余天数。 */
     private fun proStatusLine(): String {
         val until = Prefs.proUntil(this)
@@ -4778,6 +4812,9 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         pressable(codeRow)
         box.addView(codeRow)
         col.addView(box)
+
+        // ② 会员权益清单：买了到底多什么，一次讲清，不用再去设置页翻
+        col.addView(gap(perkCard(), 14f))
 
         col.addView(gap(tv(if (pro) "续费套餐" else "选择套餐", 13, TXT, true), 22f))
 
