@@ -153,11 +153,11 @@ namespace AirPort
             int w = ClientSize.Width - pad * 2;
             using (SolidBrush b = new SolidBrush(Color.White)) g.FillRectangle(b, ClientRectangle);
 
-            using (Font ft = Ui.F(12f, true))
+            Font ft = Ui.F(12f, true);
             using (SolidBrush sb = new SolidBrush(Ui.Txt))
                 g.DrawString(Guide.Title, ft, sb, pad, pad - Ui.Z(4));
 
-            using (Font fs = Ui.F(8.6f, false))
+            Font fs = Ui.F(8.6f, false);
             using (SolidBrush sb = new SolidBrush(Ui.Sub))
                 g.DrawString(Guide.Sub, fs, sb, pad + 1, pad + Ui.Z(28));
 
@@ -172,7 +172,7 @@ namespace AirPort
             {
                 using (SolidBrush fb = new SolidBrush(Ui.Green))
                     g.FillEllipse(fb, pad, y, badge, badge);
-                using (Font fn = Ui.F(8.4f, true))
+                Font fn = Ui.F(8.4f, true);
                 using (SolidBrush nb = new SolidBrush(Color.White))
                 {
                     string n = (Array.IndexOf(Guide.Steps, s) + 1).ToString();
@@ -180,12 +180,12 @@ namespace AirPort
                     g.DrawString(n, fn, nb, pad + (badge - nz.Width) / 2f, y + (badge - nz.Height) / 2f + Ui.Z(1));
                 }
 
-                using (Font fti = Ui.F(9.6f, true))
+                Font fti = Ui.F(9.6f, true);
                 using (SolidBrush tb = new SolidBrush(Ui.Txt))
                     g.DrawString(s[0], fti, tb, textX, y - Ui.Z(2));
 
                 int descTop = y + Ui.Z(22);
-                using (Font fd = Ui.F(8.8f, false))
+                Font fd = Ui.F(8.8f, false);
                 using (SolidBrush db = new SolidBrush(Ui.Sub))
                 {
                     Size need = TextRenderer.MeasureText(g, s[1], fd, new Size(textW, int.MaxValue), TextFormatFlags.WordBreak);
@@ -194,7 +194,7 @@ namespace AirPort
                 }
             }
 
-            using (Font ff = Ui.F(8.4f, false))
+            Font ff = Ui.F(8.4f, false);
             using (SolidBrush fb2 = new SolidBrush(Ui.Sub))
             {
                 Size need = TextRenderer.MeasureText(g, Guide.Foot, ff, new Size(w, int.MaxValue), TextFormatFlags.WordBreak);
