@@ -80,6 +80,7 @@ namespace AirPort
             if (k < 0.65f) k = 0.65f;
             if (k > 2.5f) k = 2.5f;
             K = k;
+            ResetFontCache();   // 缩放开度变了，缓存里的字号全部作废
         }
 
         /// <summary>按设置项的百分比重算缩放（必须在主窗口创建之前调用）</summary>
@@ -87,6 +88,20 @@ namespace AirPort
         {
             if (pct >= 70 && pct <= 150) UserScalePct = pct;
             InitScale();
+        }
+
+        // 字体缓存：F() 会被 OnPaint 每帧调用（进度环 16ms 重绘一次），
+        // 原来每次 new Font 都会新建一个 GDI 句柄且从不释放，句柄数攒到 1 万就抛
+        // GDI+ 的 OutOfMemoryException（崩溃栈落在 DrawArc 里），所以这里必须复用。
+        static readonly Dictionary<int, Font> fontCache = new Dictionary<int, Font>();
+
+        public static void ResetFontCache()
+        {
+            lock (fontCache)
+            {
+                foreach (Font f in fontCache.Values) { try { f.Dispose(); } catch { } }
+                fontCache.Clear();
+            }
         }
 
         public static Font F(float size, bool bold)
@@ -97,7 +112,16 @@ namespace AirPort
             // 字号一律按「像素」算：Point 单位会跟着屏幕 DPI 一起放大（125% 下字胖 25%），
             // 而卡片、行高只按 K 缩，两边比例一错，字就会互相压住、被卡片裁掉。
             // 1.3333 = 96/72，等价于把原来的 pt 换算成 96 DPI 下的像素，所以 100% 屏上观感和以前完全一致。
-            return new Font(FontCN, size * K * 1.3333f, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+            float px = size * K * 1.3333f;
+            int key = (int)Math.Round(px * 100f) * 2 + (bold ? 1 : 0);
+            lock (fontCache)
+            {
+                Font cached;
+                if (fontCache.TryGetValue(key, out cached)) return cached;
+                Font f = new Font(FontCN, px, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+                fontCache[key] = f;
+                return f;
+            }
         }
 
         // Apple 的圆角是「连续曲率」（squircle），不是四分之一圆。
@@ -447,8 +471,8 @@ namespace AirPort
             using (SolidBrush dot = new SolidBrush(accent))
                 g.FillEllipse(dot, 11f, box.Y + box.Height / 2f - 3.2f, 6.4f, 6.4f);
             using (SolidBrush tb = new SolidBrush(accent))
-            using (Font f = Ui.F(9f, true))
             {
+                Font f = Ui.F(9f, true);
                 StringFormat sf = new StringFormat();
                 sf.LineAlignment = StringAlignment.Center;
                 g.DrawString(text, f, tb, new RectangleF(24f, box.Y, Width - 30f, box.Height), sf);
@@ -670,20 +694,37 @@ namespace AirPort
             return Color.Transparent;
         }
 
+        // 保底：绘制异常不允许把整个程序带崩（GDI+ 句柄吃紧时 DrawArc 会抛 OutOfMemoryException，
+        // 以前会一路冒到界面线程兜底，弹「程序遇到异常已中止」）
         protected override void OnPaint(PaintEventArgs e)
+        {
+            try { PaintCore(e); }
+            catch (Exception ex) { try { Core.Log("胶囊按钮绘制失败：" + ex.Message); } catch { } }
+        }
+
+        // 父容器重绘的防重入标记：每个子控件都请父容器重画一遍，父容器若也在自绘子控件，
+        // 会形成「子→父→子」的递归放大，句柄和 CPU 都会被打爆
+        [ThreadStatic] static bool inParentPaint;
+
+        void PaintCore(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
             // 圆角外侧不猜颜色：直接请父容器把这一块重画一遍（卡片是自绘的白色，BackColor 可能是页面灰，
             // 只按 BackColor 铺底就会在四个角露出生硬的灰块）
-            if (Parent != null)
+            if (Parent != null && !inParentPaint)
             {
                 System.Drawing.Drawing2D.GraphicsState st = g.Save();
                 g.TranslateTransform(-Left, -Top);
                 Rectangle pr = new Rectangle(Left, Top, Width, Height);
                 PaintEventArgs pe = new PaintEventArgs(g, pr);
-                InvokePaintBackground(Parent, pe);
-                InvokePaint(Parent, pe);
+                inParentPaint = true;
+                try
+                {
+                    InvokePaintBackground(Parent, pe);
+                    InvokePaint(Parent, pe);
+                }
+                finally { inParentPaint = false; }
                 g.Restore(st);
             }
             else
@@ -1263,7 +1304,7 @@ namespace AirPort
         void DrawPct(Graphics g, float filled)
         {
             if (string.IsNullOrEmpty(PctText) || Height < 14) return;
-            using (Font f = Ui.F(9f, true))
+            Font f = Ui.F(9f, true);
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
