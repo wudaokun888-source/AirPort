@@ -1,4 +1,4 @@
-# 编译 AirPort（Windows，无需 Visual Studio）
+﻿# 编译 AirPort（Windows，无需 Visual Studio）
 # 内核 mihomo.exe.gz 作为资源编译进 exe，运行时解压到 %LOCALAPPDATA%\AirPort\core\mihomo.exe
 param([switch]$Lite)
 $ErrorActionPreference = 'Stop'
@@ -15,7 +15,7 @@ $src = @('Core.cs','Ui.cs','Glass.cs','Settings.cs','Home.cs','Clash.cs','SubSer
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver='1.89.15'
+$ver='1.90.22'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
@@ -111,6 +111,9 @@ for ($i = 0; $i -le $sb.Length - $mark.Length - $slotA.Length; $i++) {
 }
 if ($seed -ge 0) { throw "完整性签名未落盘：槽位（偏移 $seed）仍是占位符，这个包会让会员被判定为篡改" }
 Write-Host "签名落盘校验通过"
+
+
+
 
 
 
