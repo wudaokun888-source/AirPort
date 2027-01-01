@@ -347,14 +347,14 @@ namespace AirPort
             using (SolidBrush b = new SolidBrush(Ui.Bg)) g.FillRectangle(b, ClientRectangle);
 
             int pad = Ui.Z(18);
-            using (Font ft = Ui.F(13f, true))
+            Font ft = Ui.F(13f, true);
             using (SolidBrush sb = new SolidBrush(Ui.Txt))
                 g.DrawString("检查更新", ft, sb, pad, Ui.Z(10));
-            using (Font fs = Ui.F(9.5f, false))
+            Font fs = Ui.F(9.5f, false);
             using (SolidBrush sb = new SolidBrush(Ui.Sub2))
                 g.DrawString("版本检查与安装 · 下载后自动替换并重启", fs, sb, pad, Ui.Z(38));
 
-            using (Font fc = Ui.F(11f, false))
+            Font fc = Ui.F(11f, false);
             using (SolidBrush sb = new SolidBrush(Ui.Sub))
             using (StringFormat sf = new StringFormat())
             {
@@ -374,7 +374,7 @@ namespace AirPort
                 int pw = (int)(progRect.Width * (Math.Max(0, Math.Min(100, percent)) / 100f));
                 if (pw > Ui.Z(4)) Ui.FillRound(g, new Rectangle(progRect.X, progRect.Y, pw, progRect.Height), Ui.Z(4), Ui.Accent);
                 string line = Math.Max(0, percent) + "%" + (tip.Length > 0 ? "　" + tip : "");
-                using (Font f = Ui.F(9.5f, false))
+                Font f = Ui.F(9.5f, false);
                 using (SolidBrush sb = new SolidBrush(Ui.Sub))
                 using (StringFormat sf = new StringFormat())
                 {
