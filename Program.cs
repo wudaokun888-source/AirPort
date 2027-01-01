@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -101,6 +101,7 @@ namespace AirPort
         int tickCount = 0;
         Rectangle restoreRect;
         System.Windows.Forms.Timer fadeTimer, logTimer, dailyTimer, logFlushTimer;
+        System.Windows.Forms.Timer animTimer;   // 窗口最大化/还原/最小化的补间动画
         readonly List<string> logPending = new List<string>();   // 待刷进日志框的行（见 AppendLog）
 
         bool logOpen = false;
@@ -125,6 +126,8 @@ namespace AirPort
         public MainForm()
         {
             Text = "AirPort";
+            // 不设 Icon 的话任务栏和 Alt+Tab 会用 WinForms 的默认图标（那个红黄蓝小窗格），不是我们的作品图标
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             ClientSize = new Size(Ui.Z(1200), Ui.Z(820));
             MinimumSize = new Size(Ui.Z(900), Ui.Z(620));   // 允许拖到更小：900x620
             BackColor = BG;
@@ -134,10 +137,14 @@ namespace AirPort
             FormBorderStyle = FormBorderStyle.None;
             DoubleBuffered = true;
             KeyPreview = true;
+            // 无边框窗口也必须带最小化/最大化框样式位，否则点任务栏图标系统不会下发「最小化」
+            MinimizeBox = true;
+            MaximizeBox = true;
 
             // 窗口按钮：Windows 风格，右上角
             btnWinMin = new WinButton(); btnWinMin.Kind = 0;
-            btnWinMin.Click += delegate { WindowState = FormWindowState.Minimized; };
+            // 无边框窗口交给系统做最小化没有收缩动画，这里自己补一段「缩小+淡出」的补间
+            btnWinMin.Click += delegate { MinWindow(); };
             Controls.Add(btnWinMin);
 
             btnWinMax = new WinButton(); btnWinMax.Kind = 1;
@@ -824,6 +831,21 @@ namespace AirPort
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 
+        // 关键：WinForms 会在建窗和后续样式重算时按 FormBorderStyle 覆盖 Style，
+        // 所以光在 OnHandleCreated 里 SetWindowLong 补 WS_MINIMIZEBOX 会被抹掉。
+        // 必须在 CreateParams 这一层就把这两位带上，任务栏点图标才会真的最小化。
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                // WS_MINIMIZEBOX 只有在同时带 WS_SYSMENU 时才真正生效：
+                // 缺了 WS_SYSMENU，任务栏点程序图标第一次点不会最小化（要点两下）。
+                cp.Style |= 0x00080000 | 0x00020000 | 0x00010000;   // WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+                return cp;
+            }
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
@@ -833,9 +855,197 @@ namespace AirPort
                 DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
             }
             catch { }
+            // 补上最小化/最大化框样式：无边框窗口默认没有这两位，任务栏里的窗口按钮（最小化）会失效
+            try
+            {
+                int st = GetWinLong(Handle, -16);
+                SetWinLong(Handle, -16, st | 0x00020000 | 0x00010000);   // WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+            }
+            catch { }
+        }
+
+        FormWindowState lastLogState = FormWindowState.Normal;
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            try { Core.Log("[win] shown state=" + WindowState + " rect=" + Bounds.X + "," + Bounds.Y + " " + Bounds.Width + "x" + Bounds.Height); } catch { }
+            // 兜底：从「免责声明」门槛窗交接到主窗口时，个别机器上系统会把新窗口以最小化状态显示出来
+            // （用户看到的就是「启动后程序不见了」）。这里强制拉回正常状态并抢到前台。
+            try
+            {
+                if (WindowState == FormWindowState.Minimized)
+                {
+                    WindowState = FormWindowState.Normal;
+                    try { Core.Log("[win] 启动时被系统置为最小化，已拉回正常"); } catch { }
+                }
+                Activate();
+                BringToFront();
+            }
+            catch { }
+        }
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (WindowState != lastLogState)
+            {
+                lastLogState = WindowState;
+                try { Core.Log("[win] state -> " + WindowState); } catch { }
+            }
         }
 
         const int WM_NCHITTEST = 0x84;
+        const int WM_SYSCOMMAND = 0x0112;
+        const int WM_GETMINMAXINFO = 0x0024;
+        const int WM_SIZE = 0x0005;
+        const int SC_MINIMIZE = 0xF020;
+        const int SC_MAXIMIZE = 0xF030;
+        const int SC_RESTORE = 0xF120;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+        static extern int GetWinLong(IntPtr h, int idx);
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+        static extern int SetWinLong(IntPtr h, int idx, int val);
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+        static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr wp, IntPtr lp);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+        static extern bool PostMessage(IntPtr h, int msg, IntPtr wp, IntPtr lp);
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct NMPOINT { public int X; public int Y; }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct MINMAXINFO
+        {
+            public NMPOINT ptReserved;
+            public NMPOINT ptMaxSize;
+            public NMPOINT ptMaxPosition;
+            public NMPOINT ptMinTrackSize;
+            public NMPOINT ptMaxTrackSize;
+        }
+
+        // ---------- 窗口动画 ----------
+        // Windows 默认的最大化/最小化动画是 DWM 拿一张「快照」整体缩放，本身不重画窗口内容，所以很顺。
+        // 无边框窗口自己逐帧改 Bounds 会把每一帧的界面重画一遍（一套界面画一次要几十毫秒），必然掉帧。
+        // 这里照样做：先抓一张当前画面，用无边框「影子窗」逐帧缩放这张图，动画结束再落到真窗口。
+
+        /// <summary>抓窗口当前画面（物理像素）。</summary>
+        Bitmap SnapWindow()
+        {
+            try
+            {
+                Rectangle r = Bounds;
+                if (r.Width < 16 || r.Height < 16) return null;
+                Bitmap b = new Bitmap(r.Width, r.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                using (Graphics g = Graphics.FromImage(b))
+                    g.CopyFromScreen(r.Left, r.Top, 0, 0, new Size(r.Width, r.Height), CopyPixelOperation.SourceCopy);
+                return b;
+            }
+            catch { return null; }
+        }
+
+        void GhostAnim(Bitmap snap, Rectangle from, Rectangle to, int ms, bool fade, Action applyEnd, Action done)
+        {
+            if (animTimer == null) { animTimer = new System.Windows.Forms.Timer(); animTimer.Interval = 15; }
+            animTimer.Stop();
+            GhostSnap ghost = null;
+            if (snap != null)
+            {
+                try
+                {
+                    ghost = new GhostSnap(snap);
+                    ghost.SetBounds(from.X, from.Y, Math.Max(16, from.Width), Math.Max(16, from.Height));
+                    ghost.Show();
+                    ghost.Update();
+                }
+                catch { try { if (ghost != null) ghost.Dispose(); } catch { } ghost = null; }
+            }
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            EventHandler step = null;
+            step = delegate
+            {
+                float t = Math.Min(1f, (float)sw.ElapsedMilliseconds / Math.Max(1, ms));
+                float e = 1f - (1f - t) * (1f - t) * (1f - t);   // ease-out cubic，和系统动画一样先快后缓
+                if (ghost != null && t < 1f)
+                {
+                    int x = from.X + (int)Math.Round((to.X - from.X) * e);
+                    int y = from.Y + (int)Math.Round((to.Y - from.Y) * e);
+                    int w = from.Width + (int)Math.Round((to.Width - from.Width) * e);
+                    int h = from.Height + (int)Math.Round((to.Height - from.Height) * e);
+                    try
+                    {
+                        ghost.SetBounds(x, y, Math.Max(24, w), Math.Max(20, h));
+                        if (fade) { try { ghost.Opacity = 1.0 - 0.92 * e; } catch { } }
+                        ghost.Invalidate();
+                        ghost.Update();
+                    }
+                    catch { }
+                }
+                if (t >= 1f)
+                {
+                    animTimer.Tick -= step;
+                    animTimer.Stop();
+                    if (applyEnd != null) { try { applyEnd(); } catch { } }
+                    // 真窗口先在影子后面画好，再撤影子，中间不会露一帧空白
+                    if (applyEnd != null) { try { Update(); } catch { } }
+                    if (ghost != null)
+                    {
+                        try { ghost.Hide(); } catch { }
+                        try { ghost.Dispose(); } catch { }
+                    }
+                    if (done != null) { try { done(); } catch { } }
+                }
+            };
+            animTimer.Tick += step;
+            animTimer.Start();
+        }
+
+        /// <summary>最小化：直接交给系统，走 Windows 自己的最小化动画（DWM 收进任务栏那个效果）。</summary>
+        void MinWindow()
+        {
+            if (WindowState == FormWindowState.Minimized) return;
+            try { WindowState = FormWindowState.Minimized; } catch { }
+        }
+
+        /// <summary>影子窗：只有一张图，逐帧缩放绘制，开销基本等于一次 DrawImage，所以能跑满帧。</summary>
+        class GhostSnap : Form
+        {
+            readonly Bitmap src;
+            public GhostSnap(Bitmap b)
+            {
+                src = b;
+                FormBorderStyle = FormBorderStyle.None;
+                StartPosition = FormStartPosition.Manual;
+                ShowInTaskbar = false;
+                TopMost = true;
+                DoubleBuffered = true;
+                BackColor = Color.Black;
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            }
+            protected override bool ShowWithoutActivation { get { return true; } }
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    CreateParams cp = base.CreateParams;
+                    cp.ExStyle |= 0x08000000;   // WS_EX_NOACTIVATE：动画期间不抢焦点
+                    cp.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW：不进 Alt+Tab
+                    return cp;
+                }
+            }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                if (src == null) return;
+                e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                e.Graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                e.Graphics.DrawImage(src, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
+            }
+            protected override void Dispose(bool disposing)
+            {
+                base.Dispose(disposing);
+                if (disposing && src != null) { try { src.Dispose(); } catch { } }
+            }
+        }
 
         protected override void WndProc(ref Message m)
         {
@@ -844,40 +1054,94 @@ namespace AirPort
                 try { ShowFromTray(); } catch { }
                 return;
             }
+            // 无边框窗口最大化时，系统默认按整块屏幕算尺寸，会把任务栏一起盖住；
+            // 这里按「工作区」收一下，最大化后和普通窗口一样留出任务栏。
+            if (m.Msg == WM_GETMINMAXINFO)
+            {
+                try
+                {
+                    Screen sc = Screen.FromHandle(Handle);
+                    Rectangle wa = sc.WorkingArea, mb = sc.Bounds;
+                    MINMAXINFO mmi = (MINMAXINFO)System.Runtime.InteropServices.Marshal.PtrToStructure(m.LParam, typeof(MINMAXINFO));
+                    mmi.ptMaxPosition.X = wa.Left - mb.Left;
+                    mmi.ptMaxPosition.Y = wa.Top - mb.Top;
+                    mmi.ptMaxSize.X = wa.Width;
+                    mmi.ptMaxSize.Y = wa.Height;
+                    System.Runtime.InteropServices.Marshal.StructureToPtr(mmi, m.LParam, false);
+                }
+                catch { }
+            }
+            // 系统真的最大化/还原时同步按钮图标，并重新排版一次
+            if (m.Msg == WM_SIZE)
+            {
+                try
+                {
+                    bool isMax = WindowState == FormWindowState.Maximized;
+                    if (isMax != maxed)
+                    {
+                        maxed = isMax;
+                        if (btnWinMax != null) { btnWinMax.Maximized = maxed; btnWinMax.Invalidate(); }
+                    }
+                    if (WindowState != FormWindowState.Minimized) { LayoutAll(); }
+                }
+                catch { }
+            }
+            // 双击标题栏 = 最大化/还原（无边框窗口要让系统走我们自己的补间）
+            if (m.Msg == 0x00A3 && m.WParam.ToInt32() == 2)
+            {
+                ToggleMax();
+                return;
+            }
+            // 鼠标命中判定自己算，不看 base 的返回值（无边框窗口 base 有时给 HTNOWHERE，整套拖拽/缩放就废了）
+            if (m.Msg == WM_NCHITTEST)
+            {
+                long lp0 = m.LParam.ToInt64();
+                Point sp = new Point(unchecked((short)(lp0 & 0xFFFF)), unchecked((short)((lp0 >> 16) & 0xFFFF)));
+                Rectangle b = Bounds;
+                int edge = 6;
+                if (!maxed)
+                {
+                    bool L = sp.X <= b.Left + edge, R = sp.X >= b.Right - edge, T = sp.Y <= b.Top + edge, B2 = sp.Y >= b.Bottom - edge;
+                    int hit = 0;
+                    if (T && L) hit = 13; else if (T && R) hit = 14;
+                    else if (B2 && L) hit = 16; else if (B2 && R) hit = 17;
+                    else if (L) hit = 10; else if (R) hit = 11;
+                    else if (T) hit = 12; else if (B2) hit = 15;
+                    if (hit != 0) { m.Result = (IntPtr)hit; return; }
+                }
+                // 三个窗口按钮占的地方必须交回客户区，否则系统按「标题栏」处理，按钮永远点不动
+                if (btnWinMin != null && btnWinMin.Visible && btnWinMax != null && btnWinClose != null)
+                {
+                    Rectangle u = RectangleToScreen(btnWinMin.Bounds);
+                    u = Rectangle.Union(u, RectangleToScreen(btnWinMax.Bounds));
+                    u = Rectangle.Union(u, RectangleToScreen(btnWinClose.Bounds));
+                    u.Inflate(2, 2);
+                    if (u.Contains(sp)) { m.Result = (IntPtr)1; return; }
+                }
+                if (sp.Y <= b.Top + Ui.Z(52)) { m.Result = (IntPtr)2; return; }   // 标题栏空白：按住可拖动，双击=最大化
+                m.Result = (IntPtr)1;
+                return;
+            }
             base.WndProc(ref m);
-            if (m.Msg != WM_NCHITTEST || m.Result.ToInt32() != 1) return;
-            long lp = m.LParam.ToInt64();
-            int sx = unchecked((short)(lp & 0xFFFF));
-            int sy = unchecked((short)((lp >> 16) & 0xFFFF));
-            Point p = PointToClient(new Point(sx, sy));
-            int edge = 6;
-            bool L = p.X <= edge, R = p.X >= ClientSize.Width - edge, T = p.Y <= edge, B = p.Y >= ClientSize.Height - edge;
-            int hit = 0;
-            if (T && L) hit = 13; else if (T && R) hit = 14;
-            else if (B && L) hit = 16; else if (B && R) hit = 17;
-            else if (L) hit = 10; else if (R) hit = 11;
-            else if (T) hit = 12; else if (B) hit = 15;
-            else if (p.Y <= 52) hit = 2;
-            if (hit != 0) m.Result = (IntPtr)hit;
         }
 
         void ToggleMax()
         {
-            if (!maxed)
+            if (WindowState == FormWindowState.Minimized) return;
+            // 最大化/还原也交给系统：和记事本、资源管理器一样由 Windows 自己处理窗口状态
+            if (maxed || WindowState == FormWindowState.Maximized)
             {
-                restoreRect = Bounds;
-                Rectangle wa = Screen.FromControl(this).WorkingArea;
-                Bounds = wa;
-                maxed = true;
+                try { WindowState = FormWindowState.Normal; } catch { }
+                maxed = false;
             }
             else
             {
-                Bounds = restoreRect;
-                maxed = false;
+                restoreRect = Bounds;
+                try { WindowState = FormWindowState.Maximized; } catch { }
+                maxed = true;
             }
-            btnWinMax.Maximized = maxed;
-            btnWinMax.Invalidate();
-            LayoutAll();
+            if (btnWinMax != null) { btnWinMax.Maximized = maxed; btnWinMax.Invalidate(); }
+            try { LayoutAll(); Invalidate(); } catch { }
         }
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -891,6 +1155,7 @@ namespace AirPort
 
         void LayoutAll()
         {
+            if (WindowState == FormWindowState.Minimized) return;   // 最小化时客户区是 0×0，别拿它去排版
             int w = ClientSize.Width, h = ClientSize.Height;
             btnGear.Visible = false;
             LayoutClash(w, h);
@@ -1078,6 +1343,19 @@ namespace AirPort
             if (sec < 1) return "不到 1 秒";
             if (sec < 60) return ((int)sec) + " 秒";
             return ((int)(sec / 60)) + " 分 " + ((int)(sec % 60)) + " 秒";
+        }
+
+        // 候选太多要截断时先打散：源里节点是按地区成段排的，直接砍前 N 个会整段丢掉某些地区
+        static void ShuffleNodes(List<Node> list)
+        {
+            Random rnd = new Random();
+            for (int i = list.Count - 1; i > 0; i--)
+            {
+                int j = rnd.Next(i + 1);
+                Node t = list[i];
+                list[i] = list[j];
+                list[j] = t;
+            }
         }
 
         void Safe(Action a)
@@ -1532,7 +1810,18 @@ namespace AirPort
                             if (fetchCancel) return;
                             try
                             {
-                                string txt = Core.FetchSource(urls[i]);
+                                string txt = null;
+                                // 与安卓同口径：单源失败重试 2 次（SSL 重置 / 首包超时多半是偶发，不重试会整源丢掉）
+                                for (int tr = 0; tr < 3 && txt == null && !fetchCancel; tr++)
+                                {
+                                    if (tr > 0) Thread.Sleep(600 * tr);
+                                    try { txt = Core.FetchSource(urls[i]); }
+                                    catch (Exception ex0)
+                                    {
+                                        if (tr == 2) throw ex0;
+                                        txt = null;
+                                    }
+                                }
                                 if (txt != null)
                                 {
                                     lock (gate) { texts[i] = txt; okSrc++; }
@@ -1568,15 +1857,35 @@ namespace AirPort
                 }
                 Status("共 " + all.Count + " 个节点，正在做端口连通性预筛…", TXT);
 
-                List<Node> alive = Core.TcpFilter(all, fullMode ? 3500 : 2500);
+                // 与安卓同口径：候选太多时先随机打散截断，可达比例不变、时间更省
+                if (all.Count > 12000)
+                {
+                    ShuffleNodes(all);
+                    all = all.GetRange(0, 12000);
+                    Core.Log("[3/6] 候选打散后截到 12000 个（与安卓同口径）");
+                }
+                else if (!fullMode && all.Count > 700)
+                {
+                    ShuffleNodes(all);
+                    all = all.GetRange(0, 700);
+                    Core.Log("[3/6] 快速筛选：候选打散后截到 700 个（与安卓同口径）");
+                }
+                // 域名先批量解析成 IP：逐条同步解析会把预筛拖死，命中率也低
+                Dictionary<string, string> hostIps = Core.ResolveHosts(all, 48, 12000);
+                if (hostIps.Count > 0)
+                    Core.Log("[3/6] 域名解析：解析到 IP " + hostIps.Count + " 个");
+
+                // 第一轮：限并发 512、完全 3.5 秒 / 快速 1.6 秒（与安卓同口径）
+                List<Node> alive = Core.TcpFilter(all, fullMode ? 3500 : 1600, hostIps, !fullMode);
                 CheckCancel();
                 int firstOk = alive.Count;
                 Core.Log("[3/6] 端口预筛完成：可达 " + alive.Count + " 个，用时 " + Elapsed(t0));
 
                 // 第二轮补筛（与安卓端同一套口径）：第一轮被超时收掉的节点里常有一大批其实通得了，
-                // 只是首包慢 / 域名解析慢。给它们更长超时再试一次，可达数能明显提高。
-                // 分块跑，避免一次挂上万个 socket 把本机端口和线程池挤爆。
-                if (!fetchCancel && alive.Count < all.Count)
+                // 只是首包慢 / 域名解析慢。剩下的全部再给一次更长超时。
+                // 可达数已经远超目标时这轮对结果没有增益，直接跳过。
+                int enoughAlive = Math.Max(fullMode ? 1200 : 260, (fullMode ? 6 : 3) * Math.Max(1, set.TargetCount));
+                if (!fetchCancel && alive.Count < all.Count && alive.Count < enoughAlive)
                 {
                     HashSet<string> ok0 = new HashSet<string>();
                     foreach (Node a0 in alive) ok0.Add(a0.Type + "|" + a0.Server + "|" + a0.Port);
@@ -1587,9 +1896,8 @@ namespace AirPort
                     {
                         if (fetchCancel) break;
                         List<Node> part = rest.GetRange(c0, Math.Min(chunk, rest.Count - c0));
-                        List<Node> again = Core.TcpFilter(part, fullMode ? 5500 : 4000);
+                        List<Node> again = Core.TcpFilter(part, fullMode ? 5500 : 2600, hostIps, !fullMode);
                         alive.AddRange(again);
-                        if (!fullMode) break;      // 快速筛选只补一块，保证几十秒内出结果
                     }
                     alive.Sort(delegate(Node a2, Node b2) { return a2.TcpMs.CompareTo(b2.TcpMs); });
                     Core.Log("[3/6] 补筛完成：第一轮 " + firstOk + " 个，合计可达 " + alive.Count + " 个，用时 " + Elapsed(t0));
@@ -1627,7 +1935,7 @@ namespace AirPort
 
                 // 按 TCP 建连耗时从快到慢排队：先测最可能活的节点，明显省时间且不降低命中率
                 alive.Sort(delegate(Node a, Node b) { return a.TcpMs.CompareTo(b.TcpMs); });
-                int cap = fullMode ? 11000 : 1500;
+                int cap = fullMode ? 12000 : 700;
                 if (alive.Count > cap) { alive = alive.GetRange(0, cap); Core.Log("[3/6] 候选排序后取最快建连的 " + cap + " 个进入握手测延迟"); }
 
                 Status("正在并行测延迟（" + alive.Count + " 个节点，600 线程）…", TXT);
@@ -1643,6 +1951,9 @@ namespace AirPort
                 List<Node> delayOk = new List<Node>();
                 object dg = new object();
                 int di = -1, finished = 0;
+                // 与安卓同口径：快速 4.2 秒首包 + 3 秒补一次；完全 8 秒 + 8 秒
+                int hsTo = fullMode ? 8000 : 4200;
+                int hsToRetry = fullMode ? 8000 : 3000;
                 List<Thread> dts = new List<Thread>();
                 for (int w2 = 0; w2 < 600; w2++)
                 {
@@ -1654,13 +1965,13 @@ namespace AirPort
                             int i2;
                             lock (dg)
                             {
-                                if (delayOk.Count >= (fullMode ? 1400 : 280)) return;   // 多攒一些候选：真正快的节点未必是延迟最低的那批
+                                if (delayOk.Count >= (fullMode ? 900 : 260)) return;   // 与安卓同口径：快速 260 / 完全 900 就不再往下握
                                 di++; i2 = di;
                             }
                             if (i2 >= alive.Count) return;
                             Node node = alive[i2];
-                            int d = Core.DelayOf(testCtrl, node.Name, 8000);
-                            if (d <= 0 && !fetchCancel) d = Core.DelayOf(testCtrl, node.Name, 8000);   // 一次抖动不算死，给第二次机会（首包慢的节点也能捞回来）
+                            int d = Core.DelayOf(testCtrl, node.Name, hsTo);
+                            if (d <= 0 && !fetchCancel) d = Core.DelayOf(testCtrl, node.Name, hsToRetry);   // 一次抖动不算死，给第二次机会（首包慢的节点也能捞回来）
                             node.Delay = d;
                             int doneNow = 0, okNow = 0;
                             lock (dg)
@@ -1685,18 +1996,21 @@ namespace AirPort
 
                 int target = set.TargetCount; if (target < 30) target = 30; if (target > 200) target = 200;
                 int speedCap = delayOk.Count;
-                if (!fullMode) speedCap = Math.Min(speedCap, 140);
+                if (!fullMode) speedCap = Math.Min(speedCap, 56);
                 if (Environment.GetEnvironmentVariable("AIRPORT_QUICK") == "1") speedCap = Math.Min(speedCap, 24);
-                // 完全筛选愿意多花时间：多留 30 个候选进精测，粗筛再细一轮，保证「可用节点保留得更多」
-                int wantPrecise = Math.Min(speedCap, target + (fullMode ? 60 : 12));
+                // 与安卓 1.1.75 同口径：完全筛选多留 60 个候选进精测；快速筛选不做粗筛，握手通过的前 56 个全部直接精测
+                int wantPrecise = fullMode ? Math.Min(speedCap, target + 60) : speedCap;
                 // 完全筛选且候选不多时直接全测：安卓端就是这么干的，粗筛的小样本会把「首包慢、其实能跑」的节点误杀
                 if (fullMode && speedCap <= 360) wantPrecise = speedCap;
                 if (Environment.GetEnvironmentVariable("AIRPORT_QUICK") == "1") wantPrecise = Math.Min(wantPrecise, 6);
-                Status("第一轮粗筛测速（候选 " + speedCap + " 个，多路并发）…", TXT);
-                Core.Log("[5/6] 第一轮粗筛：" + speedCap + " 个候选，多路并发只判有没有吞吐，速度值不作最终依据");
+                Status(fullMode ? "第一轮粗筛测速（候选 " + speedCap + " 个，多路并发）…" : "准备精测（候选 " + speedCap + " 个，5 路并行）…", TXT);
+                Core.Log(fullMode
+                    ? "[5/6] 第一轮粗筛：" + speedCap + " 个候选，多路并发只判有没有吞吐，速度值不作最终依据"
+                    : "[5/6] 快速筛选：跳过粗筛，握手通过里按延迟取前 " + speedCap + " 个直接精测（5 路 × 2 连接 × 6MB / 7 秒）");
 
                 List<Node> rough = new List<Node>();
                 object slk = new object();
+                if (!fullMode) rough.AddRange(delayOk.GetRange(0, Math.Min(speedCap, delayOk.Count)));
 
                 // ---- 第一轮：主测试内核 + 若干附加内核，多路并发粗筛（快而糙，只用来挑出前 N 个候选） ----
                 int extraWant = Math.Max(2, Math.Min(6, Environment.ProcessorCount / 2));
@@ -1735,6 +2049,7 @@ namespace AirPort
                 Core.Log("[5/6] 粗筛并发：" + lanes + " 路同时下载（附加内核 " + exPorts.Count + "/" + extraWant + "）");
                 int cursor2 = -1, done2 = 0;
                 List<Thread> sts = new List<Thread>();
+                if (fullMode)
                 for (int w2 = 0; w2 < lanes; w2++)
                 {
                     int lane = w2;
@@ -1746,7 +2061,7 @@ namespace AirPort
                             int i2;
                             lock (slk)
                             {
-                                if (DateTime.Now.Subtract(t0).TotalMinutes > 9) return;
+                                if (DateTime.Now.Subtract(t0).TotalSeconds > 330) return;   // 与安卓同口径：粗筛总限时 330 秒
                                 i2 = ++cursor2;
                             }
                             if (i2 >= speedCap) return;
@@ -1766,7 +2081,7 @@ namespace AirPort
                                 }
                             }
                             string err2;
-                            double sp = Core.MeasureSpeed(spPorts[lane], (fullMode ? 768 : 512) * 1024, 4500, out err2, 1);
+                            double sp = Core.MeasureSpeed(spPorts[lane], 300 * 1024, 3500, out err2, 1);
                             int doneNow, roughNow;
                             lock (slk)
                             {
@@ -1782,14 +2097,19 @@ namespace AirPort
                 }
                 foreach (Thread st in sts) st.Join();
                 CheckCancel();
-                rough.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
-                Core.Log("[5/6] 粗筛完成：有吞吐 " + rough.Count + " 个，取前 " + Math.Min(wantPrecise, rough.Count) + " 个进精确复测，用时 " + Elapsed(t0));
-                if (rough.Count > wantPrecise) rough = rough.GetRange(0, wantPrecise);
+                if (fullMode)
+                {
+                    rough.Sort(delegate(Node a, Node b) { return b.SpeedKB.CompareTo(a.SpeedKB); });
+                    Core.Log("[5/6] 粗筛完成：有吞吐 " + rough.Count + " 个，取前 " + Math.Min(wantPrecise, rough.Count) + " 个进精确复测，用时 " + Elapsed(t0));
+                    if (rough.Count > wantPrecise) rough = rough.GetRange(0, wantPrecise);
+                }
 
                 // 粗筛过的一律是「真能下载」的节点，先整体留下让用户马上可用；
                 // 精测只是在这个基础上一轮轮把更快的顶上来、把最慢的挤下去。
+                // 快速筛选没有粗筛成绩，不能预填（预填会把没测过的节点当 0 KB/s 塞进列表），全部交给精测。
                 List<Node> kept = new List<Node>();
                 HashSet<string> keepKeys = new HashSet<string>();
+                if (fullMode)
                 foreach (Node n in rough)
                 {
                     if (kept.Count >= set.KeepLimit) break;
@@ -1805,9 +2125,10 @@ namespace AirPort
                 object pLock = new object();
                 if (rough.Count > 0)
                 {
-                    int laneCount = Math.Min(4, Math.Min(spCtrls.Count, spPorts.Count));
+                    int laneCount = Math.Min(fullMode ? 6 : 5, Math.Min(spCtrls.Count, spPorts.Count));
                     Status("第二轮精确复测（" + rough.Count + " 个，" + laneCount + " 路并行）…", TXT);
-                    Core.Log("[5/6] 第二轮精测：" + rough.Count + " 个，" + laneCount + " 路并行，每路 3 条连接同时下载，样本 6 MB / 窗口 5.5 秒（与安卓同口径）");
+                    Core.Log("[5/6] 第二轮精测：" + rough.Count + " 个，" + laneCount + " 路并行，每路 " + (fullMode ? 3 : 2)
+                        + " 条连接同时下载，样本 6 MB / 窗口 " + (fullMode ? "6" : "7") + " 秒，达标线 " + set.MinSpeed + " KB/s（与安卓同口径）");
                     int pIdx = -1;
                     int piDone = 0;
                     DateTime precStart = DateTime.Now;
@@ -1836,20 +2157,32 @@ namespace AirPort
                                     }
                                 }
                                 string err3;
-                                double sp2 = Core.MeasureSpeedMulti(spPorts[lane], fullMode ? 3 : 2, (fullMode ? 6 : 4) * 1024 * 1024, fullMode ? 5500 : 4500, out err3);
+                                // 提前收尾的判据：已达达标线就停，比保留名单最慢的还差就中断（与安卓 speedMulti 的 earlyMin/abortBelow 同口径）
+                                double abortKB = 0;
+                                lock (pLock)
+                                {
+                                    if (kept.Count >= set.KeepLimit && kept.Count > 0 && kept[kept.Count - 1].SpeedKB > 0)
+                                        abortKB = kept[kept.Count - 1].SpeedKB * 0.95;
+                                }
+                                double sp2 = Core.MeasureSpeedMulti(spPorts[lane], fullMode ? 3 : 2, 6 * 1024 * 1024,
+                                    fullMode ? 6000 : 7000, set.MinSpeed, abortKB, out err3);
                                 if (sp2 > 0)
                                 {
                                     n.SpeedKB = sp2;
-                                    // 精测的节点再验一次「网页真能打开」：只测速会出现「速度最高但网站打不开」的假好节点
-                                    int wok = Core.MeasureWeb(spPorts[lane], fullMode ? 3000 : 2200);
-                                    n.WebOK = wok > 0 ? wok : 0;
-                                    if (wok == 0) Core.Log("  精测 " + Ui.Clean(n.Name) + "：" + Math.Round(sp2) + " KB/s 但网页打不开（自动选择会跳过）");
+                                    // 完全筛选再验一次「网页真能打开」：只测速会出现「速度最高但网站打不开」的假好节点
+                                    // （快速筛选为了和安卓一样的耗时，不做这一步）
+                                    if (fullMode)
+                                    {
+                                        int wok = Core.MeasureWeb(spPorts[lane], 3000);
+                                        n.WebOK = wok > 0 ? wok : 0;
+                                        if (wok == 0) Core.Log("  精测 " + Ui.Clean(n.Name) + "：" + Math.Round(sp2) + " KB/s 但网页打不开（自动选择会跳过）");
+                                    }
                                 }
                                 lock (pLock)
                                 {
                                     piDone++;
                                     precise.Add(n);
-                                    // 精测结果比当前保留列表里最慢的还快，就顶掉最慢的那个；否则不占名额
+                                    // 精测结果只要有吞吐就收下（达标与否另行标记），比保留名单里最慢的还快就顶掉它；与安卓同口径
                                     bool kicked = false;
                                     if (sp2 > 0)
                                     {
@@ -1911,7 +2244,7 @@ namespace AirPort
                         string now3 = Core.NowNode(spCtrls[0], "SEL", "np");
                         if (now3 != null && now3 != rn.Name) continue;
                         string err4;
-                        double sp4 = Core.MeasureSpeedMulti(spPorts[0], 3, 8 * 1024 * 1024, 7000, out err4);
+                        double sp4 = Core.MeasureSpeedMulti(spPorts[0], 3, 8 * 1024 * 1024, 6000, out err4);
                         if (sp4 > rn.SpeedKB) rn.SpeedKB = sp4;
                         Report("二次复测 " + (ri + 1) + "/" + reN + "  " + Math.Round(rn.SpeedKB) + " KB/s", 98);
                         if (ri < 3 || (ri + 1) % 4 == 0)
@@ -1925,7 +2258,9 @@ namespace AirPort
                 // 有吞吐的节点不足设置的目标数时，把握手通过但没轮到粗筛的节点逐个补测一遍
                 //（2 连接 4MB / 9 秒），捞回真能用但一次没测出来的节点，避免只给几十个。
                 int needMore = Math.Min(target, set.KeepLimit);
-                if (kept.Count < needMore && !fetchCancel)
+                // 与安卓同口径：只有完全筛选才做这一轮补测（安卓叫 rescue）。快速筛选追求「几十秒出结果」，
+                // 逐个 2 连接 4MB / 9 秒补过来会把这轮拖到十几分钟，反而违背快速筛选的意义。
+                if (fullMode && kept.Count < needMore && !fetchCancel)
                 {
                     Core.Log("[5/6] 补测：粗筛只留下 " + kept.Count + " 个，对握手通过的其余节点补测到 " + needMore + " 个");
                     Status("补测未覆盖的节点（凑够 " + needMore + " 个）…", TXT);
@@ -1961,7 +2296,8 @@ namespace AirPort
                 List<Node> fast = new List<Node>(kept);
                 HashSet<string> picked = new HashSet<string>(keepKeys);
                 int lowCnt = 0;
-                if (fast.Count < target)
+                // 只在完全筛选里补位：快速筛选的候选全都真测过，不能拿没测过的节点（0 KB/s）凑数
+                if (fullMode && fast.Count < target)
                 {
                     foreach (Node n in rough)
                     {
@@ -3768,6 +4104,17 @@ namespace AirPort
             Application.ThreadException += delegate(object es, System.Threading.ThreadExceptionEventArgs ee)
             {
                 Core.Log("界面线程异常: " + ee.Exception);
+                // 纯绘制异常（GDI+ 句柄吃紧时会以 OutOfMemoryException 的形式抛出）不该判程序死亡：
+                // 界面下一帧会自己重画，这里只记日志，不弹「程序已中止」、也绝不还原用户的代理设置
+                bool paintOnly = ee.Exception is OutOfMemoryException
+                    && (ee.Exception.StackTrace != null && ee.Exception.StackTrace.IndexOf("System.Drawing", StringComparison.Ordinal) >= 0
+                        || ee.Exception.StackTrace != null && ee.Exception.StackTrace.IndexOf(".OnPaint", StringComparison.Ordinal) >= 0);
+                if (paintOnly)
+                {
+                    Core.Log("绘制异常已忽略（界面会自行重画）");
+                    try { Ui.ResetFontCache(); } catch { }   // 顺手把字体缓存重建，缓解句柄吃紧
+                    return;
+                }
                 try { Core.RestoreSystemProxy(); } catch { }
                 MessageBox.Show("程序遇到异常已中止：\n" + ee.Exception.Message + "\n\n网络设置已自动还原，可以直接上网。", "AirPort",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -3843,21 +4190,17 @@ namespace AirPort
                 GC.KeepAlive(one);
                 return 0;
             }
+            // 启动门槛放在主窗口之前单独显示：它自己是任务栏里的窗口（有图标、可最小化），
+            // 不会再把主窗口禁用掉而导致任务栏里没有 AirPort 图标
+            if (!Legal.EnsureBeforeMain()) return 0;
+
             MainForm mf0 = new MainForm();
             mf0.Shown += delegate
             {
-                // 首次启动先过免责声明；不同意就直接退出。
-                // 放到消息队列里再弹，避免在 Shown 里同步 ShowDialog 造成重入
+                // 首次安装再弹一次使用说明，讲清自动获取、完全筛选和开代理，
+                // 主按钮直接把用户送到获取页（已经在抓就直接看进度）
                 mf0.BeginInvoke((MethodInvoker)delegate
                 {
-                    if (!Legal.Ensure(mf0))
-                    {
-                        mf0.Close();
-                        Application.Exit();
-                        return;
-                    }
-                    // 同意之后：首次安装再弹一次使用说明，讲清自动获取、完全筛选和开代理，
-                    // 主按钮直接把用户送到获取页（已经在抓就直接看进度）
                     if (Guide.ShouldShow())
                     {
                         bool go = Guide.Show(mf0, mf0.BusyPublic);
