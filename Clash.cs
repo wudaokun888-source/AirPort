@@ -1561,9 +1561,10 @@ namespace AirPort
 
             // 窗口按钮
             int bwid = Z(46), bhei = Z(32);
-            btnWinClose.SetBounds(w - bwid, Z(0), bwid, bhei);
-            btnWinMax.SetBounds(w - bwid * 2, Z(0), bwid, bhei);
-            btnWinMin.SetBounds(w - bwid * 3, Z(0), bwid, bhei);
+            int rx = Z(8);   // 右侧留一条空白：鼠标移到右上角才落在窗口上，才会出现斜向的调整大小箭头
+            btnWinClose.SetBounds(w - bwid - rx, Z(0), bwid, bhei);
+            btnWinMax.SetBounds(w - bwid * 2 - rx, Z(0), bwid, bhei);
+            btnWinMin.SetBounds(w - bwid * 3 - rx, Z(0), bwid, bhei);
             btnWinClose.BringToFront(); btnWinMax.BringToFront(); btnWinMin.BringToFront();
 
             // 侧边导航
