@@ -70,6 +70,26 @@ namespace AirPort
         /// <summary>每次启动都要弹一次同意门槛；不同意就直接退出程序</summary>
         static bool gateShown;
 
+        /// <summary>
+        /// 启动阶段的同意门槛：在创建主窗口之前单独显示。
+        /// 这样它自己就是任务栏里的那个窗口（有图标、能最小化），
+        /// 不会出现「模态窗口把主窗口禁用→主窗口在任务栏的图标整个消失」的问题。
+        /// </summary>
+        public static bool EnsureBeforeMain()
+        {
+            if (gateShown) return true;
+            gateShown = true;
+            using (LegalForm f = new LegalForm(true))
+            {
+                if (f.ShowDialog() == DialogResult.OK)
+                {
+                    Accept();
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public static bool Ensure(IWin32Window owner)
         {
             if (gateShown) return true;
@@ -97,12 +117,15 @@ namespace AirPort
         {
             gate = gateMode;
             FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
+            // 启动门槛独立显示在任务栏里：标题用程序名，任务栏显示的就是「AirPort」
+            ShowInTaskbar = gateMode;
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Color.White;
             DoubleBuffered = true;
             KeyPreview = true;
-            Text = Legal.Title;
+            Text = gateMode ? "AirPort" : Legal.Title;
+            // 任务栏/标题栏要用程序自己的图标，否则显示 WinForms 默认的红黄蓝窗格图标
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             Size = new Size(Ui.Z(gate ? 700 : 660), Ui.Z(gate ? 520 : 560));
 
             pane = new RichTextBox();
@@ -149,6 +172,18 @@ namespace AirPort
             Resize += delegate { SetRoundRegion(); LayoutChildren(); };
             SetRoundRegion();
             LayoutChildren();
+        }
+
+        // 无边框窗口默认没有 WS_MINIMIZEBOX，任务栏里的最小化会失效；这里在建窗阶段就带上
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                // WS_MINIMIZEBOX 必须配 WS_SYSMENU 才生效，否则任务栏点图标要点两下才最小化
+                cp.Style |= 0x00080000 | 0x00020000 | 0x00010000;   // WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+                return cp;
+            }
         }
 
         /// <summary>无边框窗口也要圆角，否则白色方块太硬</summary>
@@ -216,11 +251,11 @@ namespace AirPort
             int pad = Ui.Z(26);
             using (SolidBrush b = new SolidBrush(Color.White)) g.FillRectangle(b, ClientRectangle);
 
-            using (Font ft = Ui.F(12f, true))
+            Font ft = Ui.F(12f, true);
             using (SolidBrush sb = new SolidBrush(Ui.Txt))
                 g.DrawString(Legal.Title, ft, sb, pad, pad - Ui.Z(4));
 
-            using (Font fs = Ui.F(8.6f, false))
+            Font fs = Ui.F(8.6f, false);
             using (SolidBrush sb = new SolidBrush(Ui.Sub))
                 g.DrawString(gate ? "使用前请阅读并同意以下条款" : "Rich · AirPort " + Updater.Version, fs, sb, pad + 1, pad + Ui.Z(28));
 
@@ -256,12 +291,12 @@ namespace AirPort
 
         public void SetText(string t) { text = t == null ? "" : t; Invalidate(); }
 
-        Font Body { get { return Ui.F(9.2f, false); } }
+        Font Body { get { return Ui.F(9.2f, false); } }   // 已由 Ui 缓存复用，调用方不要再 Dispose
 
         int TotalHeight(int w)
         {
-            using (Font f = Body)
-                return TextRenderer.MeasureText(text, f, new Size(Math.Max(40, w), int.MaxValue), TextFormatFlags.WordBreak).Height;
+            Font f = Body;
+            return TextRenderer.MeasureText(text, f, new Size(Math.Max(40, w), int.MaxValue), TextFormatFlags.WordBreak).Height;
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
@@ -278,7 +313,7 @@ namespace AirPort
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
             using (SolidBrush b = new SolidBrush(Color.White)) g.FillRectangle(b, ClientRectangle);
-            using (Font f = Body)
+            Font f = Body;
             using (SolidBrush sb = new SolidBrush(Ui.Txt))
             using (StringFormat sf = new StringFormat())
             {
