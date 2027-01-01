@@ -30,7 +30,7 @@ namespace AirPort
             float s = d / 44f;
             Rectangle r = new Rectangle((Width - d) / 2, (Height - d) / 2, d, d);
             using (SolidBrush b = new SolidBrush(Fill)) g.FillEllipse(b, r);
-            using (Font f = new Font(Ui.FontCN, 15f * s * Ui.K, FontStyle.Bold, GraphicsUnit.Point))
+            using (Font f = new Font(Ui.FontCN, 15f * s * Ui.K * 1.3333f, FontStyle.Bold, GraphicsUnit.Pixel))
             using (SolidBrush b = new SolidBrush(Color.White))
             using (StringFormat sf = new StringFormat())
             {

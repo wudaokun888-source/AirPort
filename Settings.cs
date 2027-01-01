@@ -49,6 +49,8 @@ namespace AirPort
             public int Port = 7897;           // 本地代理端口
             /// <summary>Liquid Glass 透明度档位：0 极致通透 → 4 完全不透（对应 iOS 27 外观里的滑杆）</summary>
             public int GlassLevel = 2;
+            /// <summary>界面缩放百分比：70–150，100 = 按屏幕自适应，改完下次启动生效</summary>
+            public int UIScale = 100;
             public bool DailyFetch = true;    // 每天固定时间自动更新节点
             public int DailyHour = 20;        // 自动更新时刻（0-23）
             // ---- 分流规则 ----
@@ -540,7 +542,9 @@ namespace AirPort
             AddNum(2, "代理端口", "号", 7897, 1, 65535, delegate { return set.Port; }, delegate(int v) { set.Port = v; }, "端口 port 7897");
             foreach (SetRow rp in rows) if (rp.Name == "代理端口") txtPortSet = rp.Txt;   // 底部那条端口输入框要跟这里同步
             AddSw(2, "接管 Windows 系统代理", true, delegate { return set.TakeSystemProxy; }, delegate(bool v) { set.TakeSystemProxy = v; }, "系统代理 注册表 接管");
-            AddSliderNum(2, "Liquid Glass 玻璃透明度", "", 2, 0, 4, delegate { return set.GlassLevel; }, delegate(int v) { set.GlassLevel = v; Glass.Level = v; Glass.RefreshAll(this); }, "外观 玻璃 透明 材质 liquid glass");
+            // Liquid Glass 那套材质已按用户要求撤掉，滑杆一并隐藏（Glass.Flat=true，界面回到旧版实心卡片）
+            // AddSliderNum(2, "Liquid Glass 玻璃透明度", "", 2, 0, 4, delegate { return set.GlassLevel; }, delegate(int v) { set.GlassLevel = v; Glass.Level = v; Glass.RefreshAll(this); }, "外观 玻璃 透明 材质 liquid glass");
+            AddSliderNum(2, "界面缩放", "%", 100, 70, 150, delegate { return set.UIScale; }, delegate(int v) { set.UIScale = v; ShowToast("界面缩放下次启动生效", Ui.Accent); }, "界面 缩放 字体 大小 dpi 分辨率 太大 太小 模糊");
             AddSw(2, "允许局域网共用（手机 / 车机同 Wi-Fi 可用）", false, delegate { return set.AllowLan; }, delegate(bool v) { set.AllowLan = v; }, "局域网 lan 手机 车机 共享");
             swLan = rows[rows.Count - 1].Sw;
             // 第一次打开时自动把用法教程摆到眼前，以后靠右边的「用法教程」按钮随时再看
@@ -575,7 +579,6 @@ namespace AirPort
             }, "局域网 地址 ip 手机 填 教程", lbLanAddr, btnLanCopy, btnLanTut);
             AddSw(2, "允许内核走 IPv6", false, delegate { return set.Ipv6; }, delegate(bool v) { set.Ipv6 = v; }, "ipv6 协议 地址");
             AddSw(2, "开机自动启动 AirPort", false, delegate { return set.AutoStart; }, delegate(bool v) { set.AutoStart = v; }, "自启 开机 启动");
-            AddSw(2, "关闭按钮最小化到托盘", true, delegate { return set.CloseToTray; }, delegate(bool v) { set.CloseToTray = v; }, "关闭 托盘 最小化 退出");
 
             // ================= 3 更新与切换 =================
             AddSw(3, "启动时自动拉取并测速", false, delegate { return set.AutoFetch; }, delegate(bool v) { set.AutoFetch = v; }, "启动 自动 拉取 获取");
@@ -599,6 +602,8 @@ namespace AirPort
             }, "切换 策略 最快 故障转移 failover", btnSMMode1, btnSMMode2, lbSwitchHint);
 
             // ================= 4 高级与诊断 =================
+            // 窗口/托盘行为放这一组（原来挂在「网络与代理」里，和端口、系统代理混在一起不对）
+            AddSw(4, "关闭按钮最小化到托盘", true, delegate { return set.CloseToTray; }, delegate(bool v) { set.CloseToTray = v; }, "关闭 托盘 最小化 退出 窗口");
             // ---- 悬浮速度窗 ----
             AddSw(4, "悬浮速度窗（置顶小窗显示实时速度）", false,
                   delegate { return set.FloatSpeed; }, delegate(bool v) { set.FloatSpeed = v; },
@@ -1034,8 +1039,8 @@ namespace AirPort
                         break;
                     case 1:
                         {
-                            r.Lb.SetBounds(x, y + Z(3), Math.Max(Z(60), cw - resetW - gap - Z(50) - gap), Z(26));
-                            r.Sw.SetBounds(x + cw - resetW - gap - Z(50), y + Z(2), Z(50), Z(22));
+                            r.Lb.SetBounds(x, y + Z(3), Math.Max(Z(60), cw - resetW - gap - Z(46) - gap), Z(26));
+                            r.Sw.SetBounds(x + cw - resetW - gap - Z(46), y + Z(1), Z(46), Z(28));
                             r.Rst.SetBounds(x + cw - resetW, y + Z(2), resetW, Z(26));
                             y += r.H;
                         }
@@ -1640,6 +1645,7 @@ namespace AirPort
                 if (set.FloatOpacity > 100) set.FloatOpacity = 100;
                 if (set.FloatSize < 40) set.FloatSize = 40;
                 if (set.FloatSize > 160) set.FloatSize = 160;
+                if (set.UIScale < 70 || set.UIScale > 150) set.UIScale = 100;
                 if (set.FloatColor == null || set.FloatColor.Length == 0) set.FloatColor = "#FFFFFF";
                 Core.LogLevel = set.LogLevel;
                 Glass.Level = set.GlassLevel < 0 ? 0 : (set.GlassLevel > 4 ? 4 : set.GlassLevel);

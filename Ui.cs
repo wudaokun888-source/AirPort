@@ -30,6 +30,8 @@ namespace AirPort
         // 96 DPI（100%）= 1，144 DPI（150%）= 1.5 …… 字体和所有尺寸一起放大，
         // 高分辨率屏上不再糊成一团或者小得看不清。K=1 时与旧版完全一致。
         public static float K = 1f;
+        // 设置里的「界面缩放」百分比：在自适应基准上再乘一遍，100 = 不动
+        public static int UserScalePct = 100;
 
         public static int Z(float v) { return (int)Math.Round(v * K); }
         public static float Zf(float v) { return v * K; }
@@ -62,9 +64,29 @@ namespace AirPort
                 }
             }
             catch { }
-            if (k < 1f) k = 1f;
+            if (k <= 0f) k = 1f;
+            // 自适应屏幕：设计尺寸 1200×820，屏幕装不下就整体等比缩小（字号、间距一起缩），
+            // 小屏 / 高缩放下不再出现「字大得像放大镜、边缘还被切掉」的情况。
+            try
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                float fitW = (wa.Width - 48f) / (1200f * k);
+                float fitH = (wa.Height * 0.90f) / (820f * k);
+                float fit = Math.Min(fitW, fitH);
+                if (fit < 1f) k *= fit;
+            }
+            catch { }
+            if (UserScalePct >= 70 && UserScalePct <= 150) k *= UserScalePct / 100f;
+            if (k < 0.65f) k = 0.65f;
             if (k > 2.5f) k = 2.5f;
             K = k;
+        }
+
+        /// <summary>按设置项的百分比重算缩放（必须在主窗口创建之前调用）</summary>
+        public static void ApplyUserScale(int pct)
+        {
+            if (pct >= 70 && pct <= 150) UserScalePct = pct;
+            InitScale();
         }
 
         public static Font F(float size, bool bold)
@@ -72,7 +94,10 @@ namespace AirPort
             // 小字号统一上浮：原来正文 8~9.5pt 在大卡片里偏小，读起来发费劲
             if (size <= 9.2f) size *= 1.12f;
             else if (size <= 10.2f) size *= 1.06f;
-            return new Font(FontCN, size * K, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point);
+            // 字号一律按「像素」算：Point 单位会跟着屏幕 DPI 一起放大（125% 下字胖 25%），
+            // 而卡片、行高只按 K 缩，两边比例一错，字就会互相压住、被卡片裁掉。
+            // 1.3333 = 96/72，等价于把原来的 pt 换算成 96 DPI 下的像素，所以 100% 屏上观感和以前完全一致。
+            return new Font(FontCN, size * K * 1.3333f, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         }
 
         // Apple 的圆角是「连续曲率」（squircle），不是四分之一圆。
@@ -83,6 +108,24 @@ namespace AirPort
             if (rad <= 0.1f) { p.AddRectangle(r); return p; }
             float max = Math.Min(r.Width, r.Height) / 2f;
             if (rad > max) rad = max;
+
+            // 胶囊（round 到半高）：两端是真正的半圆，超椭圆在这里会把两头压平、看着像"橄榄球"
+            if (rad * 2f >= Math.Min(r.Width, r.Height) - 0.8f)
+            {
+                float d = Math.Min(r.Width, r.Height);
+                if (r.Width >= r.Height)
+                {
+                    p.AddArc(r.X, r.Y, d, d, 90f, 180f);
+                    p.AddArc(r.Right - d, r.Y, d, d, 270f, 180f);
+                }
+                else
+                {
+                    p.AddArc(r.X, r.Y, d, d, 180f, 180f);
+                    p.AddArc(r.X, r.Bottom - d, d, d, 0f, 180f);
+                }
+                p.CloseFigure();
+                return p;
+            }
 
             const float N = 4.0f;                 // 超椭圆指数：越大越接近方角，4 接近 iOS 观感
             const int STEPS = 24;                 // 每个角采样段数
@@ -650,7 +693,8 @@ namespace AirPort
 
             float pad = 1f + press * 1f;
             RectangleF r = new RectangleF(pad, pad, Width - pad * 2, Height - pad * 2);
-            float rad = Square ? 0f : Math.Min(Radius, r.Height / 2f);
+            // 全端胶囊：圆角半径恒等于半高（iOS 的 capsule），Radius 只作为极窄按钮的上限保护
+            float rad = Square ? 0f : Math.Min(r.Height / 2f, r.Width / 2f);
 
             Color fill, text;
             if (kind == Kind.Primary)
@@ -801,7 +845,7 @@ namespace AirPort
             float inset = 1f;
             RectangleF pr = new RectangleF(inset, inset, Width - inset * 2f, Height - inset * 2f);
             if (pr.Width <= 7f || pr.Height <= 7f) return;
-            float rad = Math.Min(Radius, pr.Height / 2f);
+            float rad = Math.Min(pr.Height / 2f, pr.Width / 2f);
 
             // 底槽：极淡一圈，只在未填充部分留一点边界感
             using (GraphicsPath track = Ui.Round(pr, rad))
@@ -953,7 +997,7 @@ namespace AirPort
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             BackColor = Ui.CardBg;
-            Size = new Size(50, 22);
+            Size = new Size(51, 31);   // 与 iOS UISwitch 原生点位尺寸一致
             Cursor = Cursors.Hand;
             t = 0f;
             anim = new Timer();
@@ -977,38 +1021,48 @@ namespace AirPort
         {
             Graphics g = e.Graphics;
             Ui.Smooth(g);
-            // 开关也是玻璃：先把卡片玻璃透出来，再压轨道
-            Glass.PaintParentUnder(this, g);
 
-            // 按 iOS 系统开关实测比例还原：胶囊轨道（宽高比 ≈ 2.25:1）+ 横向药丸滑块。
-            // 关键在圆角——轨道两端必须是真正的半圆（半径 = 高度/2），不能用超椭圆的 squircle，
-            // 否则两端会显得「方」，和 iPhone 上一眼就能看出差别。
-            RectangleF track = new RectangleF(0, 0, Math.Max(4f, Width), Math.Max(4f, Height));
-            Color green = Ui.Lerp(Ui.Green, Color.FromArgb(48, 185, 82), hover * 0.35f);
-            if (t <= 0.01f)
-            {
-                // 关：无色的玻璃轨道
-                Glass.Fill(g, track, track.Height / 2f, Color.Empty, 0);
-            }
-            else
-            {
-                Color trackColor = Ui.Lerp(Color.FromArgb(244, 246, 250), green, t);
-                Glass.Fill(g, track, track.Height / 2f, trackColor, 2);
-            }
+            // 按 iOS 原生 UISwitch 等比还原：轨道 51×31、两端真半圆、滑块是正圆（直径 27），
+            // 关=浅灰轨道 #E9E9EB，开=系统绿 #34C759。形状严格等比，控件被拉宽也只在中间居中，不会被压成扁药丸。
+            float h = Math.Max(10f, Height);
+            float w = Math.Min(Width, (float)Math.Round(h * 51f / 31f));
+            float x0 = (Width - w) / 2f;
+            float y0 = (Height - h) / 2f;
+            RectangleF track = new RectangleF(x0, y0, w, h);
 
-            float knobH = Math.Max(8f, track.Height - 3f);        // 桌面 1:1 缩放下要留出看得见的一线底色
-            float knobW = Math.Max(knobH * 1.3f, track.Width * 0.56f);
-            float padX = Math.Max(1.5f, track.Width * 0.04f);     // 滑块与轨道两端之间那道细边
-            if (knobW > track.Width - padX * 2f) knobW = track.Width - padX * 2f;
-            float xOff = padX;
-            float xOn = track.Width - padX - knobW;
-            float x = xOff + (xOn - xOff) * t;
-            RectangleF kr = new RectangleF(x, track.Y + (track.Height - knobH) / 2f, knobW, knobH);
-            // 滑块同样有玻璃高光与暗边：先落一层极淡投影，再压白色玻璃本体
-            using (GraphicsPath sp = Ui.Round(new RectangleF(kr.X, kr.Y + 0.9f, kr.Width, kr.Height), kr.Height / 2f))
-            using (SolidBrush sb = new SolidBrush(Color.FromArgb(24, 0, 0, 0)))
-                g.FillPath(sb, sp);
-            Glass.Fill(g, kr, kr.Height / 2f, Color.Empty, 2);
+            Color onColor = Ui.Lerp(Color.FromArgb(52, 199, 89), Color.FromArgb(43, 181, 80), hover * 0.30f);
+            Color offColor = Color.FromArgb(233, 233, 235);
+            Color trackColor = Ui.Lerp(offColor, onColor, t);
+            using (GraphicsPath tp = Ui.Round(track, h / 2f))
+            using (SolidBrush tb = new SolidBrush(trackColor))
+                g.FillPath(tb, tp);
+
+            // 滑块：正圆，两侧各留 2/31 的边（iOS 那 2pt 内缩）
+            float pad = h * 2f / 31f;
+            float d = h - pad * 2f;
+            float leftX = track.X + pad;
+            float rightX = track.Right - pad - d;
+            float kx = leftX + (rightX - leftX) * t;
+            RectangleF knob = new RectangleF(kx, track.Y + pad, d, d);
+
+            // 滑块软投影：只向下一线、极淡的一点扩散，浅色卡片上有「浮起来」的层次，又不会在灰轨道上拖出尾巴
+            using (GraphicsPath sp = new GraphicsPath())
+            {
+                sp.AddEllipse(new RectangleF(knob.X - d * 0.02f, knob.Y + d * 0.035f, knob.Width + d * 0.04f, knob.Height + d * 0.07f));
+                using (PathGradientBrush pg = new PathGradientBrush(sp))
+                {
+                    pg.CenterColor = Color.FromArgb(30, 0, 0, 0);
+                    pg.SurroundColors = new Color[] { Color.FromArgb(0, 0, 0, 0) };
+                    g.FillPath(pg, sp);
+                }
+            }
+            using (GraphicsPath kp = new GraphicsPath())
+            {
+                kp.AddEllipse(knob);
+                using (SolidBrush kb = new SolidBrush(Color.White)) g.FillPath(kb, kp);
+                using (Pen bp = new Pen(Color.FromArgb(16, 0, 0, 0), Math.Max(0.5f, h * 0.025f)))
+                    g.DrawPath(bp, kp);
+            }
         }
 
         /// <summary>真·胶囊：两端是半径 = 高度/2 的圆弧，不是超椭圆圆角</summary>

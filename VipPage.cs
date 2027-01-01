@@ -18,6 +18,12 @@ namespace AirPort
         Label lbVipHelpName, lbVipHelpSub, lbVipHelpState;
         PillButton btnVipCopy, btnPlanYear, btnPlanLife, btnTxn, btnAct, btnVipChat;
         RoundBadge badgeVipHelp;
+        // 已开通页下半部分：会员权益卡 + 版本与更新行
+        Card cardVipPerk, cardVipVer;
+        Label lbPerkHead, lbPerkFoot, lbVerName, lbVerState, lbVerChev;
+        RoundBadge[] badgePerk = new RoundBadge[3];
+        Label[] lbPerkName = new Label[3], lbPerkFree = new Label[3];
+        Panel[] sepPerk = new Panel[2];
         bool dotHelpOn;
         Rectangle dotHelpRect;
         PictureBox picQr;
@@ -187,6 +193,67 @@ namespace AirPort
                 catch (Exception ex) { try { Core.Log("[vip] openchat err: " + ex.Message); } catch { } }
             };
             cardVipHelp.Controls.Add(btnVipChat);
+
+            // ---- 会员权益：已开通页的第二张卡。只写真实存在的三件事，
+            //      右边那列灰色小字对照免费版额度，一眼能看出年卡买到了什么 ----
+            cardVipPerk = new Card(); cardVipPerk.Radius = 16f;
+            Controls.Add(cardVipPerk);
+            lbPerkHead = Mk("会员权益", 9f, false, Ui.Sub);
+            cardVipPerk.Controls.Add(lbPerkHead);
+            string[] perkName = new string[] { "获取节点不限次数", "代理不限时长", "悬浮窗实时速率" };
+            string[] perkFree = new string[] { "免费版每天 2 次", "免费版累计 30 分钟", "免费版不提供" };
+            for (int i = 0; i < 3; i++)
+            {
+                RoundBadge b = new RoundBadge();
+                b.Glyph = "✓";
+                b.Fill = Ui.Green;
+                b.BackColor = Ui.CardBg;
+                cardVipPerk.Controls.Add(b);
+                badgePerk[i] = b;
+                Label nm = Mk(perkName[i], 10f, false, Ui.Txt);
+                cardVipPerk.Controls.Add(nm);
+                lbPerkName[i] = nm;
+                Label fr = Mk(perkFree[i], 9f, false, Ui.Sub);
+                fr.TextAlign = ContentAlignment.MiddleRight;
+                cardVipPerk.Controls.Add(fr);
+                lbPerkFree[i] = fr;
+            }
+            lbPerkFoot = Mk("到期后自动转免费版，已获取的节点与订阅配置全部保留。", 9f, false, Ui.Sub);
+            cardVipPerk.Controls.Add(lbPerkFoot);
+            for (int i = 0; i < 2; i++)
+            {
+                Panel sp = new Panel();
+                sp.BackColor = Color.FromArgb(242, 242, 247);
+                cardVipPerk.Controls.Add(sp);
+                sepPerk[i] = sp;
+            }
+
+            // ---- 版本与更新：一行状态，整行可点，点开就是更新页 ----
+            cardVipVer = new Card(); cardVipVer.Radius = 16f;
+            cardVipVer.Cursor = Cursors.Hand;
+            Controls.Add(cardVipVer);
+            lbVerName = Mk("版本与更新", 10f, false, Ui.Txt);
+            cardVipVer.Controls.Add(lbVerName);
+            lbVerState = Mk("", 9f, false, Ui.Sub);
+            lbVerState.TextAlign = ContentAlignment.MiddleRight;
+            cardVipVer.Controls.Add(lbVerState);
+            lbVerChev = Mk("›", 12f, false, Color.FromArgb(199, 199, 204));
+            lbVerChev.TextAlign = ContentAlignment.MiddleRight;
+            cardVipVer.Controls.Add(lbVerChev);
+            EventHandler openUpd = delegate
+            {
+                try { MarkUpdSeen(); } catch { }
+                try { UpdatePage.ShowPage(this); } catch { }
+            };
+            cardVipVer.Click += openUpd;
+            lbVerName.Click += openUpd;
+            lbVerState.Click += openUpd;
+            lbVerChev.Click += openUpd;
+            lbVerName.Cursor = Cursors.Hand;
+            lbVerState.Cursor = Cursors.Hand;
+            lbVerChev.Cursor = Cursors.Hand;
+            cardVipVer.Visible = false;
+            cardVipPerk.Visible = false;
 
             vipTimer = new System.Windows.Forms.Timer();
             vipTimer.Interval = 60000;
@@ -572,9 +639,66 @@ namespace AirPort
             lbVipHelpName.SetBounds(htx, nameY, nsz.Width + Z(2), Z(20));
             dotHelpRect = new Rectangle(htx + nsz.Width + Z(6), nameY + (Z(20) - dd) / 2, dd, dd);
 
+            // ---- 会员权益卡：三行勾选 + 一行到期说明（18px 内边距，行高 32 留足呼吸）----
+            int perkY = helpY + helpH + Z(12);
+            int perkH = Z(166);
+            cardVipPerk.SetBounds(x0, perkY, cw, perkH);
+            int ppad = Z(18);
+            lbPerkHead.SetBounds(ppad, Z(12), cw - ppad * 2, Z(18));
+            int rowTop = Z(38);
+            int rowH = Z(32);
+            int freeW = Z(140);
+            for (int i = 0; i < 3; i++)
+            {
+                int ry = rowTop + i * rowH;
+                int bd = Z(20);
+                badgePerk[i].SetBounds(ppad, ry + (rowH - bd) / 2, bd, bd);
+                lbPerkName[i].SetBounds(ppad + Z(32), ry, Math.Max(Z(120), cw - ppad * 2 - Z(32) - freeW), rowH);
+                lbPerkFree[i].SetBounds(cw - ppad - freeW, ry, freeW, rowH);
+                // 行间发丝线：从文字起点起画，不切到勾选图标（HIG 分组列表的内缩分隔线）
+                if (i < 2)
+                {
+                    sepPerk[i].SetBounds(ppad + Z(32), ry + rowH - 1, Math.Max(Z(80), cw - ppad * 2 - Z(32)), 1);
+                    sepPerk[i].BackColor = Color.FromArgb(242, 242, 247);
+                }
+            }
+            lbPerkFoot.SetBounds(ppad, rowTop + 3 * rowH + Z(6), cw - ppad * 2, Z(18));
+
+            // ---- 版本与更新：一行卡片，右侧灰字 + chevron，整行可点 ----
+            int verY = perkY + perkH + Z(12);
+            int verH = Z(56);
+            cardVipVer.SetBounds(x0, verY, cw, verH);
+            int verTxtY = (verH - Z(22)) / 2;
+            lbVerName.SetBounds(ppad, verTxtY, cw / 2, Z(22));
+            lbVerChev.SetBounds(cw - ppad - Z(16), verTxtY, Z(16), Z(22));
+            lbVerState.SetBounds(cw / 2, verTxtY, Math.Max(Z(80), cw - ppad - Z(26) - cw / 2), Z(22));
+            string vv = "";
+            try { vv = Application.ProductVersion; } catch { }
+            if (string.IsNullOrEmpty(vv)) vv = Updater.Version;
+            else
+            {
+                // 1.89.14.0 → 1.89.14：取到第二个点为止（三段式版本号）
+                int d1 = vv.IndexOf('.');
+                if (d1 > 0)
+                {
+                    int d2 = vv.IndexOf('.', d1 + 1);
+                    if (d2 > 0)
+                    {
+                        int d3 = vv.IndexOf('.', d2 + 1);
+                        vv = d3 > 0 ? vv.Substring(0, d3) : vv;
+                    }
+                }
+            }
+            string vs = (Updater.NewVer != null && Updater.NewVer.Length > 0)
+                ? vv + " · 可更新到 " + Updater.NewVer
+                : vv + " · 已是最新";
+            if (lbVerState.Text != vs) lbVerState.Text = vs;
+
             bool on = page == 4;
             cardVipStatus.Visible = on;
             cardVipHelp.Visible = on;
+            cardVipPerk.Visible = on;
+            cardVipVer.Visible = on;
             cardVipQr.Visible = false;
             cardVipBuy.Visible = false;
             cardVipAct.Visible = false;
@@ -594,6 +718,9 @@ namespace AirPort
             // 已开通：只留一张身份卡 + 客服入口，收款码、套餐、激活码整块收起
             if (Vip.IsVip) { LayoutVipOwner(x0, cw); return; }
             cardVipStatus.HairRect = Rectangle.Empty;
+            // 未开通：权益卡与版本行属于「已开通」版式，收起
+            if (cardVipPerk != null) cardVipPerk.Visible = false;
+            if (cardVipVer != null) cardVipVer.Visible = false;
             // 状态卡（档位大字 + 开通状态 + 明细 + 设备码）
             cardVipStatus.SetBounds(x0, Z(44), cw, Z(124));
             lbVipTitle.SetBounds(Z(18), Z(12), Z(200), Z(22));
@@ -640,7 +767,7 @@ namespace AirPort
             lbTxnCap.SetBounds(Z(18), txnCapY, inW, Z(16));
             int fieldY = txnCapY + Z(22);
             int fieldH = tight ? Z(32) : Z(34);
-            int btnW = Z(126);
+            int btnW = Z(134);
             fieldTxn.SetBounds(Z(18), fieldY, Math.Max(Z(120), inW - btnW - Z(10)), fieldH);
             txtTxn.SetBounds(Z(4), Z(9), Math.Max(Z(60), inW - btnW - Z(38)), Z(17));
             btnTxn.SetBounds(Z(18) + Math.Max(Z(120), inW - btnW - Z(10)) + Z(10), fieldY, btnW, fieldH);

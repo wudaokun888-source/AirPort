@@ -722,7 +722,17 @@ namespace AirPort
                     ? Environment.GetCommandLineArgs()[1] : "";
                 bool uiCheckMode = modeArg == "--uicheck" || modeArg == "--shot";
                 bool stale = lastFetch == DateTime.MinValue || DateTime.Now.Subtract(lastFetch).TotalHours >= 12;
+                // 首次安装（磁盘上还没有 settings.json）打开就先自动抓一轮免费节点，并明确提示用户，
+                // 省得第一次进来看到空列表不知道要点哪里
+                bool firstRun = Core.LoadSettings() == null;
                 if (uiCheckMode) { }
+                else if (firstRun)
+                {
+                    Status("第一次使用 · 正在自动获取免费节点…", WARN);
+                    ShowToast("首次使用：已开始自动获取免费节点，筛完自动选最快的一个", Ui.Accent);
+                    Core.Log("首次启动：自动获取免费节点");
+                    BeginFetch();
+                }
                 else if (set.AutoFetch) { BeginFetch(); }
                 else if (stale)
                 {
@@ -952,7 +962,7 @@ namespace AirPort
             cardList.SetBounds(pad, top, cw, listH);
             lbListCount.SetBounds(22, 12, 392, 22);
             if (labelAutoList != null) labelAutoList.SetBounds(420, 12, 62, 22);
-            if (swAutoList != null) swAutoList.SetBounds(488, 8, 51, 27);
+            if (swAutoList != null) swAutoList.SetBounds(488, 6, 51, 31);
             btnSortDelay.SetBounds(cw - 22 - 74, 8, 74, 28);
             btnSortSpeed.SetBounds(cw - 22 - 74 - 8 - 74, 8, 74, 28);
             lbListHint.SetBounds(cw - 22 - 74 - 8 - 74 - 8 - 240, 12, 236, 22);
@@ -1375,6 +1385,7 @@ namespace AirPort
         // ---------------- 抓取 + 测速 ----------------
         // 供自动化自测使用的公开入口
         public void BeginFetchPublic() { BeginFetch(); }
+        public void SetPagePublic(int p) { SetPage(p); }
         public void StartProxyPublic() { StartProxy(); }
         public void StopProxyPublic() { StopProxy(false); }
         public bool BusyPublic { get { return busy || fetching; } }
@@ -1557,26 +1568,37 @@ namespace AirPort
                 }
                 Status("共 " + all.Count + " 个节点，正在做端口连通性预筛…", TXT);
 
-                List<Node> alive = Core.TcpFilter(all, fullMode ? 3000 : 1500);
+                List<Node> alive = Core.TcpFilter(all, fullMode ? 3500 : 2500);
                 CheckCancel();
-                int portOk = alive.Count;
+                int firstOk = alive.Count;
                 Core.Log("[3/6] 端口预筛完成：可达 " + alive.Count + " 个，用时 " + Elapsed(t0));
 
-                // 握手延迟上限：只留建连快的，后面的测速队列也更短
-                if (set.MaxDelay > 0)
+                // 第二轮补筛（与安卓端同一套口径）：第一轮被超时收掉的节点里常有一大批其实通得了，
+                // 只是首包慢 / 域名解析慢。给它们更长超时再试一次，可达数能明显提高。
+                // 分块跑，避免一次挂上万个 socket 把本机端口和线程池挤爆。
+                if (!fetchCancel && alive.Count < all.Count)
                 {
-                    int b4 = alive.Count;
-                    List<Node> keep = new List<Node>();
-                    foreach (Node n in alive) if (n.TcpMs == 0 || n.TcpMs <= set.MaxDelay) keep.Add(n);
-                    alive = keep;
-                    if (b4 != alive.Count)
-                        Core.Log("[3/6] 握手延迟上限 " + set.MaxDelay + " ms，剔掉 " + (b4 - alive.Count) + " 个，剩 " + alive.Count + " 个");
-                    if (alive.Count == 0)
+                    HashSet<string> ok0 = new HashSet<string>();
+                    foreach (Node a0 in alive) ok0.Add(a0.Type + "|" + a0.Server + "|" + a0.Port);
+                    List<Node> rest = new List<Node>();
+                    foreach (Node a1 in all) if (!ok0.Contains(a1.Type + "|" + a1.Server + "|" + a1.Port)) rest.Add(a1);
+                    int chunk = 1500;
+                    for (int c0 = 0; c0 < rest.Count; c0 += chunk)
                     {
-                        Status("所有节点握手都超过 " + set.MaxDelay + " ms，请调大「最大握手延迟」后重试", WARN);
-                        return;
+                        if (fetchCancel) break;
+                        List<Node> part = rest.GetRange(c0, Math.Min(chunk, rest.Count - c0));
+                        List<Node> again = Core.TcpFilter(part, fullMode ? 5500 : 4000);
+                        alive.AddRange(again);
+                        if (!fullMode) break;      // 快速筛选只补一块，保证几十秒内出结果
                     }
+                    alive.Sort(delegate(Node a2, Node b2) { return a2.TcpMs.CompareTo(b2.TcpMs); });
+                    Core.Log("[3/6] 补筛完成：第一轮 " + firstOk + " 个，合计可达 " + alive.Count + " 个，用时 " + Elapsed(t0));
                 }
+                // 建连时间只用来排序（快的排在前面先测），不再当门槛砍节点：
+                // 免费节点大量卡在首包上，按建连时间砍掉会连带砍掉一批其实能用的节点（手机端也是这么做的）
+                if (set.MaxDelay > 0)
+                    Core.Log("[3/6] 「最大握手延迟 " + set.MaxDelay + " ms」只用于切换判断，不再用于筛节点");
+                int portOk = alive.Count;
 
                 // 把上一次实测可用且仍在线的节点并入候选池，避免好节点被源波动冲掉
                 try
@@ -1605,11 +1627,11 @@ namespace AirPort
 
                 // 按 TCP 建连耗时从快到慢排队：先测最可能活的节点，明显省时间且不降低命中率
                 alive.Sort(delegate(Node a, Node b) { return a.TcpMs.CompareTo(b.TcpMs); });
-                int cap = fullMode ? 2600 : 900;
+                int cap = fullMode ? 11000 : 1500;
                 if (alive.Count > cap) { alive = alive.GetRange(0, cap); Core.Log("[3/6] 候选排序后取最快建连的 " + cap + " 个进入握手测延迟"); }
 
-                Status("正在并行测延迟（" + alive.Count + " 个节点，480 线程）…", TXT);
-                Core.Log("[4/6] 真实握手测延迟：候选 " + alive.Count + " 个，480 线程并发，单个超时 4 秒（失败再给 8 秒补一次）");
+                Status("正在并行测延迟（" + alive.Count + " 个节点，600 线程）…", TXT);
+                Core.Log("[4/6] 真实握手测延迟：候选 " + alive.Count + " 个，600 线程并发，单个超时 8 秒（失败再给 8 秒补一次，与安卓同口径）");
                 currentNodeCache = alive;
                 // 先识别国家/城市再起测速内核：测速期间节点列表就能显示真实国家（有城市显示城市），
                 // 而且名字从此固定，测完不再改名，用户中途开代理也不会出现组名对不上
@@ -1622,7 +1644,7 @@ namespace AirPort
                 object dg = new object();
                 int di = -1, finished = 0;
                 List<Thread> dts = new List<Thread>();
-                for (int w2 = 0; w2 < 480; w2++)
+                for (int w2 = 0; w2 < 600; w2++)
                 {
                     Thread dt = new Thread(delegate()
                     {
@@ -1637,13 +1659,13 @@ namespace AirPort
                             }
                             if (i2 >= alive.Count) return;
                             Node node = alive[i2];
-                            int d = Core.DelayOf(testCtrl, node.Name, 4000);
+                            int d = Core.DelayOf(testCtrl, node.Name, 8000);
                             if (d <= 0 && !fetchCancel) d = Core.DelayOf(testCtrl, node.Name, 8000);   // 一次抖动不算死，给第二次机会（首包慢的节点也能捞回来）
                             node.Delay = d;
                             int doneNow = 0, okNow = 0;
                             lock (dg)
                             {
-                                if (d > 0 && d <= 4000) delayOk.Add(node);
+                                if (d > 0) delayOk.Add(node);      // 只要握手拿到回应就算可用：慢一点也是真能用，交给后面测速排序
                                 finished++;
                                 doneNow = finished;
                                 okNow = delayOk.Count;
@@ -1667,6 +1689,8 @@ namespace AirPort
                 if (Environment.GetEnvironmentVariable("AIRPORT_QUICK") == "1") speedCap = Math.Min(speedCap, 24);
                 // 完全筛选愿意多花时间：多留 30 个候选进精测，粗筛再细一轮，保证「可用节点保留得更多」
                 int wantPrecise = Math.Min(speedCap, target + (fullMode ? 60 : 12));
+                // 完全筛选且候选不多时直接全测：安卓端就是这么干的，粗筛的小样本会把「首包慢、其实能跑」的节点误杀
+                if (fullMode && speedCap <= 360) wantPrecise = speedCap;
                 if (Environment.GetEnvironmentVariable("AIRPORT_QUICK") == "1") wantPrecise = Math.Min(wantPrecise, 6);
                 Status("第一轮粗筛测速（候选 " + speedCap + " 个，多路并发）…", TXT);
                 Core.Log("[5/6] 第一轮粗筛：" + speedCap + " 个候选，多路并发只判有没有吞吐，速度值不作最终依据");
@@ -1742,7 +1766,7 @@ namespace AirPort
                                 }
                             }
                             string err2;
-                            double sp = Core.MeasureSpeed(spPorts[lane], (fullMode ? 1536 : 1024) * 1024, 6000, out err2, 100);
+                            double sp = Core.MeasureSpeed(spPorts[lane], (fullMode ? 768 : 512) * 1024, 4500, out err2, 1);
                             int doneNow, roughNow;
                             lock (slk)
                             {
@@ -3662,6 +3686,9 @@ namespace AirPort
         // 单实例锁：进程存活期间一直持有，避免开两份互相清对方内核
         static System.Threading.Mutex InstanceMutex;
 
+        // 只为了让反序列化顺手取一个字段：设置里的界面缩放（%）
+        class UiScaleProbe { public int UIScale = 100; }
+
         // 1 = PROCESS_SYSTEM_DPI_AWARE，让窗口按真实 DPI 绘制，不再被系统位图拉伸
         [System.Runtime.InteropServices.DllImport("shcore.dll")]
         static extern int SetProcessDpiAwareness(int value);
@@ -3721,6 +3748,17 @@ namespace AirPort
             // 否则 4K / 2K 屏上要么被 Windows 拉成糊的位图，要么小得看不清
             try { SetProcessDpiAwareness(1); } catch { }
             Ui.InitScale();
+            // 用户手调的界面缩放：主窗口创建之前先读一遍，窗口才会按这个比例画出来
+            try
+            {
+                string jsUi = Core.LoadSettings();
+                if (!string.IsNullOrEmpty(jsUi))
+                {
+                    UiScaleProbe up = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<UiScaleProbe>(jsUi);
+                    if (up != null) Ui.ApplyUserScale(up.UIScale);
+                }
+            }
+            catch { }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -3816,6 +3854,18 @@ namespace AirPort
                     {
                         mf0.Close();
                         Application.Exit();
+                        return;
+                    }
+                    // 同意之后：首次安装再弹一次使用说明，讲清自动获取、完全筛选和开代理，
+                    // 主按钮直接把用户送到获取页（已经在抓就直接看进度）
+                    if (Guide.ShouldShow())
+                    {
+                        bool go = Guide.Show(mf0, mf0.BusyPublic);
+                        if (go)
+                        {
+                            mf0.SetPagePublic(2);
+                            if (!mf0.BusyPublic) mf0.BeginFetchPublic();
+                        }
                     }
                 });
             };

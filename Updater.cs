@@ -40,7 +40,13 @@ namespace AirPort
             try
             {
                 System.Version v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-                if (v != null && v.Major > 0) return v.Major + "." + v.Minor;
+                if (v != null && v.Major > 0)
+                {
+                    // 1.89.14 这种三段式：面板里显示完整版本，用户报问题时能直接对上号。
+                    // 老版本 Build 可能是 0，那就退回两段，避免出现「1.89.0」这种假号。
+                    if (v.Build > 0) return v.Major + "." + v.Minor + "." + v.Build;
+                    return v.Major + "." + v.Minor;
+                }
             }
             catch { }
             return "1.0";

@@ -128,7 +128,7 @@ namespace AirPortSetup
             if (Kind == "primary") { fill = Enabled ? (down ? Color.FromArgb(10, 132, 255) : S.Accent) : Color.FromArgb(180, 200, 235); fg = Color.White; }
             else if (Kind == "gray") { fill = down ? Color.FromArgb(224, 224, 229) : (hover ? Color.FromArgb(236, 236, 241) : Color.FromArgb(242, 242, 247)); fg = S.Txt; }
             else { fill = hover ? Color.FromArgb(240, 240, 245) : S.Card; fg = Enabled ? S.Txt : S.Sub2; }
-            S.FillRound(g, r, S.Z(11), fill);
+            S.FillRound(g, r, Math.Min(r.Height / 2f, r.Width / 2f), fill);
             TextRenderer.DrawText(g, Text, S.F(11.5f, Kind == "primary"),
                 new Rectangle(0, 0, Width, Height), fg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);

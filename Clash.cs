@@ -37,10 +37,8 @@ namespace AirPort
         FieldBox boxSrc;
         TextBox txtSrcEdit;
         PillButton btnSrcApply;
-        // 内置免费源（展示 + 可在线更新，不用发新版换源）
-        Card cardPool;
-        Label lbPoolT, lbPoolSum, lbPoolChips;
-        PillButton btnPoolUpd, btnPoolAll;
+        // 源池：只在获取页留一行灰色小字入口，点开是源池对话框（以前整张卡，已被用户否掉）
+        Label lbPoolLine;
         Dictionary<string, string> cityOf = new Dictionary<string, string>();
         PillButton btnPower, btnFetchBig;
         PillButton segFetchQuick, segFetchFull;   // 获取节点：快速 / 完全 两种筛选模式
@@ -79,7 +77,7 @@ namespace AirPort
             lbBrand = Mk("AirPort", 13f, true, Ui.Txt);
             cardNav.Controls.Add(lbBrand);
 
-            lbNavCap = Mk("免费节点 · 自动筛选", 9.0f, false, Ui.Sub2);
+            lbNavCap = Mk("免费节点·自动筛选", 8.0f, false, Ui.Sub2);
             cardNav.Controls.Add(lbNavCap);
 
             navHome = Nav("概览"); navHome.Click += delegate { SetPage(0); };
@@ -276,37 +274,12 @@ namespace AirPort
             };
             cardSrc.Controls.Add(btnSrcApply);
 
-            // ---------------- 内置免费源：界面上能直接看到，并且能在线更新 ----------------
-            cardPool = new Card(); cardPool.Radius = 16f;
-            Controls.Add(cardPool);
-
-            lbPoolT = Mk("内置免费源", 11f, true, Ui.Txt);
-            cardPool.Controls.Add(lbPoolT);
-
-            lbPoolSum = Mk("", 8.0f, false, Ui.Sub);
-            cardPool.Controls.Add(lbPoolSum);
-
-            lbPoolChips = Mk("", 8.5f, false, Ui.Txt);
-            lbPoolChips.AutoEllipsis = true;
-            lbPoolChips.Cursor = Cursors.Hand;
-            lbPoolChips.Click += delegate { ShowSourcePool(); };
-            cardPool.Controls.Add(lbPoolChips);
-
-            btnPoolUpd = new PillButton();
-            btnPoolUpd.Text = "更新源";
-            btnPoolUpd.Style = PillButton.Kind.Gray;
-            btnPoolUpd.Radius = 12f;
-            btnPoolUpd.Small = true;
-            btnPoolUpd.Click += delegate { DoUpdateSources(); };
-            cardPool.Controls.Add(btnPoolUpd);
-
-            btnPoolAll = new PillButton();
-            btnPoolAll.Text = "查看全部";
-            btnPoolAll.Style = PillButton.Kind.Gray;
-            btnPoolAll.Radius = 12f;
-            btnPoolAll.Small = true;
-            btnPoolAll.Click += delegate { ShowSourcePool(); };
-            cardPool.Controls.Add(btnPoolAll);
+            // ---------------- 源池：只在获取页留一行灰色小字，点开看每个源的地址和状态 ----------------
+            lbPoolLine = Mk("", 8.5f, false, Ui.Sub);
+            lbPoolLine.AutoEllipsis = true;
+            lbPoolLine.Cursor = Cursors.Hand;
+            lbPoolLine.Click += delegate { ShowSourcePool(); };
+            cardSrc.Controls.Add(lbPoolLine);   // 挂在自定义源卡片里，跟着卡片走，不另占板块
 
             Core.EnsurePools();
             Core.LoadCloudSources();
@@ -1407,7 +1380,7 @@ namespace AirPort
         // ---------------- 内置免费源：卡片摘要 / 在线更新 / 全部列表 ----------------
         void RefreshPoolCard()
         {
-            if (lbPoolSum == null) return;
+            if (lbPoolLine == null) return;
             Core.EnsurePools();
             int ok = 0, tried = 0;
             List<string> okNames = new List<string>();
@@ -1420,39 +1393,10 @@ namespace AirPort
                     if (!s.Extra && okNames.Count < 5) okNames.Add(Core.ShortSourceName(s.Url));
                 }
             }
-            string sum = "内置 " + Core.BuiltinSources.Count + " 个 · 备用 " + Core.ExtraPool.Count + " 个";
+            string sum = "源池 内置 " + Core.BuiltinSources.Count + " · 备用 " + Core.ExtraPool.Count;
             sum += tried > 0 ? (" · 可用 " + ok + " 个") : " · 还没体检";
-            if (Core.SrcCheckedAt != "") sum += " · 体检 " + Core.SrcCheckedAt;
             if (Core.SrcCloudAt != "") sum += " · 云端版 " + Core.SrcCloudAt;
-            lbPoolSum.Text = sum;
-            lbPoolChips.Text = okNames.Count == 0
-                ? "还没体检，点「查看全部」看每个源的地址和状态 ›"
-                : (string.Join(" · ", okNames.ToArray()) + (ok > okNames.Count ? ("  等 " + ok + " 个可用 ›") : "  ›"));
-        }
-
-        void DoUpdateSources()
-        {
-            if (btnPoolUpd == null || !btnPoolUpd.Enabled) return;
-            btnPoolUpd.Enabled = false;
-            btnPoolUpd.Text = "更新中";
-            lbPoolSum.Text = "正在从云端拉取最新源清单…";
-            Thread t = new Thread(new ThreadStart(delegate
-            {
-                string r = Core.UpdateCloudSources();
-                try
-                {
-                    BeginInvoke((MethodInvoker)delegate
-                    {
-                        btnPoolUpd.Enabled = true;
-                        btnPoolUpd.Text = "更新源";
-                        RefreshPoolCard();
-                        ShowToast(r, r.StartsWith("源已更新") ? Ui.Green : Ui.Orange);
-                    });
-                }
-                catch { }
-            }));
-            t.IsBackground = true;
-            t.Start();
+            lbPoolLine.Text = sum + "  ›";
         }
 
         void ShowSourcePool()
@@ -1627,7 +1571,7 @@ namespace AirPort
             // logo 与「免费节点 · 自动筛选」原本压在一起：logo 缩到 36 并上移，标语单独占一行 14px
             logoNav.SetBounds(Z(14), Z(11), Z(36), Z(36));
             lbBrand.SetBounds(Z(58), Z(13), NAVW - Z(68), Z(26));
-            lbNavCap.SetBounds(Z(14), Z(52), NAVW - Z(10), Z(20));
+            lbNavCap.SetBounds(Z(14), Z(52), NAVW - Z(22), Z(20));
             int ny = Z(72), nw = NAVW - Z(24), nh = Z(42);
             navHome.SetBounds(Z(12), ny, nw, nh);
             navNodes.SetBounds(Z(12), ny + Z(50), nw, nh);
@@ -1659,7 +1603,7 @@ namespace AirPort
             cardFetch.Visible = p2;
             cardSub.Visible = p2;
             cardSrc.Visible = p2;   // 以前漏了这句：不在获取页时这张卡还留在左上角，压着侧栏
-            if (cardPool != null) cardPool.Visible = p2;   // 同一类漏项：内置免费源卡也只在获取页出现
+            if (lbPoolLine != null) lbPoolLine.Visible = p2;   // 源池只剩一行小字，也只在获取页出现
             cardBar.Visible = p3;
             lbStatus.Visible = p2; pb.Visible = p2; lbProgress.Visible = p2; lbFetchPct.Visible = p2;
             cardLog.Visible = p2;
@@ -1675,44 +1619,44 @@ namespace AirPort
                     LayoutChatAlert(cw);
                     topY = Z(44) + Z(56) + Z(12);
                 }
-                cardHero.SetBounds(x0, topY, cw, Z(224));   // 底部多留 8px：测速按钮不再贴着卡片下边缘
+                cardHero.SetBounds(x0, topY, cw, Z(244));
                 chipState.SetBounds(Z(24), Z(16), Z(96), Z(26));
                 // 节点名按实际字体量高度往下排，避免高 DPI 或长名字时和下面那行地区信息压在一起
                 int nameH = Math.Max(Z(34), TextRenderer.MeasureText("US-01 国", lbNode.Font).Height + Z(6));
-                lbNode.SetBounds(Z(24), Z(46), cw - Z(330), nameH);
-                int sy = Z(46) + nameH + Z(2);
+                lbNode.SetBounds(Z(24), Z(50), cw - Z(330), nameH);
+                int sy = Z(50) + nameH + Z(4);
                 lbSub.SetBounds(Z(24), sy, cw - Z(330), Z(18));
-                int by = sy + Z(18) + Z(12);
-                btnPower.SetBounds(Z(24), by, Z(236), Z(56));
-                // 免费版：按钮正下方一行就是额度（本次剩多少、今天还能获取几次），
-                // 常规提示顺延到下一行，两行都留够行高，不挤在一起
-                bool freeRow = Vip.EnforceFreeLimits && !Vip.IsVip;
-                lbFreeHint.Visible = freeRow;
-                lbFreeHint.SetBounds(Z(24), by + Z(62), cw - Z(60), Z(18));
-                lbPowerHint.SetBounds(Z(24), freeRow ? by + Z(80) : by + Z(62), cw - Z(60), Z(18));
-                // 优先地区下拉放在大开关右边，标签与按钮顶部对齐、输入框与按钮底部对齐
-                int pfx = Z(24) + Z(236) + Z(28);
-                int pfw = Math.Min(Z(190), Math.Max(Z(132), cw - Z(292) - pfx - Z(12)));
-                lbPreferCap.SetBounds(pfx, by + Z(2), pfw, Z(18));
-                selPrefer.SetBounds(pfx, by + Z(23), pfw, Z(31));
-                // 窗口拉窄时，速度块整体右移，避免被「优先连接地区」下拉压住
-                int sx = Math.Max(cw - Z(292), pfx + pfw + Z(14));
-                int sw2 = Math.Max(Z(150), cw - sx - Z(24));   // 右侧和左边 24px 内边距对齐，大数字与按钮不再贴着卡片边缘
-                lbSpeedNum.SetBounds(sx, Z(8), sw2, Z(64));
-                lbSpeedCap.SetBounds(sx, Z(74), sw2, Z(16));
-                lbSparkCap.SetBounds(sx, Z(84), sw2, Z(18));
+                // 右栏（速度）先定尺寸：固定起点 + 24 内边距，左侧主操作按它让位
+                int sx = cw - Z(292);
+                int sw2 = Math.Max(Z(160), cw - sx - Z(24));
+                lbSpeedNum.SetBounds(sx, Z(14), sw2, Z(56));
+                lbSpeedCap.SetBounds(sx, Z(70), sw2, Z(16));
+                lbSparkCap.SetBounds(sx, Z(88), sw2, Z(18));
                 lbSparkCap.Visible = false;
-                // 曲线压到 74 高，下面 10px 间隔放「下载测速」，和速度大数字同一条视觉轴
-                spark.SetBounds(sx, Z(94), sw2, Z(74));
-                // 「下载测速」收成右侧小胶囊，左边留给测速结果；大数字只显示实时速度
-                int sbw = Math.Min(Z(104), sw2);
-                btnSpeedTest.SetBounds(sx + sw2 - sbw, Z(174), sbw, Z(30));
+                spark.SetBounds(sx, Z(92), sw2, Z(70));
+                // 测速结果 + 下载测速同一行：按钮宽度跟着文字走，长文案（停止 15s）也不会被裁
+                string stText = btnSpeedTest.Text == null ? "" : btnSpeedTest.Text;
+                int sbw = Math.Min(sw2, Math.Max(Z(96), TextRenderer.MeasureText(stText, btnSpeedTest.Font).Width + Z(26)));
+                btnSpeedTest.SetBounds(sx + sw2 - sbw, Z(176), sbw, Z(32));
                 btnSpeedTest.BringToFront();
-                lbSpeedRes.SetBounds(sx, Z(174), Math.Max(Z(60), sw2 - sbw - Z(10)), Z(30));
+                lbSpeedRes.SetBounds(sx, Z(176), Math.Max(Z(60), sw2 - sbw - Z(10)), Z(32));
                 lbSpeedRes.BringToFront();
 
+                // 左侧：大开关与优先地区同一条底边，下方两行额度提示，行距留够
+                int by = sy + Z(18) + Z(16);
+                btnPower.SetBounds(Z(24), by, Z(236), Z(56));
+                int pfx = Z(24) + Z(236) + Z(28);
+                int pfw = Math.Min(Z(190), Math.Max(Z(132), sx - Z(14) - pfx));
+                lbPreferCap.SetBounds(pfx, by + Z(2), pfw, Z(18));
+                selPrefer.SetBounds(pfx, by + Z(23), pfw, Z(31));
+                bool freeRow = Vip.EnforceFreeLimits && !Vip.IsVip;
+                lbFreeHint.Visible = freeRow;
+                int hintW = Math.Max(Z(200), sx - Z(48));
+                lbFreeHint.SetBounds(Z(24), by + Z(64), hintW, Z(18));
+                lbPowerHint.SetBounds(Z(24), freeRow ? by + Z(84) : by + Z(64), hintW, Z(18));
+
                 int gap = Z(12);
-                int gy = topY + Z(224) + Z(12);
+                int gy = topY + Z(244) + Z(12);
                 int gw = (cw - gap * 2) / 3;
                 cardS1.SetBounds(x0, gy, gw, Z(86));
                 cardS2.SetBounds(x0 + gw + gap, gy, gw, Z(86));
@@ -1771,23 +1715,16 @@ namespace AirPort
                 btnRegenSub.SetBounds(cw - Z(18) - Z(140), Z(82), Z(140), Z(28));
                 lbSubNote.SetBounds(Z(18), Z(84), Math.Max(Z(120), cw - Z(36) - Z(152)), Z(26));
 
-                cardSrc.SetBounds(x0, Z(404), cw, Z(104));
+                cardSrc.SetBounds(x0, Z(404), cw, Z(126));
                 lbSrcT.SetBounds(Z(18), Z(12), Z(220), Z(24));
                 lbSrcNote2.SetBounds(Z(18), Z(36), Math.Max(Z(120), cw - Z(36)), Z(18));
                 boxSrc.SetBounds(Z(18), Z(58), Math.Max(Z(80), cw - Z(36) - Z(96)), Z(34));
                 txtSrcEdit.SetBounds(Z(10), Z(8), Math.Max(Z(40), cw - Z(36) - Z(96) - Z(20)), Z(18));
                 btnSrcApply.SetBounds(cw - Z(18) - Z(88), Z(58), Z(88), Z(34));
+                // 源池：不占板块，作为自定义源卡片里的一行灰色脚注，点开看每个源的地址和状态
+                lbPoolLine.SetBounds(Z(18), Z(100), Math.Max(Z(120), cw - Z(36)), Z(20));
 
-                // 内置免费源：紧跟订阅源卡片，一行标题 + 一行统计 + 一行源名，右侧两个小胶囊
-                cardPool.SetBounds(x0, Z(520), cw, Z(80));
-                int pwAll = Z(92), pwUpd = Z(80);
-                lbPoolT.SetBounds(Z(18), Z(10), Math.Max(Z(80), cw - Z(36) - pwAll - pwUpd - Z(16)), Z(24));
-                btnPoolAll.SetBounds(cw - Z(18) - pwAll, Z(9), pwAll, Z(28));
-                btnPoolUpd.SetBounds(cw - Z(18) - pwAll - Z(8) - pwUpd, Z(9), pwUpd, Z(28));
-                lbPoolSum.SetBounds(Z(18), Z(36), cw - Z(36), Z(16));
-                lbPoolChips.SetBounds(Z(18), Z(54), cw - Z(36), Z(18));
-
-                int logY = Z(612);   // 四张卡按 216/120/104/80 + 12 间距依次排下来，日志卡从 612 起
+                int logY = Z(542);   // 三张卡 216/120/126 + 12 间距，日志卡从 542 起
                 cardLog.SetBounds(x0, logY, cw, Math.Max(Z(96), h - pad - logY));
                 txtLog.SetBounds(Z(18), Z(12), Math.Max(Z(10), cw - Z(36)), Math.Max(Z(30), h - pad - logY - Z(24)));
             }
@@ -1809,12 +1746,12 @@ namespace AirPort
                 };
                 int wA = lw(labelAuto);
                 labelAuto.SetBounds(x, barY, wA, barHh); x += wA + Z(6);
-                swAuto.SetBounds(x, barY + Z(4), Z(50), Z(22)); x += Z(50) + Z(18);
+                swAuto.SetBounds(x, barY + Z(1), Z(46), Z(28)); x += Z(46) + Z(18);
                 int wS = lw(labelSys);
                 labelSys.SetBounds(x, barY, wS, barHh); x += wS + Z(6);
-                swSys.SetBounds(x, barY + Z(4), Z(50), Z(22)); x += Z(50) + Z(18);
+                swSys.SetBounds(x, barY + Z(1), Z(46), Z(28)); x += Z(46) + Z(18);
                 if (labelBoot != null) { int wB = lw(labelBoot); labelBoot.SetBounds(x, barY, wB, barHh); x += wB + Z(6); }
-                if (swBoot != null) swBoot.SetBounds(x, barY + Z(4), Z(50), Z(22));
+                if (swBoot != null) swBoot.SetBounds(x, barY + Z(1), Z(46), Z(28));
             }
 
             // 会员页（第 5 页）排版在自己的 LayoutVip 里，这里统一调用：切走时它会把自己那几张卡收起来
@@ -1838,7 +1775,7 @@ namespace AirPort
             if (btnRetest != null) { right -= Z(96); btnRetest.SetBounds(right, Z(8), Z(96), Z(28)); right -= Z(16); }
             btnSortSpeed.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74) + Z(8);
             btnSortDelay.SetBounds(right - Z(74), Z(8), Z(74), Z(28)); right -= Z(74) + Z(20);
-            int swW = Z(44), swH = Z(19), lbW = Z(74);
+            int swW = Z(31), swH = Z(19), lbW = Z(74);
             int switchX = right - swW;
             if (switchX < Z(210)) switchX = Z(210);
             if (swAutoList != null) swAutoList.SetBounds(switchX, rowMid - swH / 2, swW, swH);

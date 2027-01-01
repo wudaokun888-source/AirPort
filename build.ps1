@@ -11,11 +11,11 @@ $refs = @('System.dll','System.Core.dll','System.Windows.Forms.dll','System.Draw
         ForEach-Object { "/r:$fw\$_" }
 
 # MakeIcon.cs 是单独生成 app.ico 的小工具，自带 Main，不能一起编进主程序
-$src = @('Core.cs','Ui.cs','Glass.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs','FloatSpeed.cs','MenuPopup.cs','AlertBox.cs','Legal.cs','Support.cs','SupportSettings.cs','UpdatePage.cs','Vip.cs','Vault.cs','Sig.cs','Guard.cs','ApCore.cs','VipPage.cs','Notif.cs','Stats.cs') |
+$src = @('Core.cs','Ui.cs','Glass.cs','Settings.cs','Home.cs','Clash.cs','SubServer.cs','Program.cs','IconArt.cs','Updater.cs','FloatSpeed.cs','MenuPopup.cs','AlertBox.cs','Legal.cs','Guide.cs','Support.cs','SupportSettings.cs','UpdatePage.cs','Vip.cs','Vault.cs','Sig.cs','Guard.cs','ApCore.cs','VipPage.cs','Notif.cs','Stats.cs') |
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver='1.90'
+$ver='1.89.15'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
@@ -26,8 +26,8 @@ using System.Reflection;
 [assembly: AssemblyCompany("Rich")]
 [assembly: AssemblyDescription("AirPort $ver · 免费节点测速与本地代理客户端")]
 [assembly: AssemblyCopyright("Copyright © Rich")]
-[assembly: AssemblyVersion("$ver.0.0")]
-[assembly: AssemblyFileVersion("$ver.0.0")]
+[assembly: AssemblyVersion("$ver.0")]
+[assembly: AssemblyFileVersion("$ver.0")]
 [assembly: AssemblyInformationalVersion("$ver")]
 "@ | Set-Content -Path $asmInfo -Encoding UTF8
 $src = @($asmInfo) + $src
@@ -57,7 +57,7 @@ if (Test-Path $coreDll) { $res += "/resource:$coreDll,AirPort.apxcore.dll" }
 else { throw "未找到 apxcore.dll（授权内核），先放回工程目录再编译" }
 
 $out = if ($Lite) { Join-Path $here 'AirPort-lite.exe' } else { Join-Path $here 'AirPort.exe' }
-& $csc /nologo /target:winexe /platform:anycpu /optimize+ "/win32icon:$here\app.ico" "/out:$out" @res @refs @src
+& $csc /nologo /target:winexe /platform:anycpu /optimize+ "/win32icon:$here\app.ico" "/win32manifest:$here\app.manifest" "/out:$out" @res @refs @src
 if ($LASTEXITCODE -ne 0) { throw "编译失败" }
 $len = (Get-Item $out).Length
 Write-Host ("编译完成：{0}  {1:N0} 字节" -f $out, $len)
@@ -92,6 +92,27 @@ if (-not (Test-Path $signer)) {
 & $signer $out
 if ($LASTEXITCODE -ne 0) { throw "完整性签名失败（会员功能会不可用）" }
 Write-Host "完整性签名完成"
+
+# 签名落盘自检：槽位如果还是 88 个 A，说明签名没写进 exe（脚本被管道提前截断、或签名工具静默失败），
+# 这种包发出去 Guard 会判「完整性未通过」，会员直接作废——所以这里必须硬失败，不允许带着未签名产物继续。
+$sb = [System.IO.File]::ReadAllBytes($out)
+$mark = [System.Text.Encoding]::Unicode.GetBytes("APXSIG#a91f2c:")
+$slotA = [System.Text.Encoding]::Unicode.GetBytes(("A" * 88))
+$seed = -1
+for ($i = 0; $i -le $sb.Length - $mark.Length - $slotA.Length; $i++) {
+    if ($sb[$i] -ne $mark[0]) { continue }
+    $ok = $true
+    for ($j = 1; $j -lt $mark.Length; $j++) { if ($sb[$i + $j] -ne $mark[$j]) { $ok = $false; break } }
+    if (-not $ok) { continue }
+    $p = $i + $mark.Length
+    $same = $true
+    for ($j = 0; $j -lt $slotA.Length; $j++) { if ($sb[$p + $j] -ne $slotA[$j]) { $same = $false; break } }
+    if ($same) { $seed = $p }
+}
+if ($seed -ge 0) { throw "完整性签名未落盘：槽位（偏移 $seed）仍是占位符，这个包会让会员被判定为篡改" }
+Write-Host "签名落盘校验通过"
+
+
 
 
 
