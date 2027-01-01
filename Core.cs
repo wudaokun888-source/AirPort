@@ -899,7 +899,8 @@ namespace AirPort
             if (!m.Success) return null;
             string o = m.Groups[1].Value, r = m.Groups[2].Value, b = m.Groups[3].Value, p = m.Groups[4].Value;
             if (which == 0) return "https://ghproxy.net/" + url;
-            if (which == 1) return "https://cdn.jsdelivr.net/gh/" + o + "/" + r + "@" + b + "/" + p;
+            if (which == 1) return "https://gh-proxy.com/" + url;
+            if (which == 2) return "https://cdn.jsdelivr.net/gh/" + o + "/" + r + "@" + b + "/" + p;
             return null;
         }
 
@@ -908,7 +909,7 @@ namespace AirPort
             // 镜像与原址同时竞速：谁先返回有效内容用谁，不再串行等超时。
             // 原来靠每 100 毫秒轮询一次判断谁先回来，抢到之后另外两路还挂着跑满 8 秒；
             // 改成事件通知 + 主动 Abort：16 个源并行抓取整体从 7 秒降到 1 秒左右，也不留下一堆空转线程。
-            string[] tries = new string[] { MirrorOf(url, 0), MirrorOf(url, 1), url };
+            string[] tries = new string[] { MirrorOf(url, 0), MirrorOf(url, 1), MirrorOf(url, 2), url };
             List<string> cand = new List<string>();
             foreach (string u in tries) if (!string.IsNullOrEmpty(u)) cand.Add(u);
             if (cand.Count == 0) return null;
@@ -1581,60 +1582,154 @@ namespace AirPort
 
         // TCP 端口预筛：全并发、不用线程。建连是纯等待（等的是内核网络栈），拿线程去等纯属浪费：
         // 原来固定开 384 个线程轮询，线程栈加上下文切换本身就要吃掉预筛一半时间。
+        // 与安卓端 tcpPrescreen 同一套做法：限并发（512 个同时在飞）+ 按轮给足总预算。
+        // 之前是一次性把几千个 socket 全打出去，本机临时端口和半开连接队列被打爆，
+        // 大量「其实能通」的节点被误判成不可达（实测通过率只有 8.7%，安卓是 28%）。
+        sealed class ProbeSlot
+        {
+            public Socket Sock;
+            public Node Node;
+            public Stopwatch Sw;
+            public volatile bool Done;
+            public volatile bool Connected;
+        }
+
+        public const int PrescreenConc = 512;
+
+        public static bool IsIpLiteral(string host)
+        {
+            if (host == null) return false;
+            int dots = 0;
+            foreach (char c in host)
+            {
+                if (c == '.') dots++;
+                else if (c < '0' || c > '9') return false;
+            }
+            return dots == 3;
+        }
+
+        // 免费源里大批节点写的是域名，逐条同步解析会把预筛拖死：先用线程池批量解析成 IP
+        public static Dictionary<string, string> ResolveHosts(List<Node> all, int threads, int budgetMs)
+        {
+            Dictionary<string, string> map = new Dictionary<string, string>();
+            if (all == null || all.Count == 0) return map;
+            HashSet<string> hosts = new HashSet<string>();
+            foreach (Node n in all)
+            {
+                if (n.Server == null || n.Server.Length == 0) continue;
+                if (IsIpLiteral(n.Server)) continue;
+                hosts.Add(n.Server);
+            }
+            if (hosts.Count == 0) return map;
+            object lk = new object();
+            int cursor = -1;
+            List<string> list = new List<string>(hosts);
+            List<Thread> ths = new List<Thread>();
+            for (int i = 0; i < threads; i++)
+            {
+                Thread th = new Thread(delegate()
+                {
+                    while (true)
+                    {
+                        int idx;
+                        lock (lk) { cursor++; idx = cursor; }
+                        if (idx >= list.Count) return;
+                        try
+                        {
+                            IPAddress[] ips = Dns.GetHostAddresses(list[idx]);
+                            foreach (IPAddress ip in ips)
+                            {
+                                if (ip.AddressFamily == AddressFamily.InterNetwork)
+                                {
+                                    lock (lk) map[list[idx]] = ip.ToString();
+                                    break;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                });
+                th.IsBackground = true;
+                ths.Add(th);
+                th.Start();
+            }
+            int endAt = Environment.TickCount + budgetMs;
+            foreach (Thread th in ths)
+            {
+                int left = endAt - Environment.TickCount;
+                if (left > 0) th.Join(left);
+            }
+            return map;
+        }
+
         public static List<Node> TcpFilter(List<Node> nodes, int timeoutMs)
+        {
+            return TcpFilter(nodes, timeoutMs, null, false);
+        }
+
+        // ipMap：域名 -> IP 的批量解析结果；skipUnresolved：没解析出 IP 的域名节点直接跳过（快速筛选用，别在选择循环里做 DNS）
+        public static List<Node> TcpFilter(List<Node> nodes, int timeoutMs, Dictionary<string, string> ipMap, bool skipUnresolved)
         {
             List<Node> ok = new List<Node>();
             if (nodes == null || nodes.Count == 0) return ok;
 
             object lk = new object();
-            int pending = nodes.Count;
-            ManualResetEvent settled = new ManualResetEvent(false);
-            // 还没回应的连接留着引用：等超时后统一关掉，别让它们占着本机端口等 GC
-            List<Socket> live = new List<Socket>();
+            List<ProbeSlot> inflight = new List<ProbeSlot>();
+            int next = 0, skipped = 0;
+            // 每个候选都要真被探一次：轮数 = 候选数/并发数，按轮给够预算，不能固定「超时+几秒」
+            int waves = (nodes.Count + PrescreenConc - 1) / PrescreenConc;
+            long hardEnd = Environment.TickCount + (long)(waves + 2) * (timeoutMs + 600L) + 5000L;
 
-            foreach (Node n in nodes)
+            while (true)
             {
-                Socket s = null;
-                try
+                while (next < nodes.Count && inflight.Count < PrescreenConc)
                 {
-                    s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                    s.NoDelay = true;
-                    Stopwatch sw = Stopwatch.StartNew();
-                    Socket captured = s;
-                    lock (lk) live.Add(captured);
-                    s.BeginConnect(n.Server, n.Port, delegate(IAsyncResult ar)
+                    Node n = nodes[next++];
+                    string host = n.Server;
+                    string ip;
+                    if (ipMap != null && host != null && ipMap.TryGetValue(host, out ip) && ip != null && ip.Length > 0) host = ip;
+                    else if (skipUnresolved && !IsIpLiteral(n.Server)) { skipped++; continue; }
+                    try
                     {
-                        try
+                        Socket s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                        s.NoDelay = true;
+                        ProbeSlot slot = new ProbeSlot();
+                        slot.Sock = s;
+                        slot.Node = n;
+                        slot.Sw = Stopwatch.StartNew();
+                        inflight.Add(slot);
+                        s.BeginConnect(host, n.Port, delegate(IAsyncResult ar)
                         {
-                            if (captured.Connected)
-                            {
-                                sw.Stop();
-                                n.TcpMs = (int)Math.Max(1, sw.ElapsedMilliseconds);
-                                lock (lk) ok.Add(n);
-                            }
-                        }
-                        catch { }
-                        finally
-                        {
-                            try { captured.Close(); } catch { }
-                            lock (lk) live.Remove(captured);
-                            if (Interlocked.Decrement(ref pending) == 0) settled.Set();
-                        }
-                    }, null);
+                            ProbeSlot sl = (ProbeSlot)ar.AsyncState;
+                            try { if (sl.Sock.Connected) sl.Connected = true; } catch { }
+                            sl.Done = true;
+                        }, slot);
+                    }
+                    catch { skipped++; }
                 }
-                catch
+                if (inflight.Count == 0 && next >= nodes.Count) break;
+
+                Thread.Sleep(40);
+                List<ProbeSlot> finished = new List<ProbeSlot>();
+                foreach (ProbeSlot sl in inflight)
                 {
-                    try { if (s != null) { s.Close(); lock (lk) live.Remove(s); } } catch { }
-                    if (Interlocked.Decrement(ref pending) == 0) settled.Set();
+                    if (sl.Done || sl.Sw.ElapsedMilliseconds > timeoutMs) finished.Add(sl);
                 }
+                foreach (ProbeSlot sl in finished)
+                {
+                    inflight.Remove(sl);
+                    if (sl.Connected)
+                    {
+                        sl.Node.TcpMs = (int)Math.Max(1, sl.Sw.ElapsedMilliseconds);
+                        ok.Add(sl.Node);
+                    }
+                    try { sl.Sock.Close(); } catch { }
+                }
+                if (Environment.TickCount > hardEnd) break;
             }
-            // 全发出去了：最多等到超时，被系统丢掉的连接不再等
-            settled.WaitOne(timeoutMs + 1000, false);
-            lock (lk)
-            {
-                foreach (Socket s in live) { try { s.Close(); } catch { } }
-                live.Clear();
-            }
+            foreach (ProbeSlot sl in inflight) { try { sl.Sock.Close(); } catch { } }
+            inflight.Clear();
+            if (skipped > 0) Log("  预筛跳过非法/未解析地址 " + skipped + " 个");
             ok.Sort(delegate(Node a, Node b) { return a.TcpMs.CompareTo(b.TcpMs); });
             return ok;
         }
@@ -2245,73 +2340,152 @@ namespace AirPort
             return 0;
         }
 
-        // 多连接吞吐：真实带宽经常跑不满单条 TCP，用几条连接同时下载、统计时间窗内的总字节，
-        // 才能测出「这条线路到底多快」。到样本上限 or 时间窗到点即收尾，按实际耗时折算 KB/s。
-        public static double MeasureSpeedMulti(int proxyPort, int conns, long totalCap, int windowMs, out string err)
+        // —— 与安卓端 Kernel.speed / speedMulti 同一套测速实现 ——
+        // 安卓端：每条连接自己计时、自己算速率，样本从 6 个 100MB 级大站里轮换，
+        // 一条连接失败就换下一个样本，首块数据 1.2 秒还没到就判死。
+        // 电脑端原来用「全局墙钟 + 全线程共享 6MB + 只有 cloudflare 源」，
+        // 换源后被前面耗掉的时间算进本条连接的分母，403 错误页那几 KB 也被当成「已经跑出流量」，
+        // 结果同一节点电脑端测 1–3 KB/s、安卓端测 1500 KB/s。这里改成与安卓逐条连接对齐。
+        // 样本按「HTTP 优先、多站轮换」排：免费节点里大量线路的 TLS 会被干扰（实测 SOCKS 节点
+        // 走 HTTPS 直接 SSL 报错、走 HTTP 能跑），先试 HTTP 大样本才测得动。
+        // 实测（2027-01-02，笔记本 + 小米14 同网）：经节点下载时，各样本站可用性差别极大——
+        // proof.ovh.net、cachefly(https)、thinkbroadband 基本都能跑；cloudflare 对代理出口直接 403；
+        // tele2 多数节点 502；cachefly(http) 常回一个 11 字节的空响应。
+        // 所以顺序按「经节点实测可用率」重排，不可用的丢到末尾兜底。
+        static readonly string[] SpeedUrls = new string[] {
+            "https://proof.ovh.net/files/100Mb.dat",
+            "https://cachefly.cachefly.net/100mb.test",
+            "http://ipv4.download.thinkbroadband.com/100MB.zip",
+            "https://lg-sin.fdcservers.net/100MBtest.zip",
+            "https://sgp-ping.vultr.com/vultr.com.100MB.bin",
+            "https://speed.cloudflare.com/__down?bytes=",
+            "http://cachefly.cachefly.net/100mb.test",
+            "http://speedtest.tele2.net/100MB.zip"
+        };
+
+        // 本轮筛选中第一个跑出流量的样本，后续节点优先用它，省掉每个节点都要试错的那 1~2 秒
+        static volatile string SpeedHintBest = "";
+
+        static string SpeedUrlKey(string u)
+        {
+            int i = u.IndexOf("&r=");
+            return i > 0 ? u.Substring(0, i) : u;
+        }
+
+        static double SpeedOne(int proxyPort, string url, long capBytes, int windowMs, double earlyKBps, double abortKBps, out string err)
+        {
+            err = "";
+            double result = 0;
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Proxy = new WebProxy("http://127.0.0.1:" + proxyPort);
+                req.Timeout = 6000;
+                req.ReadWriteTimeout = windowMs + 2000;
+                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AirPort/1.24";
+                req.KeepAlive = false;
+                Stopwatch sw = Stopwatch.StartNew();
+                long total = 0;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream s = resp.GetResponseStream())
+                {
+                    byte[] first = new byte[32768];
+                    int[] holder = new int[1];
+                    holder[0] = -2;
+                    Stream ss = s;
+                    Thread rt = new Thread(delegate()
+                    {
+                        try { holder[0] = ss.Read(first, 0, first.Length); }
+                        catch { holder[0] = -1; }
+                    });
+                    rt.IsBackground = true;
+                    rt.Start();
+                    rt.Join(1200);
+                    int n = holder[0];
+                    if (n <= 0) { try { req.Abort(); } catch { } return 0; }
+                    total += n;
+                    byte[] buf = new byte[65536];
+                    while (true)
+                    {
+                        long el = sw.ElapsedMilliseconds;
+                        if (el > windowMs) break;
+                        if (total >= capBytes) break;
+                        if (earlyKBps > 0 && el > 2000 && total / 1024.0 / (el / 1000.0) < earlyKBps / 3.0) break;
+                        if (abortKBps > 0 && el > 1800 && total / 1024.0 / (el / 1000.0) < abortKBps * 0.5) break;
+                        int m = s.Read(buf, 0, buf.Length);
+                        if (m <= 0) break;
+                        total += m;
+                    }
+                }
+                long dt = sw.ElapsedMilliseconds;
+                if (dt < 50) dt = 50;
+                result = total / 1024.0 / (dt / 1000.0);
+            }
+            catch (Exception ex) { err = ex.Message; result = 0; }
+            return result;
+        }
+
+        // 多连接吞吐：真实带宽经常跑不满单条 TCP，用几条连接同时下载、统计各自的速率再相加。
+        // bytesPerConn：每条连接最多下载多少字节；windowMs：每条连接的时间窗。
+        public static double MeasureSpeedMulti(int proxyPort, int conns, long bytesPerConn, int windowMs, out string err)
+        {
+            return MeasureSpeedMulti(proxyPort, conns, bytesPerConn, windowMs, 0, 0, out err);
+        }
+
+        // earlyKBps：达标线。任一条连接跑到 2 秒时还不到达标线的三分之一，就判它跑不动、提前收尾。
+        // abortKBps：保留名单最慢速度的 0.95。跑到 1.8 秒还不到它的一半，直接中断，不再白等整窗。
+        public static double MeasureSpeedMulti(int proxyPort, int conns, long bytesPerConn, int windowMs, double earlyKBps, double abortKBps, out string err)
         {
             err = "";
             if (conns < 1) conns = 1;
-            string lastErr = "";
-            long total = 0;
-            Stopwatch wall = Stopwatch.StartNew();
-            long perConn = Math.Max(256 * 1024, totalCap / conns + 262144);
-            // 测速源按命中率排：HTTPS 到 cloudflare 在免费节点上经常被判 0（握手被干扰），
-            // 单源一刀切会让精测把粗筛里明明有吞吐的节点全打成 0，所以留四个源轮着试。
-            string[] speedSrcs = new string[] {
-                "http://speed.cloudflare.com/__down?bytes=",
-                "https://speed.cloudflare.com/__down?bytes=",
-                "http://cachefly.cachefly.net/3mb.test",
-                "https://cachefly.cachefly.net/3mb.test"
-            };
-            List<Thread> ts = new List<Thread>();
+            long cap = Math.Max(256 * 1024, bytesPerConn);
+            double perEarly = earlyKBps > 0 ? earlyKBps / conns : 0;
+            double perAbort = abortKBps > 0 ? abortKBps / conns : 0;
+            double[] res = new double[conns];
+            string[] errs = new string[conns];
+            Thread[] ths = new Thread[conns];
             for (int i = 0; i < conns; i++)
             {
                 int slot = i;
                 Thread t = new Thread(delegate()
                 {
-                    for (int k = 0; k < speedSrcs.Length; k++)
+                    double best = 0;
+                    Stopwatch connSw = Stopwatch.StartNew();
+                    long hardEnd = windowMs + 6000;
+                    string hint = SpeedHintBest;
+                    // 先试本轮已验证能跑的样本；不行再按顺序把剩下的样本全部试一遍（原来只给 3 次机会，
+                    // 3 条连接里通常有 2 条落在 403/502 的空源上，等于只有 1 条连接在测，速度自然只有真实的 1/3）
+                    for (int k = 0; k <= SpeedUrls.Length; k++)
                     {
-                        if (wall.ElapsedMilliseconds > windowMs) return;
-                        if (System.Threading.Interlocked.Read(ref total) >= totalCap) return;
-                        try
+                        string u;
+                        if (k == 0 && !string.IsNullOrEmpty(hint)) u = hint;
+                        else u = SpeedUrls[(slot + k) % SpeedUrls.Length];
+                        if (u.IndexOf("__down") >= 0) u += cap.ToString() + "&r=" + Guid.NewGuid().ToString("N");
+                        string oneErr;
+                        double v = SpeedOne(proxyPort, u, cap, windowMs, perEarly, perAbort, out oneErr);
+                        if (v > best) best = v;
+                        if (!string.IsNullOrEmpty(oneErr)) errs[slot] = oneErr;
+                        if (v > 0)
                         {
-                            string u = speedSrcs[(slot + k) % speedSrcs.Length];
-                            if (u.IndexOf("bytes=") >= 0) u += perConn.ToString() + "&r=" + Guid.NewGuid().ToString("N");
-                            long before = System.Threading.Interlocked.Read(ref total);
-                            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(u);
-                            req.Proxy = new WebProxy("http://127.0.0.1:" + proxyPort);
-                            req.Timeout = Math.Max(1500, Math.Min(windowMs, 5000));
-                            req.ReadWriteTimeout = windowMs;
-                            req.UserAgent = "Mozilla/5.0 AirPort/1.24";
-                            req.KeepAlive = false;
-                            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                            using (Stream s = resp.GetResponseStream())
-                            {
-                                byte[] buf = new byte[65536];
-                                while (true)
-                                {
-                                    int n = s.Read(buf, 0, buf.Length);
-                                    if (n <= 0) break;
-                                    System.Threading.Interlocked.Add(ref total, n);
-                                    if (System.Threading.Interlocked.Read(ref total) >= totalCap) break;
-                                    if (wall.ElapsedMilliseconds > windowMs) break;
-                                }
-                            }
-                            if (System.Threading.Interlocked.Read(ref total) > before) return;  // 这个源已经跑出流量，不再换源
+                            string key = SpeedUrlKey(u);
+                            if (key != SpeedHintBest) SpeedHintBest = key;
+                            break;                       // 这条连接已经跑出速度，不再换样本
                         }
-                        catch (Exception ex) { lock (ts) { lastErr = ex.Message; } }
+                        if (connSw.ElapsedMilliseconds + 1200 > hardEnd) break;
+                        if (connSw.ElapsedMilliseconds > windowMs) break;
                     }
+                    res[slot] = best;
                 });
-                t.IsBackground = true; ts.Add(t); t.Start();
+                t.IsBackground = true;
+                ths[i] = t;
+                t.Start();
             }
-            foreach (Thread t in ts) t.Join();
-            long got = System.Threading.Interlocked.Read(ref total);
-            err = lastErr;
-            if (got <= 0) return 0;
-            double sec = Math.Max(0.4, wall.Elapsed.TotalSeconds);
-            return (got / 1024.0) / sec;
+            foreach (Thread t in ths) t.Join(windowMs + 8000);
+            double sum = 0;
+            foreach (double v in res) sum += v;
+            foreach (string e in errs) if (!string.IsNullOrEmpty(e)) err = e;
+            return sum;
         }
-
         // 首页「下载测速」用：30 秒全速窗口，边下边回报瞬时速度。
         // 样本都是 100MB 级真样本（cloudflare 的 __down 现在对国内 IP 直接 403，已弃用），
         // 每条连接读完就接着开下一个，窗口内始终有流量，才压得出线路真实带宽。
@@ -2331,12 +2505,12 @@ namespace AirPort
         }
 
         static readonly string[] LiveSamples = new string[] {
-            "https://speed.cloudflare.com/__down?bytes=104857600",
-            "https://cachefly.cachefly.net/100mb.test",
             "https://proof.ovh.net/files/100Mb.dat",
-            "https://sgp-ping.vultr.com/vultr.com.100MB.bin",
+            "https://cachefly.cachefly.net/100mb.test",
             "http://ipv4.download.thinkbroadband.com/100MB.zip",
-            "https://lg-sin.fdcservers.net/100MBtest.zip"
+            "https://lg-sin.fdcservers.net/100MBtest.zip",
+            "https://sgp-ping.vultr.com/vultr.com.100MB.bin",
+            "https://speed.cloudflare.com/__down?bytes=104857600"
         };
 
         public static double MeasureSpeedLive(int proxyPort, int conns, int windowMs, Action<double, long, int> tick, out long gotBytes, out string err, LiveFlag stopper = null)
