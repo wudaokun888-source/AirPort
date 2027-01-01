@@ -25,7 +25,8 @@ class FillButton(ctx: Context) : View(ctx) {
     var label: String = "获取免费节点"
     var accent: Int = 0xFF007AFF.toInt()
     var emptyColor: Int = 0xFFE5E5EA.toInt()
-    var radiusDp: Float = 12f
+    // iOS 胶囊：给到远超半高，drawRoundRect 会夹到半高，两端就是真半圆
+    var radiusDp: Float = 99f
     var textSizeSp: Float = 17f
 
     private var busyFlag = false

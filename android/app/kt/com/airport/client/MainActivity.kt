@@ -616,7 +616,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         val t = tv(text, 16, textColor, true)
         t.gravity = Gravity.CENTER
         t.includeFontPadding = false
-        t.background = bg(bgColor, 12f)
+        // iOS 胶囊：圆角给到远超半高，GradientDrawable 会夹到控件半高，两端就是真半圆
+        t.background = bg(bgColor, 99f)
         t.setPadding(dp(16f), dp(13f), dp(16f), dp(13f))
         t.minHeight = dp(44f)
         pressable(t)
@@ -761,21 +762,21 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         root.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         content = c
 
-        // 底部 tab bar：按 iOS 规范 —— 49dp 高、图标 + 10pt 标签、顶部 0.5dp 发丝线、选中系统蓝
-        // Liquid Glass：不再是一条贴着底边的实心栏，而是浮在底景上的一块玻璃胶囊
+        // 底部工具栏：照 iOS「文件」App 的浮起胶囊工具栏做
+        // 外层透明留白（左右 16dp、底部 10dp）；内层是一枚浮起的胶囊容器，
+        // 四个子项等分铺满，选中项在容器内用灰色药丸子高亮，图标在上、文字在下
         val navWrap = LinearLayout(this)
         navWrap.orientation = LinearLayout.VERTICAL
         navWrap.setBackgroundColor(Color.TRANSPARENT)
-        navWrap.setPadding(dp(12f), dp(2f), dp(12f), dp(10f))
+        navWrap.setPadding(dp(16f), dp(2f), dp(16f), dp(10f))
         val nav = LinearLayout(this)
         nav.orientation = LinearLayout.HORIZONTAL
         nav.gravity = Gravity.CENTER_VERTICAL
-        nav.setPadding(dp(2f), dp(6f), dp(2f), dp(6f))
-        nav.minimumHeight = dp(56f)
+        nav.setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
         nav.background = bg(CARD, 99f)
         nav.clipToOutline = true
         nav.elevation = dp(8f).toFloat()
-        navWrap.addView(nav, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        navWrap.addView(nav, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56f)))
         val tabs = arrayOf("概览", "节点", "获取", "设置")
         tabIcons = Array(tabs.size) { i -> TabIcon(this, i) }
         refreshUpdBadges()   // 客服未读与「有新版本」合并成一个点
@@ -783,10 +784,12 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
             val item = LinearLayout(this)
             item.orientation = LinearLayout.VERTICAL
             item.gravity = Gravity.CENTER
-            item.addView(tabIcons[i], LinearLayout.LayoutParams(dp(26f), dp(26f)))
-            val t = tv(tabs[i], 11, SUB)
+            // 整块 >=44dp 命中区，等分铺满容器
+            item.minimumHeight = dp(44f)
+            item.addView(tabIcons[i], LinearLayout.LayoutParams(dp(24f), dp(24f)))
+            val t = tv(tabs[i], 10, SUB)
             t.gravity = Gravity.CENTER
-            t.setPadding(0, dp(3f), 0, 0)
+            t.setPadding(0, dp(2f), 0, 0)
             item.addView(t)
             item.setOnClickListener {
                 // 在设置二级页里再点「设置」，回到目录
@@ -805,7 +808,8 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 }
                 false
             }
-            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            lp.setMargins(dp(3f), 0, dp(3f), 0)
             nav.addView(item, lp)
             t
         }
@@ -821,7 +825,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         switchPage(if (lastPage in 0..3) lastPage else 0)
     }
 
-    /** 底部 tab 上色：选中项蓝色色块 + 白字，未选中透明 + 灰字 */
+    /** 底部工具栏上色：选中项在容器内浮出一枚灰色药丸，图标与文字用系统蓝；未选中透明 + 灰 */
     private fun paintTabs(sel: Int) {
         navItems.forEachIndexed { k, t ->
             val on = k == sel
@@ -833,7 +837,18 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 ic.tint = if (on) ACCENT else SUB
                 ic.emphasized = on
             }
+            // 选中药丸挂在子项这一层的背景上（药丸圆角 = 子项半高，两端真半圆）
+            val item = t.parent as? View
+            if (item != null) item.background = if (on) tabPill() else null
         }
+    }
+
+    /** 选中态灰色药丸：深色模式用 20% 白、浅色模式用 8% 黑，圆角恒等子项半高（两端真半圆） */
+    private fun tabPill(): android.graphics.drawable.Drawable {
+        val g = GradientDrawable()
+        g.cornerRadius = dp(22f).toFloat()
+        g.setColor(if (Theme.dark) 0x33FFFFFF else 0x14000000)
+        return g
     }
 
     private fun switchPage(i: Int) {
@@ -1153,7 +1168,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
 
         val toggle = button("启动代理", ACCENT, Color.WHITE)
         toggle.textSize = 17f
-        toggle.background = bg(ACCENT, 14f)
+        toggle.background = bg(ACCENT, 99f)
         toggle.setPadding(dp(16f), dp(16f), dp(16f), dp(16f))
         toggle.minHeight = dp(52f)
         toggle.setOnClickListener { toggleProxy() }
@@ -1749,7 +1764,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
                 on -> RED
                 busy -> CARD2
                 else -> ACCENT
-            }, 12f
+            }, 99f
         )
         btnToggle?.setTextColor(if (busy && !on) SUB else Color.WHITE)
         ovDur?.text = if (on) upTime() else "—"
@@ -2580,7 +2595,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         logWrap.addView(sc, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val jump = tv("回到最新 ↓", 11, Color.WHITE, true)
         jump.setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
-        jump.background = bg(ACCENT, 14f)
+        jump.background = bg(ACCENT, 99f)
         val jlp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         jlp.gravity = Gravity.BOTTOM or Gravity.END
         jlp.rightMargin = dp(12f)
@@ -3591,6 +3606,8 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
                 legalAccepted = true
                 Prefs.setLegalOk(this, true)
                 dlg.dismiss()
+                // 首次安装：同意免责声明后紧接着弹一次使用说明（看过就记下来，不再打扰）
+                if (!Prefs.guideOk(this)) ui.postDelayed({ showGuide() }, 260L)
             }
         } else {
             val ok = tv("关闭", 15, ACCENT, true)
@@ -3619,6 +3636,119 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         val w = (resources.displayMetrics.widthPixels * 0.9f).toInt()
         val h = (resources.displayMetrics.heightPixels * 0.74f).toInt()
         dlg.window?.setLayout(w, h)
+    }
+
+    /**
+     * 首次安装的使用说明：先讲清「打开就自动抓免费节点 → 两种筛选 → 选节点开代理」，
+     * 主按钮直接把人送到获取页并开始抓，省掉「进来一脸懵」的一段。
+     */
+    private fun showGuide() {
+        val dlg = android.app.Dialog(this)
+        val wrap = android.widget.FrameLayout(this)
+        val cardL = LinearLayout(this)
+        cardL.orientation = LinearLayout.VERTICAL
+        cardL.background = bg(CARD, 20f)
+        cardL.setPadding(dp(20f), dp(20f), dp(20f), dp(16f))
+
+        cardL.addView(tv("使用说明", 17, TXT, true))
+        val sub = tv("三步上手，第一次自动获取约 40～90 秒", 11, SUB)
+        sub.setPadding(0, dp(5f), 0, 0)
+        cardL.addView(sub)
+
+        val line = View(this)
+        line.setBackgroundColor(LINE)
+        val llp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(0.6f))
+        llp.topMargin = dp(14f)
+        cardL.addView(line, llp)
+
+        guideStep(cardL, 1, "自动获取免费节点",
+            "打开就在扫描公开免费源：先粗筛、再精测，前 12 名再独占带宽复测一轮，只留下真能连上的节点")
+        guideStep(cardL, 2, "筛选模式可以二选一",
+            "默认走快速筛选，约 40～90 秒，日常够用；想要更多可用节点，在获取页切「完全筛选」，约 8～13 分钟")
+        guideStep(cardL, 3, "选节点 · 开代理",
+            "默认「自动选择」跟着最快的节点走、掉速自动切换；点「启动代理」把系统流量交给本地内核")
+
+        val foot = tv("免费版每天 2 次获取、累计 30 分钟代理；会员不限次数时长，还能看悬浮窗实时速率。", 11, SUB)
+        foot.setLineSpacing(dp(3f).toFloat(), 1f)
+        val flp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        flp.topMargin = dp(14f)
+        cardL.addView(foot, flp)
+
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val later = tv("稍后自己弄", 15, TXT, true)
+        later.gravity = Gravity.CENTER
+        later.background = bg(CARD2, 99f)
+        later.setOnClickListener {
+            Prefs.setGuideOk(this, true)
+            dismissQuiet(dlg)
+        }
+        val go = tv("开始获取节点", 15, Color.WHITE, true)
+        go.gravity = Gravity.CENTER
+        go.background = bg(ACCENT, 99f)
+        go.setOnClickListener {
+            Prefs.setGuideOk(this, true)
+            dismissQuiet(dlg)
+            switchPage(2)
+            ui.postDelayed({
+                if (!FetchHub.running && !Fetch.running) autoFetchNow("首次启动：自动获取免费节点")
+            }, 420L)
+        }
+        val lp1 = LinearLayout.LayoutParams(0, dp(48f), 1f)
+        lp1.rightMargin = dp(10f)
+        row.addView(later, lp1)
+        row.addView(go, LinearLayout.LayoutParams(0, dp(48f), 1f))
+        val rlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        rlp.topMargin = dp(18f)
+        cardL.addView(row, rlp)
+
+        wrap.addView(
+            cardL, android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+            )
+        )
+        dlg.setContentView(wrap)
+        dlg.setCancelable(true)
+        // 按返回键关掉也算看过，不要下次进来又弹一遍
+        dlg.setOnDismissListener { Prefs.setGuideOk(this, true) }
+        val w0 = dlg.window
+        if (w0 != null) {
+            w0.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            w0.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            w0.setDimAmount(0.5f)
+        }
+        dlg.show()
+        val w1 = dlg.window
+        if (w1 != null) {
+            val at = w1.attributes
+            at.width = resources.displayMetrics.widthPixels - dp(56f)
+            w1.attributes = at
+        }
+    }
+
+    /** 使用说明里的一步：绿色实心序号圆 + 标题 + 说明，行距按 8pt 栅格留白 */
+    private fun guideStep(parent: LinearLayout, num: Int, title: String, desc: String) {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val badge = tv(num.toString(), 10, Color.WHITE, true)
+        badge.gravity = Gravity.CENTER
+        badge.includeFontPadding = false
+        badge.background = bg(GREEN, 99f)
+        val blp = LinearLayout.LayoutParams(dp(18f), dp(18f))
+        blp.topMargin = dp(2f)
+        row.addView(badge, blp)
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(10f), 0, 0, 0)
+        col.addView(tv(title, 14, TXT, true))
+        val d = tv(desc, 11, SUB)
+        d.setLineSpacing(dp(3f).toFloat(), 1f)
+        d.setPadding(0, dp(3f), 0, 0)
+        col.addView(d)
+        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val rlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        rlp.topMargin = dp(14f)
+        parent.addView(row, rlp)
     }
 
     /** 有新版本还没看过：底部「设置」tab 与设置页「检查更新」标题同时亮红点（和电脑端同一规则） */
@@ -3842,7 +3972,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         if (primaryText != null) {
             val pv = tv(primaryText, 15, Color.WHITE, true)
             pv.gravity = Gravity.CENTER
-            pv.background = bg(ACCENT, 13f)
+            pv.background = bg(ACCENT, 99f)
             pv.setOnClickListener {
                 dismissQuiet(dlg)
                 onPrimary?.invoke()
@@ -3854,7 +3984,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         if (secondText != null) {
             val sv = tv(secondText, 14, TXT, true)
             sv.gravity = Gravity.CENTER
-            sv.background = bg(CARD2, 13f)
+            sv.background = bg(CARD2, 99f)
             sv.setOnClickListener {
                 dismissQuiet(dlg)
                 onSecond?.invoke()
@@ -4108,7 +4238,7 @@ AirPort 是一款本地网络调试与代理客户端工具，只在你自己的
         box.addView(bar, blp)
         val cancelBtn = tv("取消下载", 14, SUB, true)
         cancelBtn.gravity = Gravity.CENTER
-        cancelBtn.background = bg(CARD2, 13f)
+        cancelBtn.background = bg(CARD2, 99f)
         val clp2 = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44f))
         clp2.topMargin = dp(16f)
         box.addView(cancelBtn, clp2)

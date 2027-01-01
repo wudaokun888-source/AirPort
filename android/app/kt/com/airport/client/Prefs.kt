@@ -85,6 +85,9 @@ object Prefs {
     // 免责声明/用户协议是否已同意
     fun legalOk(c: Context) = sp(c).getBoolean("legal_ok", false)
     fun setLegalOk(c: Context, v: Boolean) = sp(c).edit().putBoolean("legal_ok", v).apply()
+    // 首次安装的使用说明是否已看过（只弹一次）
+    fun guideOk(c: Context) = sp(c).getBoolean("guide_ok", false)
+    fun setGuideOk(c: Context, v: Boolean) = sp(c).edit().putBoolean("guide_ok", v).apply()
 
     fun floatSpeed(c: Context) = sp(c).getBoolean("float_speed", false)
     fun setFloatSpeed(c: Context, v: Boolean) = sp(c).edit().putBoolean("float_speed", v).apply()
