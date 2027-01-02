@@ -2,19 +2,21 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 
-// AirPort 标志绘制（2027-01 重做）
+// AirPort 标志绘制（2027-01 重做 · 深空墨蓝 + 非对称加速弧）
 // 设计口径按 Apple 图标规范：
 //   · 满幅超椭圆（squircle，n≈4.8），不是普通的四段圆角矩形
-//   · 斜向双色渐变底，顶部一层极淡受光，外圈 1px 内白边
-//   · 单一白色符号：一个节点圆点 + 三道同心的加速弧，居中留白约 30%
-//   · 小尺寸（≤36px）自动简化成「点 + 两道更粗的弧」，16px 下也不糊
+//   · 深空墨蓝斜向三段渐变底，外圈一道极细内白边（不加受光，保持平）
+//   · 单一白色符号：一颗节点圆点 + 两条不等长的弧——内弧短且半透明、外弧长且实白，
+//     读作「一次脉冲向外扩散」，刻意避开等距同心弧那种 Wi-Fi 观感
+//   · 布局按符号包围盒自动几何居中；小尺寸自动降级：<36px 双弧加粗，<24px 只留「点 + 一段弧」
 // Windows 的 exe 图标、窗口左上角标志、托盘、安卓桌面图标共用这一套绘制代码
 static class IconArt
 {
-    // 底色：左上亮蓝 → 右下深靛蓝（和界面里的主按钮同色系）
-    public static readonly Color BlueTop = Color.FromArgb(58, 116, 255);
-    public static readonly Color BlueBottom = Color.FromArgb(15, 52, 190);
-    public static readonly Color Deep = Color.FromArgb(24, 52, 128);   // 浅色界面里的单色标志
+    // 深空墨蓝三段（左上略亮 → 右下近黑）
+    static readonly Color Sky0 = Color.FromArgb(52, 72, 140);
+    static readonly Color Sky1 = Color.FromArgb(34, 48, 100);
+    static readonly Color Sky2 = Color.FromArgb(6, 8, 16);
+    public static readonly Color Deep = Color.FromArgb(28, 42, 96);   // 浅色界面里的单色标志
 
     /// <summary>超椭圆：iOS 图标轮廓，比普通圆角矩形更「鼓」一点</summary>
     public static GraphicsPath Squircle(RectangleF r)
@@ -38,7 +40,7 @@ static class IconArt
         return p;
     }
 
-    /// <summary>在给定的正方形里画整枚图标（超椭圆渐变底 + 白色节点波束）。</summary>
+    /// <summary>在给定的正方形里画整枚图标（深空底 + 白色节点脉冲）。</summary>
     public static void Draw(Graphics g, RectangleF box)
     {
         float s = Math.Min(box.Width, box.Height);
@@ -50,23 +52,17 @@ static class IconArt
         RectangleF r = new RectangleF(x, y, s, s);
         using (GraphicsPath p = Squircle(r))
         {
-            // 1) 斜向渐变底
             using (LinearGradientBrush bg = new LinearGradientBrush(
-                new RectangleF(x - s * 0.2f, y - s * 0.2f, s * 1.4f, s * 1.4f), BlueTop, BlueBottom, 55f))
+                new RectangleF(x - s * 0.25f, y - s * 0.25f, s * 1.5f, s * 1.5f), Sky0, Sky2, 58f))
             {
                 ColorBlend cb = new ColorBlend(3);
-                cb.Colors = new Color[] { Color.FromArgb(96, 160, 255), BlueTop, BlueBottom };
-                cb.Positions = new float[] { 0f, 0.42f, 1f };
+                cb.Colors = new Color[] { Sky0, Sky1, Sky2 };
+                cb.Positions = new float[] { 0f, 0.46f, 1f };
                 bg.InterpolationColors = cb;
                 g.FillPath(bg, p);
             }
-            // 2) 顶部极淡受光（苹果图标那种“有一点光”的立体感，但不要玻璃高光）
-            using (LinearGradientBrush sheen = new LinearGradientBrush(
-                new RectangleF(x, y - s * 0.1f, s, s * 1.1f),
-                Color.FromArgb(52, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-                g.FillPath(sheen, p);
-            // 3) 边缘一道极细内白边，深色桌面上也能看出轮廓
-            using (Pen rim = new Pen(Color.FromArgb(34, 255, 255, 255), Math.Max(1f, s * 0.008f)))
+            // 边缘一道极细内白边，深色桌面上也能看出轮廓
+            using (Pen rim = new Pen(Color.FromArgb(20, 255, 255, 255), Math.Max(1f, s * 0.006f)))
                 g.DrawPath(rim, p);
         }
 
@@ -89,30 +85,68 @@ static class IconArt
         Glyph(g, x, y, s, color);
     }
 
-    // 节点波束：左下一点 + 三道同心加速弧（开口朝左下、弧向右上扩散）
+    // 节点脉冲：左下一点 + 短内弧（半透明）+ 长外弧（实白），非等距同心
     static void Glyph(Graphics g, float x, float y, float s, Color color)
     {
-        float px = x + s * 0.296f, py = y + s * 0.700f;   // 节点圆点圆心
-        bool tiny = s < 36f;                              // 小尺寸简化，避免三道弧糊成一团
+        bool micro = s < 24f;
+        bool tiny = s < 36f;
 
-        float dotR = s * (tiny ? 0.104f : 0.080f);
+        float dotR;
+        float[] radii, widths, starts, sweeps, alphas;
+
+        if (micro)
+        {
+            dotR = 0.095f;
+            radii = new float[] { 0.360f }; widths = new float[] { 0.130f };
+            starts = new float[] { -34f }; sweeps = new float[] { 80f };
+            alphas = new float[] { 1f };
+        }
+        else if (tiny)
+        {
+            dotR = 0.100f;
+            radii = new float[] { 0.430f, 0.240f }; widths = new float[] { 0.098f, 0.078f };
+            starts = new float[] { -30f, -44f }; sweeps = new float[] { 106f, 56f };
+            alphas = new float[] { 1f, 1f };
+        }
+        else
+        {
+            dotR = 0.076f;
+            radii = new float[] { 0.435f, 0.235f }; widths = new float[] { 0.062f, 0.046f };
+            starts = new float[] { -30f, -46f }; sweeps = new float[] { 112f, 52f };
+            alphas = new float[] { 1f, 0.66f };
+        }
+
+        // 按包围盒（含线宽与圆头）把整个符号几何居中
+        float minX = -dotR * s, maxX = dotR * s, minY = -dotR * s, maxY = dotR * s;
+        for (int i = 0; i < radii.Length; i++)
+        {
+            float rr = s * radii[i], hw = s * widths[i] * 0.5f;
+            for (int k = 0; k <= 48; k++)
+            {
+                double a = (starts[i] + sweeps[i] * k / 48.0) * Math.PI / 180.0;
+                float ax = (float)(rr * Math.Cos(a)), ay = (float)(rr * Math.Sin(a));
+                if (ax - hw < minX) minX = ax - hw;
+                if (ax + hw > maxX) maxX = ax + hw;
+                if (ay - hw < minY) minY = ay - hw;
+                if (ay + hw > maxY) maxY = ay + hw;
+            }
+        }
+        float bcx = (minX + maxX) / 2f, bcy = (minY + maxY) / 2f;
+        float px = x + s / 2f - bcx, py = y + s / 2f - bcy;
+
         using (SolidBrush b = new SolidBrush(color))
-            g.FillEllipse(b, px - dotR, py - dotR, dotR * 2f, dotR * 2f);
-
-        float[] radii = tiny ? new float[] { 0.250f, 0.470f } : new float[] { 0.195f, 0.320f, 0.445f };
-        float[] widths = tiny ? new float[] { 0.072f, 0.092f } : new float[] { 0.037f, 0.048f, 0.059f };
-        float startA = -15f;       // 下端略低于水平
-        float sweepA = tiny ? 100f : 95f;
+            g.FillEllipse(b, px - dotR * s, py - dotR * s, dotR * s * 2f, dotR * s * 2f);
 
         for (int i = 0; i < radii.Length; i++)
         {
             float rr = s * radii[i];
-            float w = Math.Max(tiny ? 1.8f : 1f, s * widths[i]);
-            using (Pen pen = new Pen(color, w))
+            int alpha = (int)Math.Round(color.A * alphas[i]);
+            using (Pen pen = new Pen(Color.FromArgb(alpha, color.R, color.G, color.B),
+                Math.Max(tiny ? 1.8f : 1f, s * widths[i])))
             {
                 pen.StartCap = LineCap.Round;
                 pen.EndCap = LineCap.Round;
-                g.DrawArc(pen, px - rr, py - rr, rr * 2f, rr * 2f, startA, sweepA);
+                g.DrawArc(pen, px - rr, py - rr, rr * 2f, rr * 2f, starts[i], sweeps[i]);
             }
         }
     }
