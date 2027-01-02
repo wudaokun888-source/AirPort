@@ -265,7 +265,7 @@ namespace AirPort
                 cy += Ui.Z(21);
 
                 lbAutoUpd.SetBounds(x, cy + Ui.Z(4), Math.Max(Ui.Z(160), w - Ui.Z(60)), Ui.Z(20));
-                swAutoUpd.SetBounds(x + w - Ui.Z(38), cy + Ui.Z(4), Ui.Z(38), Ui.Z(23));
+                swAutoUpd.SetBounds(x + w - Ui.Z(33), cy + Ui.Z(4), Ui.Z(33), Ui.Z(20));
                 cy += Ui.Z(36);
                 rowUpd.H = cy - y;
             };
