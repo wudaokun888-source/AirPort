@@ -468,7 +468,7 @@ namespace AirPort
             };
 
             logFlushTimer = new System.Windows.Forms.Timer(); logFlushTimer.Interval = 200;
-            logFlushTimer.Tick += delegate { FlushLogBox(); CheckFreeProxyLimit(); };
+            logFlushTimer.Tick += delegate { FlushLogBox(); CheckFreeProxyLimit(); SysProxyWatchdog(); };
             logFlushTimer.Start();
 
             fadeTimer = new System.Windows.Forms.Timer(); fadeTimer.Interval = 15;
@@ -584,7 +584,18 @@ namespace AirPort
                     gt.IsBackground = true;
                     gt.Start();
                 }
-                if (set.AutoProxy) swSys.Checked = true;
+                // 「启动时自动开代理」原先只把顶栏系统代理开关点亮，代理其实没开：用户以为勾上就自动连，
+                // 开机后浏览器依旧直连，表现就是国外站点打不开。这里真的按设置把代理拉起来。
+                if (set.AutoProxy)
+                {
+                    swSys.Checked = true;
+                    bool freeOut = Vip.EnforceFreeLimits && !Vip.IsVip && Vip.ProxyLeftMs <= 0;
+                    if (!kernelUp && nodes.Count > 0 && !freeOut && !fetching)
+                    {
+                        Core.Log("设置里开着「启动时自动开代理」，启动后自动启用");
+                        StartProxy();
+                    }
+                }
                 // 启动后自动检查新版本：只查不装，发现新版本先问用户
                 AutoCheckUpdateOnce();
                 if (Environment.GetCommandLineArgs().Length > 1 && Environment.GetCommandLineArgs()[1] == "--uitextcheck")
@@ -3579,9 +3590,14 @@ namespace AirPort
                 bool sysTaken = swSys.Checked && set.TakeSystemProxy;
                 SetHeroNode(best, true, "127.0.0.1:" + port + (sysTaken ? " · 系统代理已开启" : " · 仅本机代理"));
                 SetDelay(bestNode != null ? bestNode.Delay : 0);
+                if (sysTaken && !TakeSystemProxyNow())
+                {
+                    // 本地端口没在听就别把系统代理指过去，否则整机直接断网（比"打不开 YouTube"更糟）
+                    sysTaken = false;
+                    SetHeroNode(best, true, "127.0.0.1:" + port + " · 仅本机代理");
+                }
                 if (sysTaken)
                 {
-                    Core.SetSystemProxy(true, "127.0.0.1:" + port);
                     // 自愈：上一条实例的守护进程可能刚好在还原系统代理，3 秒内再核一次，被改回直连就重新接管
                     Thread tHeal = new Thread(delegate()
                     {
@@ -3622,6 +3638,33 @@ namespace AirPort
                 proxyStarting = false;
                 UpdatePower();
             }
+        }
+
+        // 接管系统代理前先确认本地端口真的在听：内核没起来就把系统代理指过去＝整机断网
+        bool TakeSystemProxyNow()
+        {
+            if (!Core.PortListening(port))
+            {
+                Core.Log("系统代理未接管：本地端口 " + port + " 没有监听，先不写注册表");
+                return false;
+            }
+            Core.SetSystemProxy(true, "127.0.0.1:" + port);
+            return true;
+        }
+
+        // 巡检：安全软件 / 别的代理客户端退出时会把系统代理改回直连，程序只核 3 秒就再也不管了，
+        // 界面一直写「系统代理已开启」实际却在直连——这就是「看着已连接，YouTube 打不开」的另一种成因
+        DateTime lastSysCheck = DateTime.MinValue;
+        void SysProxyWatchdog()
+        {
+            if (!kernelUp || !swSys.Checked || !set.TakeSystemProxy) return;
+            if ((DateTime.Now - lastSysCheck).TotalMilliseconds < 5000) return;
+            lastSysCheck = DateTime.Now;
+            string srv;
+            if (Core.SystemProxyPointsToLocal(out srv)) return;
+            if (!Core.PortListening(port)) return;
+            Core.SetSystemProxy(true, "127.0.0.1:" + port);
+            Core.Log("巡检：系统代理被外部改回直连，已重新接管 → 127.0.0.1:" + port);
         }
 
         void StopProxy(bool notify)
@@ -3670,25 +3713,8 @@ namespace AirPort
             if (Core.RestartKernel(cfgPath, ctrlPort, GROUP, target))
             {
                 currentNode = target;
-                if (swSys.Checked && set.TakeSystemProxy)
+                if (swSys.Checked && set.TakeSystemProxy && TakeSystemProxyNow())
                 {
-                    Core.SetSystemProxy(true, "127.0.0.1:" + port);
-                    // 自愈：上一条实例的守护进程可能刚好在还原系统代理，3 秒内再核一次，被改回直连就重新接管
-                    Thread tHeal = new Thread(delegate()
-                    {
-                        for (int i = 0; i < 2; i++)
-                        {
-                            Thread.Sleep(1500);
-                            string srvHeal;
-                            if (!Core.SystemProxyPointsToLocal(out srvHeal) && kernelUp)
-                            {
-                                Core.SetSystemProxy(true, "127.0.0.1:" + port);
-                                Core.Log("系统代理被外部还原，已自动重新接管");
-                            }
-                        }
-                    });
-                    tHeal.IsBackground = true;
-                    tHeal.Start();
                     // 系统代理一开就上守护进程：主程序被强杀/崩溃时由它把代理还原，避免整机断网
                     Core.SpawnProxyGuard(System.Diagnostics.Process.GetCurrentProcess().Id, port);
                 }
@@ -4274,6 +4300,20 @@ namespace AirPort
             };
             AppDomain.CurrentDomain.ProcessExit += delegate { try { Core.RestoreSystemProxy(); } catch { } };
             Application.ApplicationExit += delegate { try { Core.RestoreSystemProxy(); } catch { } };
+            // 关机 / 注销 / 重启：进程会被系统直接结束，ProcessExit 不一定来得及跑，注册表就会留在 127.0.0.1:7896，
+            // 下次开机整机没网（只能等程序自己启动才自愈）。这里提前把系统代理还原干净。
+            try
+            {
+                Microsoft.Win32.SystemEvents.SessionEnding += delegate
+                {
+                    try { Core.Log("[系统] 收到关机/注销事件，先还原系统代理"); } catch { }
+                    try { Core.RestoreSystemProxy(); } catch { }
+                    try { Core.StopProxyGuard(); } catch { }
+                    try { Core.StopMainKernel(); } catch { }
+                    try { Core.LogFlush(); } catch { }
+                };
+            }
+            catch { }
 
             // 上次异常退出可能把系统代理留在了死端口：启动即自愈，避免"装了就连不上网"
             try { Core.HealStaleSystemProxy(7897); } catch { }

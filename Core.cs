@@ -2870,6 +2870,18 @@ namespace AirPort
                     key.SetValue("ProxyEnable", 1, Microsoft.Win32.RegistryValueKind.DWord);
                     key.SetValue("ProxyServer", server, Microsoft.Win32.RegistryValueKind.String);
                     key.SetValue("ProxyOverride", ov, Microsoft.Win32.RegistryValueKind.String);
+                    // 关键：系统里如果还留着 PAC 脚本地址，WinINET / Chrome 会优先按 PAC 走（PAC 里没写代理就等于直连），
+                    // 表现就是「界面显示系统代理已开启，浏览器却打不开国外站点」。PAC 原值上面已经备份，退出时原样回写。
+                    try
+                    {
+                        object ac = key.GetValue("AutoConfigURL");
+                        if (ac != null)
+                        {
+                            key.DeleteValue("AutoConfigURL", false);
+                            Log("系统里原有 PAC 脚本，已临时摘除（还原系统代理时会写回）");
+                        }
+                    }
+                    catch { }
                 }
                 InternetSetOption(IntPtr.Zero, 39, IntPtr.Zero, 0);
                 InternetSetOption(IntPtr.Zero, 37, IntPtr.Zero, 0);
@@ -2989,7 +3001,10 @@ namespace AirPort
             catch { return false; }
         }
 
-        /// 启动自愈：上次崩溃/强杀把系统代理留在了死端口，开机就整机断网。这里检测端口是否真在监听，死了就还原。
+        /// 启动自愈：上次退出/被强杀把系统代理留在了本机端口，开机就整机断网。
+        /// 这里只要发现系统代理指着本机回环，就一律先还原——本实例还没开代理，没有接管的理由；
+        /// 就算那个端口上还挂着一个孤儿内核（上次被强杀没收拾掉），它跑的是旧配置、旧节点，
+        /// 系统代理指着它只会出现「能上网但国外站点打不开」这种更隐蔽的假连接。
         public static bool HealStaleSystemProxy(int fallbackPort)
         {
             try
@@ -3003,18 +3018,8 @@ namespace AirPort
                     int q;
                     if (int.TryParse(srv.Substring(idx + 1).Trim(), out q) && q > 0) p = q;
                 }
-                bool alive = false;
-                try
-                {
-                    using (System.Net.Sockets.TcpClient c = new System.Net.Sockets.TcpClient())
-                    {
-                        IAsyncResult ar = c.BeginConnect("127.0.0.1", p, null, null);
-                        alive = ar.AsyncWaitHandle.WaitOne(300) && c.Connected;
-                    }
-                }
-                catch { alive = false; }
-                if (alive) { Log("系统代理指向本机 " + p + "，端口在监听，保持现状"); return false; }
-                Log("系统代理残留在已关闭的本地端口 " + p + "，自动还原以恢复上网");
+                bool alive = PortListening(p);
+                Log("发现系统代理残留指向本机 " + p + (alive ? "（端口上还有孤儿内核）" : "（端口已无监听）") + "，启动即还原");
                 RestoreSystemProxy();
                 return true;
             }
