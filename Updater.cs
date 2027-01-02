@@ -1124,13 +1124,21 @@ namespace AirPort
                 sb.AppendLine("set \"NEW=" + newExe + "\"");
                 sb.AppendLine("set \"OLD=%SELF%.old\"");
                 sb.AppendLine("echo [%date% %time%] 等待 AirPort 退出 >> \"" + log + "\"");
+                sb.AppendLine("set \"TRIES=0\"");
                 sb.AppendLine(":wait");
                 sb.AppendLine("tasklist /FI \"PID eq " + pid + "\" | find \"" + pid + "\" >nul");
-                sb.AppendLine("if not errorlevel 1 (");
+                sb.AppendLine("if errorlevel 1 goto copied");
+                // 防呆：万一程序没退出（比如关闭被拦成缩托盘），等满 90 秒就自己动手收尾
+                sb.AppendLine("set /a TRIES+=1");
+                sb.AppendLine("if %TRIES% GEQ 90 goto force");
                 // timeout 在没有控制台时会直接报「输入重定向不支持」，改用 ping 计时
-                sb.AppendLine("  ping -n 2 127.0.0.1 >nul");
-                sb.AppendLine("  goto wait");
-                sb.AppendLine(")");
+                sb.AppendLine("ping -n 2 127.0.0.1 >nul");
+                sb.AppendLine("goto wait");
+                sb.AppendLine(":force");
+                sb.AppendLine("echo [%date% %time%] 等待退出超时，强制结束本进程 >> \"" + log + "\"");
+                sb.AppendLine("taskkill /F /PID " + pid + " >> \"" + log + "\" 2>&1");
+                sb.AppendLine("ping -n 3 127.0.0.1 >nul");
+                sb.AppendLine(":copied");
                 sb.AppendLine("ping -n 3 127.0.0.1 >nul");
                 sb.AppendLine("echo [%date% %time%] 备份旧程序 >> \"" + log + "\"");
                 sb.AppendLine("if exist \"%OLD%\" del /f /q \"%OLD%\" >nul 2>&1");

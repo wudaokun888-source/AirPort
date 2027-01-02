@@ -303,6 +303,8 @@ namespace AirPort
                         Invalidate();
                         return;
                     }
+                    Core.Log("准备重启完成更新（检查更新页）");
+                    MainForm.QuitRequested = true;      // 关窗不再缩托盘，替换脚本才等得到退出
                     Application.Exit();
                 });
             });

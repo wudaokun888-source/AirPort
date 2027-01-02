@@ -82,6 +82,8 @@ namespace AirPort
               lbListCount, lbListHint, lbListAge, lbPortTag, labelAuto, labelSys, labelAutoList, labelBoot;
         StatusChip chipState;
         bool exiting = false;
+        /// <summary>更新替换前要求进程真退出：置位后关闭不再缩托盘，避免替换脚本一直等不到退出。</summary>
+        public static bool QuitRequested = false;
         bool trayTipShown = false;
         PillButton btnFetch, btnStart, btnStop, btnOpen, btnLog;
         ToggleSwitch swAuto, swSys, swAutoList, swBoot;
@@ -444,7 +446,7 @@ namespace AirPort
             LoadRecentLog();
             FormClosing += delegate(object s0, FormClosingEventArgs e0)
             {
-                if (!exiting && set.CloseToTray)
+                if (!exiting && !QuitRequested && set.CloseToTray)
                 {
                     e0.Cancel = true;
                     HideToTray();

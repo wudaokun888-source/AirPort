@@ -15,7 +15,7 @@ $src = @('Core.cs','Ui.cs','Glass.cs','Settings.cs','Home.cs','Clash.cs','SubSer
        ForEach-Object { Join-Path $here $_ }
 
 # 版本信息：csc 直接编译没有 AssemblyInfo，exe 属性页会显示 0.0.0.0，这里生成一份
-$ver = '1.90.35'
+$ver = '1.90.36'
 $objDir = Join-Path $here 'obj'
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $asmInfo = Join-Path $objDir 'AssemblyInfo.cs'
