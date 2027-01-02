@@ -102,6 +102,11 @@ namespace AirPort
                 foreach (Font f in fontCache.Values) { try { f.Dispose(); } catch { } }
                 fontCache.Clear();
             }
+            lock (monoCache)
+            {
+                foreach (Font f in monoCache.Values) { try { f.Dispose(); } catch { } }
+                monoCache.Clear();
+            }
         }
 
         public static Font F(float size, bool bold)
@@ -120,6 +125,28 @@ namespace AirPort
                 if (fontCache.TryGetValue(key, out cached)) return cached;
                 Font f = new Font(FontCN, px, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
                 fontCache[key] = f;
+                return f;
+            }
+        }
+
+        // 等宽字体（运行日志、订阅地址这类需要上下对齐的内容）。
+        // 和 Ui.F 一样必须按「像素」建：Point 单位会跟着屏幕 DPI 再放大一遍，
+        // 125% / 150% 缩放下 Consolas 会被横向拉宽，看起来又胖又变形，和卡片、行高也对不上。
+        static readonly Dictionary<int, Font> monoCache = new Dictionary<int, Font>();
+
+        public static Font Mono(float size)
+        {
+            if (size <= 9.2f) size *= 1.12f;
+            float px = size * K * 1.3333f;
+            int key = (int)Math.Round(px * 100f);
+            lock (monoCache)
+            {
+                Font cached;
+                if (monoCache.TryGetValue(key, out cached)) return cached;
+                Font f;
+                try { f = new Font("Consolas", px, FontStyle.Regular, GraphicsUnit.Pixel); }
+                catch { f = new Font(FontFamily.GenericMonospace, px, FontStyle.Regular, GraphicsUnit.Pixel); }
+                monoCache[key] = f;
                 return f;
             }
         }

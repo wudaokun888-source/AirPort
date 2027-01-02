@@ -422,7 +422,7 @@ namespace AirPort
             r.Txt = PlainBox();
             r.Txt.Multiline = true;
             r.Txt.ScrollBars = ScrollBars.None;   // 圆角浅灰框里嵌原生滚动条很突兀，靠滚轮/光标滚动
-            r.Txt.Font = new Font("Consolas", 8.5F);
+            r.Txt.Font = Ui.F(8.5f, false);   // 和多行输入一样用界面字体，避免中文回退成宋体被拉宽
             r.Txt.Leave += delegate { AutoApply(); };
             r.Box = new FieldBox();
             r.Box.Controls.Add(r.Txt);

@@ -398,7 +398,9 @@ namespace AirPort
             txtLog.BackColor = Color.White;
             txtLog.ForeColor = Color.FromArgb(120, 120, 128);
             txtLog.BorderStyle = BorderStyle.None;
-            txtLog.Font = new Font("Consolas", 9F);
+            // 日志和正文用同一套界面字体（像素单位 + 同字号）：原来用 Consolas 等宽，中文没有字形会回退成宋体，
+        // 小字号下中文字被拉宽、和英文不在一个节奏上，看着就是「变形」。数字靠界面字体自带的等宽数字对齐。
+        txtLog.Font = Ui.F(9f, false);
             cardLog.Controls.Add(txtLog);
 
             // 日志卡头：左边标题（运行日志 / 获取完成报告），右上一个胶囊在两种视图间切换
