@@ -4196,6 +4196,56 @@ namespace AirPort
         // 单实例锁：进程存活期间一直持有，避免开两份互相清对方内核
         static System.Threading.Mutex InstanceMutex;
 
+        // 通知中心里显示的应用名由 AUMID 决定。不显式注册的话，托盘气泡被系统转成
+        // toast 后会显示成「NotifyIconGeneratedAumid_数字」这种内部标识，又长又没法看。
+        public const string AppId = "Wudaokun.AirPort";
+
+        [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, PreserveSig = false)]
+        static extern void SetCurrentProcessExplicitAppUserModelID(
+            [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string appID);
+
+        // 注册通知中心用的应用标识：DisplayName 是通知里显示的名字，IconUri 是图标，
+        // 每次启动都写一次，程序被挪到别的目录时图标路径跟着更新
+        static void RegisterAppId()
+        {
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(
+                    @"Software\Classes\AppUserModelId\" + AppId))
+                {
+                    if (k != null)
+                    {
+                        k.SetValue("DisplayName", "AirPort", Microsoft.Win32.RegistryValueKind.String);
+                        k.SetValue("IconUri", Application.ExecutablePath, Microsoft.Win32.RegistryValueKind.String);
+                        k.SetValue("IconBackgroundColor", "0xFF101A38", Microsoft.Win32.RegistryValueKind.String);
+                    }
+                }
+            }
+            catch { }
+            try { SetCurrentProcessExplicitAppUserModelID(AppId); } catch { }
+        }
+
+        // --notiftest：与正式通知同一套写法弹一条气泡，用来核对通知中心显示的应用名
+        static int NotifNameTest()
+        {
+            using (NotifyIcon ni = new NotifyIcon())
+            {
+                try { ni.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+                ni.Text = "AirPort";
+                ni.Visible = true;
+                ni.ShowBalloonTip(12000, "AirPort · 通知名称自检",
+                    "这条消息用来核对通知中心里显示的应用名是不是 AirPort。", ToolTipIcon.None);
+                DateTime t0 = DateTime.Now;
+                while (DateTime.Now.Subtract(t0).TotalSeconds < 14)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(100);
+                }
+                ni.Visible = false;
+            }
+            return 0;
+        }
+
         // 只为了让反序列化顺手取一个字段：设置里的界面缩放（%）
         class UiScaleProbe { public int UIScale = 100; }
 
@@ -4207,6 +4257,10 @@ namespace AirPort
         static int Main(string[] args)
         {
             Core.Init(AppDomain.CurrentDomain.BaseDirectory);
+            // 通知中心显示的应用名（托盘气泡、更新完成提示都靠它），要在任何窗口之前设好
+            RegisterAppId();
+            if (args.Length > 0 && args[0] == "--notiftest")
+                return NotifNameTest();
             if (args.Length > 0 && string.Equals(args[0], "/uninstall", StringComparison.OrdinalIgnoreCase))
                 return UninstallFlow();
             if (args.Length > 0 && args[0] == "--fetch")
