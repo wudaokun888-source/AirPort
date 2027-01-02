@@ -1832,12 +1832,12 @@ namespace AirPort
                 };
                 int wA = lw(labelAuto);
                 labelAuto.SetBounds(x, barY, wA, barHh); x += wA + Z(6);
-                swAuto.SetBounds(x, barY + Z(1), Z(46), Z(28)); x += Z(46) + Z(18);
+                swAuto.SetBounds(x, barY + Z(4), Z(38), Z(23)); x += Z(38) + Z(16);
                 int wS = lw(labelSys);
                 labelSys.SetBounds(x, barY, wS, barHh); x += wS + Z(6);
-                swSys.SetBounds(x, barY + Z(1), Z(46), Z(28)); x += Z(46) + Z(18);
+                swSys.SetBounds(x, barY + Z(4), Z(38), Z(23)); x += Z(38) + Z(16);
                 if (labelBoot != null) { int wB = lw(labelBoot); labelBoot.SetBounds(x, barY, wB, barHh); x += wB + Z(6); }
-                if (swBoot != null) swBoot.SetBounds(x, barY + Z(1), Z(46), Z(28));
+                if (swBoot != null) swBoot.SetBounds(x, barY + Z(4), Z(38), Z(23));
             }
 
             // 会员页（第 5 页）排版在自己的 LayoutVip 里，这里统一调用：切走时它会把自己那几张卡收起来

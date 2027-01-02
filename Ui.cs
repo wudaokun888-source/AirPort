@@ -1065,7 +1065,7 @@ namespace AirPort
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             BackColor = Ui.CardBg;
-            Size = new Size(51, 31);   // 与 iOS UISwitch 原生点位尺寸一致
+            Size = new Size(38, 23);   // 按 iOS UISwitch 等比收小一档（51:31），行里只占六成多高度，不再显胖
             Cursor = Cursors.Hand;
             t = 0f;
             anim = new Timer();

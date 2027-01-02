@@ -1039,8 +1039,8 @@ namespace AirPort
                         break;
                     case 1:
                         {
-                            r.Lb.SetBounds(x, y + Z(3), Math.Max(Z(60), cw - resetW - gap - Z(46) - gap), Z(26));
-                            r.Sw.SetBounds(x + cw - resetW - gap - Z(46), y + Z(1), Z(46), Z(28));
+                            r.Lb.SetBounds(x, y + Z(3), Math.Max(Z(60), cw - resetW - gap - Z(38) - gap), Z(26));
+                            r.Sw.SetBounds(x + cw - resetW - gap - Z(38), y + Z(5), Z(38), Z(23));
                             r.Rst.SetBounds(x + cw - resetW, y + Z(2), resetW, Z(26));
                             y += r.H;
                         }

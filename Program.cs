@@ -1277,7 +1277,7 @@ namespace AirPort
             cardList.SetBounds(pad, top, cw, listH);
             lbListCount.SetBounds(22, 12, 392, 22);
             if (labelAutoList != null) labelAutoList.SetBounds(420, 12, 62, 22);
-            if (swAutoList != null) swAutoList.SetBounds(488, 6, 51, 31);
+            if (swAutoList != null) swAutoList.SetBounds(488, 12, 38, 23);
             btnSortDelay.SetBounds(cw - 22 - 74, 8, 74, 28);
             btnSortSpeed.SetBounds(cw - 22 - 74 - 8 - 74, 8, 74, 28);
             lbListHint.SetBounds(cw - 22 - 74 - 8 - 74 - 8 - 240, 12, 236, 22);
