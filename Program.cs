@@ -275,6 +275,12 @@ namespace AirPort
                     }
                     else
                     {
+                        // 手动关掉顶栏开关就是明确不接管：写回设置，下次「启用代理」不再偷偷接管
+                        if (set.TakeSystemProxy)
+                        {
+                            set.TakeSystemProxy = false;
+                            SaveSet();
+                        }
                         Core.RestoreSystemProxy();
                     }
                     Core.Log("系统代理: " + (swSys.Checked ? "开" : "关（已还原系统网络设置）"));
@@ -400,7 +406,7 @@ namespace AirPort
             txtLog.BorderStyle = BorderStyle.None;
             // 日志和正文用同一套界面字体（像素单位 + 同字号）：原来用 Consolas 等宽，中文没有字形会回退成宋体，
         // 小字号下中文字被拉宽、和英文不在一个节奏上，看着就是「变形」。数字靠界面字体自带的等宽数字对齐。
-        txtLog.Font = Ui.F(9f, false);
+        txtLog.Font = Ui.F(8f, false);
             cardLog.Controls.Add(txtLog);
 
             // 日志卡头：左边标题（运行日志 / 获取完成报告），右上一个胶囊在两种视图间切换
@@ -3562,9 +3568,18 @@ namespace AirPort
                     }
                 });
                 Updater.LocalProxyPort = port;   // 更新下载优先走自己的代理，别再裸连 GitHub
-                SetHeroNode(best, true, "127.0.0.1:" + port + (swSys.Checked && set.TakeSystemProxy ? " · 系统代理已开启" : " · 仅本机代理"));
+                // 点「启用代理」就是要能上网：设置里「接管 Windows 系统代理」若以前被关过、而顶栏开关还开着，
+                // 就以顶栏为准同步打开。否则内核起来了、界面显示已连接，浏览器却还在直连（表现就是 YouTube 打不开）
+                if (swSys.Checked && !set.TakeSystemProxy)
+                {
+                    set.TakeSystemProxy = true;
+                    SaveSet();
+                    Core.Log("启用代理：已同步开启「接管 Windows 系统代理」");
+                }
+                bool sysTaken = swSys.Checked && set.TakeSystemProxy;
+                SetHeroNode(best, true, "127.0.0.1:" + port + (sysTaken ? " · 系统代理已开启" : " · 仅本机代理"));
                 SetDelay(bestNode != null ? bestNode.Delay : 0);
-                if (swSys.Checked && set.TakeSystemProxy)
+                if (sysTaken)
                 {
                     Core.SetSystemProxy(true, "127.0.0.1:" + port);
                     // 自愈：上一条实例的守护进程可能刚好在还原系统代理，3 秒内再核一次，被改回直连就重新接管
@@ -3586,8 +3601,8 @@ namespace AirPort
                     // 系统代理一开就上守护进程：主程序被强杀/崩溃时由它把代理还原，避免整机断网
                     Core.SpawnProxyGuard(System.Diagnostics.Process.GetCurrentProcess().Id, port);
                 }
-                Status("代理已启动 · " + best, OK);
-                Core.Log("代理已启动: " + best);
+                Status(sysTaken ? ("代理已启动 · " + best) : ("代理已启动 · " + best + " · 仅本机代理，浏览器未走代理"), sysTaken ? OK : WARN);
+                Core.Log("代理已启动: " + best + (sysTaken ? " · 系统代理已接管" : " · 未接管系统代理（仅本机端口）"));
 
                 monitorRun = true;
                 monitor = new Thread(new ThreadStart(MonitorLoop));
