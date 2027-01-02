@@ -26,6 +26,7 @@ namespace AirPort
         public bool Alive = false;
         public int TcpMs = 0;      // TCP 建连耗时（端口预筛时测到，用来优先测最可能活的节点）
         public int WebOK = -1;     // 网页连通性校验：>0 能打开常见站点，0 打不开（测速再快也没用），-1 未测
+        public int SiteOK = -1;    // 国外知名网站（YouTube / Google / X / Instagram）可打开个数，-1 未测
 
         public string Key { get { return Type + "|" + Server + "|" + Port; } }
     }
@@ -2274,6 +2275,26 @@ namespace AirPort
                     if (he != null) { try { if ((int)he.StatusCode > 0) ok++; } catch { } }
                 }
                 catch { }
+            }
+            return ok;
+        }
+
+        // 国外知名网站连通性：直接问内核这个节点能不能打开 YouTube / Google / X / Instagram，
+        // 不切换组、不占带宽，返回能打开的站点数（0..4）。精测算的是「能跑多少流量」，
+        // 这里算的是「真正想访问的站能不能打开」——跑分很高但 YouTube 打不开的节点靠这一步剔掉。
+        public static readonly string[] ForeignSites = new string[] {
+            "https://www.youtube.com/generate_204",
+            "https://www.google.com/generate_204",
+            "https://x.com/",
+            "https://www.instagram.com/"
+        };
+
+        public static int ForeignSitesOK(int ctrlPort, string nodeName, int timeoutMs)
+        {
+            int ok = 0;
+            foreach (string probe in ForeignSites)
+            {
+                if (DelayOfOne(ctrlPort, nodeName, timeoutMs, probe) >= 0) ok++;
             }
             return ok;
         }

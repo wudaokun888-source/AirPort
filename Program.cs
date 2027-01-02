@@ -2320,7 +2320,7 @@ namespace AirPort
                     Core.Log("[5/6] 补测完成：新增 " + fill + " 个，共 " + kept.Count + " 个");
                 }
 
-                Core.StopExtraKernels();     // 只停测速内核，别把用户已开启的代理一起停掉
+                // 测速内核先留着：紧接着要做外网站点连通性校验，校验完再一起停
                 Core.Log("[5/6] 测速结束：精测 " + precise.Count + " 个，用时 " + Elapsed(t0));
 
                 // 最终以精测后的保留列表为准；不足设置里的目标数量时，用粗筛 / 仅握手可用的节点补到目标数
@@ -2354,6 +2354,74 @@ namespace AirPort
                 });
                 if (fast.Count > set.KeepLimit) fast.RemoveRange(set.KeepLimit, fast.Count - set.KeepLimit);
 
+                // ---- 外网站点连通性：YouTube / Google / X / Instagram 至少通两个才算真能用 ----
+                // 精测只证明「能跑流量」；跑分很高但 YouTube、X 打不开的节点（证书/SNI/上游半通）一律不留在列表里。
+                // 走内核的 /delay 接口逐个站问一次，不切换组、不占带宽，几百个节点也是几十秒内跑完。
+                int siteTotal = 0, sitePass = 0, siteDrop = 0;
+                if (fast.Count > 0 && !fetchCancel)
+                {
+                    Status("正在校验能否打开 YouTube 等国外网站（" + fast.Count + " 个节点）…", TXT);
+                    Core.Log("[6/7] 外网站点连通性：逐节点直连 youtube / google / x / instagram 探测，至少通 2 个才保留");
+                    siteTotal = fast.Count;
+                    int siteTimeout = fullMode ? 4000 : 3000;
+                    object sg = new object();
+                    int sidx = -1, sdone = 0, sok = 0;
+                    List<Thread> sths = new List<Thread>();
+                    int siteLanes = Math.Max(8, Math.Min(160, fast.Count * 2));
+                    for (int w3 = 0; w3 < siteLanes; w3++)
+                    {
+                        Thread sth = new Thread(delegate()
+                        {
+                            while (true)
+                            {
+                                if (fetchCancel) return;
+                                int i3;
+                                lock (sg) { i3 = ++sidx; }
+                                if (i3 >= fast.Count) return;
+                                Node n3 = fast[i3];
+                                int hit = Core.ForeignSitesOK(spCtrls[0], n3.Name, siteTimeout);
+                                n3.SiteOK = hit;
+                                int d3 = 0, p3 = 0;
+                                lock (sg)
+                                {
+                                    sdone++; d3 = sdone;
+                                    if (hit >= 2) { sok++; p3 = sok; }
+                                }
+                                if (d3 % 5 == 0 || d3 == fast.Count)
+                                    Report("外网站点 " + d3 + "/" + fast.Count + "  可通 " + p3, 95);
+                            }
+                        });
+                        sth.IsBackground = true; sths.Add(sth); sth.Start();
+                    }
+                    foreach (Thread sth in sths) sth.Join();
+                    CheckCancel();
+                    List<Node> siteKeep = new List<Node>();
+                    List<string> siteDead = new List<string>();
+                    foreach (Node n3 in fast)
+                    {
+                        if (n3.SiteOK >= 2) siteKeep.Add(n3);
+                        else siteDead.Add(Ui.Clean(n3.Name));
+                    }
+                    if (siteKeep.Count == 0)
+                    {
+                        // 全都打不开就不要把列表清空（可能是探测链路临时出事），保留节点但全部标成外网未通，
+                        // 自动选择会绕开它们，用户也能一眼看出这批节点不能用来上 YouTube
+                        foreach (Node n3 in fast) n3.WebOK = 0;
+                        Core.Log("[6/7] 外网站点校验：全部 " + siteTotal + " 个都没能打开 YouTube 等站点，本次保留原列表并全部标记外网未通");
+                    }
+                    else
+                    {
+                        sitePass = siteKeep.Count;
+                        siteDrop = fast.Count - siteKeep.Count;
+                        if (siteDrop > 0)
+                            foreach (Node n3 in siteKeep) if (n3.WebOK <= 0) n3.WebOK = n3.SiteOK;
+                        fast = siteKeep;
+                        Core.Log("[6/7] 外网站点校验完成：可通 " + sitePass + "/" + siteTotal + "，已剔除 " + siteDrop + " 个打不开 YouTube 等站点的节点"
+                            + (siteDead.Count > 0 ? "（" + string.Join("、", siteDead.ToArray()) + "）" : ""));
+                    }
+                }
+
+                Core.StopExtraKernels();     // 只停测速内核，别把用户已开启的代理一起停掉
                 // 节点名在开测之前就按国家打过标（测速内核里用的也是这套名字），这里只把号码收拢成 01、02…，
                 // 不然会留下 US-362 这种在 1200 个候选里编出来的大号
                 AssignNames(fast);
@@ -2391,8 +2459,7 @@ namespace AirPort
                     }
                 }
                 catch (Exception ex) { Core.Log("测速后自动选择失败: " + ex.Message); }
-                // 最快的 5 个再在后台验一次「YouTube / 推特这些真站点能不能打开」，打不开的直接放弃
-                try { if (!fetchCancel) StartTopValidate(new List<Node>(nodes)); } catch (Exception ex) { Core.Log("启动实效校验失败: " + ex.Message); }
+                // 外网站点连通性在获取过程中已经逐个节点验过（见 [6/7]），这里不再单独跑「前 5 名复查」
                 Core.Log("[6/6] 结果已写入本地，正在生成手机订阅并上传…");
                 SaveAliveFile();
                 lastFetch = DateTime.Now;
@@ -2400,7 +2467,7 @@ namespace AirPort
                 RefreshSub();
                 PublishSubscription();
                 Core.Log("—— 本次小结 ——");
-                Core.Log("源 " + okSrc + "/" + total + " · 原始 " + raw + " 条 · 去重后 " + all.Count + " 个 · 端口可达 " + portOk + " 个 · 延迟通过 " + delayOk.Count + " 个 · 最终可用 " + nodes.Count + " 个");
+                Core.Log("源 " + okSrc + "/" + total + " · 原始 " + raw + " 条 · 去重后 " + all.Count + " 个 · 端口可达 " + portOk + " 个 · 延迟通过 " + delayOk.Count + " 个 · 外网站点可通 " + (sitePass > 0 ? sitePass : siteTotal) + "/" + siteTotal + " · 最终可用 " + nodes.Count + " 个");
                 for (int q = 0; q < nodes.Count && q < 3; q++)
                     Core.Log("第 " + (q + 1) + " 快：" + Ui.Clean(nodes[q].Name) + "  " + Math.Round(nodes[q].SpeedKB) + " KB/s · " + nodes[q].Delay + " ms");
                 Core.Log("全部完成，总用时 " + Elapsed(t0) + "；订阅链接已刷新");
@@ -2433,6 +2500,9 @@ namespace AirPort
                     rep.Refined = precise.Count;
                     rep.Passed = kept.Count;
                     rep.Final = nodes.Count;
+                    rep.SiteTotal = siteTotal;
+                    rep.SitePass = sitePass > 0 ? sitePass : siteTotal;
+                    rep.SiteDrop = siteDrop;
                     rep.Regions = regionN;
                     rep.MinSpeed = set.MinSpeed;
                     rep.MaxDelay = set.MaxDelay;
@@ -2448,6 +2518,7 @@ namespace AirPort
                 Core.Log("———————— 获取完成报告 ————————");
                 Core.Log("用时 " + MmSs(lastFetchSec) + " · 最终可用 " + nodes.Count + " 个 · " + regionN + " 个地区 · 最快 " + Math.Round(bestSp) + " KB/s");
                 Core.Log("漏斗：源 " + okSrc + "/" + total + " · 原始 " + raw + " 条 · 去重 " + all.Count + " · 端口可达 " + portOk + " · 握手通过 " + delayOk.Count);
+                Core.Log("外网站点：" + (sitePass > 0 ? sitePass : siteTotal) + "/" + siteTotal + " 个节点能打开 YouTube 等站点，剔除 " + siteDrop + " 个");
             }
             catch (Exception ex)
             {
@@ -2466,7 +2537,8 @@ namespace AirPort
             {
                 fetching = false;
                 Interlocked.Exchange(ref fetchGate, 0);
-                if (fetchCancel) { try { Core.StopExtraKernels(); } catch { } }
+                // 不管正常结束、取消还是抛异常，抓取用的测速/校验内核都要收掉，避免后台残留
+                try { Core.StopExtraKernels(); } catch { }
                 Safe(delegate
                 {
                     busy = false; btnFetch.Enabled = true; pb.Value = 0;

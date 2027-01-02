@@ -132,6 +132,15 @@ namespace AirPort
             pbNav.Visible = false;
             cardNav.Controls.Add(pbNav);
 
+            // 侧栏底部这一块（获取进度 + 进度条 + 节点数）整块可点：点一下就回到「获取节点」页
+            EventHandler jumpFetch = delegate { SetPage(2); };
+            lbNavFetch.Cursor = Cursors.Hand;
+            lbNavFoot.Cursor = Cursors.Hand;
+            pbNav.Cursor = Cursors.Hand;
+            lbNavFetch.Click += jumpFetch;
+            lbNavFoot.Click += jumpFetch;
+            pbNav.Click += jumpFetch;
+
             // ---------------- 大开关 ----------------
             btnPower = new PillButton();
             btnPower.Style = PillButton.Kind.Primary;
@@ -1391,7 +1400,8 @@ namespace AirPort
             d.Seconds = 618;
             d.SrcOk = 20; d.SrcTotal = 21;
             d.Raw = 1806; d.Uniq = 1102; d.PortOk = 640; d.DelayOk = 476;
-            d.Rough = 218; d.Refined = 112; d.Passed = 96; d.Final = 112;
+            d.Rough = 218; d.Refined = 112; d.Passed = 96; d.Final = 88;
+            d.SiteTotal = 112; d.SitePass = 88; d.SiteDrop = 24;
             d.Regions = 11;
             d.MinSpeed = 900; d.MaxDelay = 150;
             d.TopSpeed = 6989; d.TopDelay = 121; d.AvgSpeed = 1524;
@@ -1894,6 +1904,7 @@ namespace AirPort
     {
         public DateTime At = DateTime.MinValue;
         public int Seconds, SrcOk, SrcTotal, Raw, Uniq, PortOk, DelayOk, Rough, Refined, Passed, Final, Regions;
+        public int SitePass, SiteTotal, SiteDrop;   // 国外知名网站（YouTube 等）可通 / 探测总数 / 因此剔除
         public int TopDelay, MaxDelay;
         public string TopName = "";
         public double TopSpeed, AvgSpeed, MinSpeed;
@@ -1912,12 +1923,12 @@ namespace AirPort
         }
 
         static int Z(float v) { return Ui.Z(v); }
-        static int RowH { get { return Ui.Z(25); } }
+        static int RowH { get { return Ui.Z(21); } }
 
         public void RefreshHeight()
         {
             if (Parent != null) Width = Math.Max(Z(120), Parent.ClientSize.Width - Z(2));
-            Height = Z(8) + Z(38) + RowH * 4 + Z(8) + Z(62) + Z(22);
+            Height = Z(8) + Z(38) + RowH * 5 + Z(6) + Z(54) + Z(16);
             Invalidate();
         }
 
@@ -1956,17 +1967,20 @@ namespace AirPort
                 { "去重后", Data.Uniq + " 个" },
                 { "端口可达", Data.PortOk + " 个" },
                 { "握手通过", Data.DelayOk + " 个" },
+                { "外网可通", (Data.SitePass > 0 ? Data.SitePass : Data.SiteTotal) + "/" + Data.SiteTotal + " 个" },
                 { "粗筛有速度", Data.Rough + " 个" },
                 { "进入精测", Data.Refined + " 个" },
                 { "达到速度线", Data.Passed + " 个" },
+                { "外网剔除", Data.SiteDrop + " 个" },
                 { "最终保留", Data.Final + " 个" },
             };
             Font fl = Ui.F(9.5f, false), fv = Ui.F(10.5f, false), fvs = Ui.F(11f, true);
-            // 漏斗两列排：左 原始→握手，右 粗筛→最终保留，一屏就能看全，不用滚
+            // 漏斗两列排：左 原始→外网可通，右 粗筛→最终保留，一屏就能看全，不用滚
             int half = w / 2;
-            for (int i = 0; i < 4; i++)
+            int perCol = rows.GetLength(0) / 2;
+            for (int i = 0; i < perCol; i++)
             {
-                int i1 = i, i2 = i + 4;
+                int i1 = i, i2 = i + perCol;
                 bool last = i2 == rows.GetLength(0) - 1;
                 Ui.Text(g, rows[i1, 0], fl, Ui.Sub, pad, y + Z(5));
                 Ui.TextRight(g, rows[i1, 1], fv, Ui.Txt, pad + half - Z(18), y + Z(4));
@@ -1978,7 +1992,7 @@ namespace AirPort
             }
 
             y += Z(8);
-            RectangleF best = new RectangleF(pad, y, w, Z(58));
+            RectangleF best = new RectangleF(pad, y, w, Z(50));
             Ui.FillRound(g, best, Z(12), Color.FromArgb(242, 242, 247));
             if (Data.Final > 0 && Data.TopName.Length > 0)
             {
@@ -1992,7 +2006,7 @@ namespace AirPort
                 Ui.Text(g, Fit(g, "这一轮没有筛出可用节点，建议再点一次；连续为空可在设置里放宽协议或延迟上限。", Ui.F(9f, false), w - Z(24)),
                     Ui.F(9f, false), Ui.Sub, pad + Z(12), y + Z(18));
             }
-            y += Z(62);
+            y += Z(56);
             string maxDelay = Data.MaxDelay > 0 ? Data.MaxDelay + " ms" : "不限";
             Ui.Text(g, "达标线 " + Math.Round(Data.MinSpeed) + " KB/s · 延迟上限 " + maxDelay + " · 报告只保留到下次获取",
                 Ui.F(8.5f, false), Ui.Sub2, pad, y);
