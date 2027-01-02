@@ -711,7 +711,7 @@ class MainActivity : Activity(), FetchHub.Sink, SpeedTest.Sink {
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
         head.setPadding(dp(16f), dp(12f), dp(16f), dp(4f))
-        // 左上角标志：和电脑端、桌面图标同一枚（白底 + 近黑纸飞机）
+        // 左上角标志：和电脑端、桌面图标同一枚（深空墨蓝 squircle + 白色节点脉冲）
         val logo = android.widget.ImageView(this)
         logo.setImageResource(R.mipmap.ic_launcher_fg)
         logo.scaleType = android.widget.ImageView.ScaleType.FIT_CENTER

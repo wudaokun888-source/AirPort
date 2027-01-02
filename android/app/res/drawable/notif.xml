@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 通知栏小图标：与桌面图标同一套「节点脉冲」符号（IconArt micro 降级：点 + 单段加速弧） -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFFFFF" android:pathData="M2,12 L22,3 L15,21 L11,13 Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M16.72,5.28 A10.71,10.71 0 0 1 15.28,18.98 L13.01,16.62 A7.44,7.44 0 0 0 14.01,7.11 Z M13.73,6.2 A1.64,1.64 0 1 1 17,6.2 A1.64,1.64 0 1 1 13.73,6.2 Z M12.51,17.8 A1.64,1.64 0 1 1 15.78,17.8 A1.64,1.64 0 1 1 12.51,17.8 Z M5.45,11.27 A2.39,2.39 0 1 1 10.24,11.27 A2.39,2.39 0 1 1 5.45,11.27 Z"/>
 </vector>
