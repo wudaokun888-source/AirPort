@@ -79,7 +79,7 @@ namespace AirPort
         const string GROUP = "PROXY";
 
         Label lbState, lbNode, lbSub, lbSpeedNum, lbSpeedCap, lbSpeedRes, lbStatus, lbProgress,
-              lbListCount, lbListHint, lbPortTag, labelAuto, labelSys, labelAutoList, labelBoot;
+              lbListCount, lbListHint, lbListAge, lbPortTag, labelAuto, labelSys, labelAutoList, labelBoot;
         StatusChip chipState;
         bool exiting = false;
         bool trayTipShown = false;
@@ -361,6 +361,13 @@ namespace AirPort
             lbListHint.Visible = false;
             cardList.Controls.Add(lbListHint);
 
+            // 获取时间：和手机端一样，超过一天就换成醒目的提醒色，提示重新获取
+            lbListAge = Mk("", 8.5f, false, Ui.Sub2);
+            lbListAge.TextAlign = ContentAlignment.MiddleRight;
+            lbListAge.AutoEllipsis = true;
+            lbListAge.Visible = false;
+            cardList.Controls.Add(lbListAge);
+
             labelAutoList = Mk("自动切换", 9f, false, Ui.Sub);
             labelAutoList.TextAlign = ContentAlignment.MiddleRight;
             cardList.Controls.Add(labelAutoList);
@@ -391,8 +398,32 @@ namespace AirPort
             txtLog.BackColor = Color.White;
             txtLog.ForeColor = Color.FromArgb(120, 120, 128);
             txtLog.BorderStyle = BorderStyle.None;
-            txtLog.Font = new Font("Consolas", 8.5F);
+            txtLog.Font = new Font("Consolas", 9F);
             cardLog.Controls.Add(txtLog);
+
+            // 日志卡头：左边标题（运行日志 / 获取完成报告），右上一个胶囊在两种视图间切换
+            lbLogTitle = Mk("运行日志", 11f, true, Ui.Txt);
+            cardLog.Controls.Add(lbLogTitle);
+
+            btnLogSwitch = new PillButton();
+            btnLogSwitch.Text = "看报告";
+            btnLogSwitch.Style = PillButton.Kind.Tinted;
+            btnLogSwitch.Radius = 12f;
+            btnLogSwitch.Small = true;
+            btnLogSwitch.Visible = false;
+            btnLogSwitch.Click += delegate { SetShowReport(!showReport); };
+            cardLog.Controls.Add(btnLogSwitch);
+
+            // 报告视图：和日志共用同一块区域，内容高了自带滚动条
+            panelRep = new Panel();
+            panelRep.BackColor = Color.White;
+            panelRep.AutoScroll = true;
+            panelRep.Visible = false;
+            cardLog.Controls.Add(panelRep);
+
+            repView = new RepView();
+            repView.Visible = false;
+            panelRep.Controls.Add(repView);
 
             BuildHome();
 
@@ -2386,6 +2417,34 @@ namespace AirPort
                 }
                 catch { }
                 fetchReport = "获取完成报告 · 用时 " + MmSs(lastFetchSec) + " · 可用 " + nodes.Count + " 个";
+                // 报告卡片：和手机端一样，跑完直接给一份完整漏斗报告（日志卡切成报告视图，可再切回日志）
+                try
+                {
+                    FetchReportData rep = new FetchReportData();
+                    rep.At = DateTime.Now;
+                    rep.Seconds = lastFetchSec;
+                    rep.SrcOk = okSrc;
+                    rep.SrcTotal = total;
+                    rep.Raw = raw;
+                    rep.Uniq = all.Count;
+                    rep.PortOk = portOk;
+                    rep.DelayOk = delayOk.Count;
+                    rep.Rough = rough.Count;
+                    rep.Refined = precise.Count;
+                    rep.Passed = kept.Count;
+                    rep.Final = nodes.Count;
+                    rep.Regions = regionN;
+                    rep.MinSpeed = set.MinSpeed;
+                    rep.MaxDelay = set.MaxDelay;
+                    rep.TopSpeed = bestSp;
+                    double spSum = 0;
+                    foreach (Node an0 in nodes) spSum += an0.SpeedKB;
+                    rep.AvgSpeed = nodes.Count > 0 ? spSum / nodes.Count : 0;
+                    if (nodes.Count > 0) { rep.TopName = Ui.Clean(nodes[0].Name); rep.TopDelay = nodes[0].Delay; }
+                    lastReport = rep;
+                    Safe(delegate { SetShowReport(true); });
+                }
+                catch (Exception exR) { Core.Log("生成获取报告失败: " + exR.Message); }
                 Core.Log("———————— 获取完成报告 ————————");
                 Core.Log("用时 " + MmSs(lastFetchSec) + " · 最终可用 " + nodes.Count + " 个 · " + regionN + " 个地区 · 最快 " + Math.Round(bestSp) + " KB/s");
                 Core.Log("漏斗：源 " + okSrc + "/" + total + " · 原始 " + raw + " 条 · 去重 " + all.Count + " · 端口可达 " + portOk + " · 握手通过 " + delayOk.Count);
@@ -4459,6 +4518,15 @@ namespace AirPort
                 f.StartPosition = FormStartPosition.Manual;
                 f.Location = new Point(0, 0);
                 f.Show();
+                // 自检时可以直接指定拍哪一页：--shot <png> [页号 0..4] [report 拍报告视图]
+                try
+                {
+                    string[] a2 = Environment.GetCommandLineArgs();
+                    int pg;
+                    if (a2.Length > 3 && int.TryParse(a2[3], out pg)) f.ShotSetPage(pg);
+                    if (a2.Length > 4 && a2[4] == "report") f.DebugShowReport();
+                }
+                catch { }
                 DateTime end = DateTime.Now.AddSeconds(5);
                 while (DateTime.Now < end)
                 {

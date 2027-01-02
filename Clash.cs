@@ -21,6 +21,13 @@ namespace AirPort
         PictureBox logoNav;
         Card cardNav, cardCountry, cardFetch;
         Label lbBrand, lbNavCap, lbCountryCap, lbFetchTip, lbFetchStat, lbPowerHint, lbFetchTitle, lbNavFoot, lbAbout, lbFetchPct, lbFetchTimer;
+        // 日志卡：右上角一个切换胶囊，日志 / 获取报告两种视图共用一个卡片位置
+        Label lbLogTitle;
+        PillButton btnLogSwitch;
+        Panel panelRep;
+        RepView repView;
+        FetchReportData lastReport = null;   // 最近一轮完成的报告（只在内存里，重开程序就没了）
+        bool showReport;                    // 日志卡当前显示的是报告
         Label lbFreeHint;          // 免费版额度：本次剩余时间 + 今日剩余获取次数，贴在「启用代理」下方
         Label lbNavFetch;          // 侧栏常驻的获取进度（哪一页都看得见）
         LineProgress pbNav;
@@ -37,8 +44,6 @@ namespace AirPort
         FieldBox boxSrc;
         TextBox txtSrcEdit;
         PillButton btnSrcApply;
-        // 源池：只在获取页留一行灰色小字入口，点开是源池对话框（以前整张卡，已被用户否掉）
-        Label lbPoolLine;
         Dictionary<string, string> cityOf = new Dictionary<string, string>();
         PillButton btnPower, btnFetchBig;
         PillButton segFetchQuick, segFetchFull;   // 获取节点：快速 / 完全 两种筛选模式
@@ -274,16 +279,8 @@ namespace AirPort
             };
             cardSrc.Controls.Add(btnSrcApply);
 
-            // ---------------- 源池：只在获取页留一行灰色小字，点开看每个源的地址和状态 ----------------
-            lbPoolLine = Mk("", 8.5f, false, Ui.Sub);
-            lbPoolLine.AutoEllipsis = true;
-            lbPoolLine.Cursor = Cursors.Hand;
-            lbPoolLine.Click += delegate { ShowSourcePool(); };
-            cardSrc.Controls.Add(lbPoolLine);   // 挂在自定义源卡片里，跟着卡片走，不另占板块
-
             Core.EnsurePools();
             Core.LoadCloudSources();
-            RefreshPoolCard();
 
             // ---------------- 手机订阅链接 ----------------
             cardSub = new Card(); cardSub.Radius = 16f;
@@ -1356,8 +1353,101 @@ namespace AirPort
                     else
                         lbFetchTimer.Text = "";
                 }
+                UpdateFetchAge();
             }
             catch { }
+        }
+
+        // ---------------- 日志卡：运行日志 / 获取完成报告 双视图 ----------------
+        /// <summary>切换日志卡视图。没有跑过报告时只有日志一种视图，切换胶囊也不出现。</summary>
+        void SetShowReport(bool on)
+        {
+            bool want = on && lastReport != null;
+            showReport = want;
+            if (txtLog != null && !txtLog.IsDisposed) txtLog.Visible = !want;
+            if (panelRep != null && !panelRep.IsDisposed) panelRep.Visible = want;
+            if (repView != null && !repView.IsDisposed)
+            {
+                repView.Visible = want;
+                if (want) { repView.Data = lastReport; repView.RefreshHeight(); }
+            }
+            if (lbLogTitle != null) lbLogTitle.Text = want ? "获取完成报告" : "运行日志";
+            if (btnLogSwitch != null)
+            {
+                btnLogSwitch.Visible = lastReport != null;
+                btnLogSwitch.Text = want ? "看日志" : "看报告";
+            }
+            try { LayoutAll(); } catch { }
+        }
+
+        /// <summary>自检专用：切到指定栏目（--shot 拍其它页面用）。</summary>
+        internal void ShotSetPage(int p) { SetPage(p); }
+
+        /// <summary>自检专用：灌一份假报告，把报告视图也拍进截图核对排版（只有 --shot 模式会调用）。</summary>
+        internal void DebugShowReport()
+        {
+            FetchReportData d = new FetchReportData();
+            d.At = DateTime.Now;
+            d.Seconds = 618;
+            d.SrcOk = 20; d.SrcTotal = 21;
+            d.Raw = 1806; d.Uniq = 1102; d.PortOk = 640; d.DelayOk = 476;
+            d.Rough = 218; d.Refined = 112; d.Passed = 96; d.Final = 112;
+            d.Regions = 11;
+            d.MinSpeed = 900; d.MaxDelay = 150;
+            d.TopSpeed = 6989; d.TopDelay = 121; d.AvgSpeed = 1524;
+            d.TopName = "美国 01 · 洛杉矶 · 直连";
+            lastReport = d;
+            SetShowReport(true);
+        }
+
+        // ---------------- 获取时间：>24 小时换成提醒色 ----------------
+        static readonly Color AGE_WARN = Color.FromArgb(201, 52, 0);   // 和手机端同一个提醒色
+        string ageTextShown = "";
+
+        string FetchAgeText()
+        {
+            if (lastFetch == DateTime.MinValue) return "";
+            DateTime t = lastFetch;
+            double hrs = DateTime.Now.Subtract(t).TotalHours;
+            string day;
+            if (t.Date == DateTime.Today) day = "今天";
+            else if (t.Date == DateTime.Today.AddDays(-1)) day = "昨天";
+            else day = ((int)(DateTime.Today - t.Date).TotalDays) + " 天前";
+            string s = "获取于 " + t.ToString("MM-dd HH:mm") + " · " + day;
+            if (hrs >= 24) s += " · 建议重新获取";
+            return s;
+        }
+
+        void UpdateFetchAge()
+        {
+            if (lbListAge == null || lbListAge.IsDisposed) return;
+            string s = FetchAgeText();
+            if (s != ageTextShown)
+            {
+                ageTextShown = s;
+                bool stale = lastFetch != DateTime.MinValue && DateTime.Now.Subtract(lastFetch).TotalHours >= 24;
+                lbListAge.Text = s;
+                lbListAge.ForeColor = stale ? AGE_WARN : Ui.Sub2;
+                lbListAge.Font = Ui.F(9f, stale);
+            }
+            if (cardList != null && !cardList.IsDisposed) PlaceAgeRow(cardList.Width);
+        }
+
+        /// <summary>列表头部第二行右侧放获取时间；它占了宽度，左边那串状态小字要让出来。</summary>
+        void PlaceAgeRow(int cw)
+        {
+            if (lbListAge == null || lbListAge.IsDisposed) return;
+            string s = lbListAge.Text == null ? "" : lbListAge.Text;
+            int aw = 0;
+            if (s.Length > 0 && cw > 0)
+            {
+                aw = Math.Min(cw - Z(200), TextRenderer.MeasureText(s, lbListAge.Font).Width + Z(6));
+                if (aw < Z(96)) aw = Z(96);
+                lbListAge.SetBounds(cw - Z(22) - aw, Z(38), aw, Z(18));
+            }
+            lbListAge.Visible = s.Length > 0;
+            if (lbListHint != null && !lbListHint.IsDisposed)
+                lbListHint.SetBounds(Z(22), Z(38), Math.Max(Z(80), cw - Z(56) - (aw > 0 ? aw + Z(12) : 0)), Z(18));
         }
 
         void UpdateFetchStat()
@@ -1372,33 +1462,13 @@ namespace AirPort
             lbFetchStat.Text = s;
             if (lbNavFoot != null)
                 lbNavFoot.Text = "节点 " + nodes.Count + " 个\n自动切换 " + (autoSwitch ? "开" : "关") + (autoFollow ? " · 自动选择" : "");
+            UpdateFetchAge();
         }
 
         // ---------------- 布局 ----------------
         /// <summary>刷新「快速 / 完全」两个胶囊的选中态，并把方案说明写进卡片文案（耗时与产出都说清楚）。</summary>
         /// <summary>切换获取筛选模式（快速 / 完全）。获取或测速进行中直接拒绝：中途切会重建内核，本轮握手几乎全废（实测 375 个候选只剩 1 个）。</summary>
-        // ---------------- 内置免费源：卡片摘要 / 在线更新 / 全部列表 ----------------
-        void RefreshPoolCard()
-        {
-            if (lbPoolLine == null) return;
-            Core.EnsurePools();
-            int ok = 0, tried = 0;
-            List<string> okNames = new List<string>();
-            foreach (Core.SrcState s in Core.SrcStates)
-            {
-                if (s.Tried) tried++;
-                if (s.Ok)
-                {
-                    ok++;
-                    if (!s.Extra && okNames.Count < 5) okNames.Add(Core.ShortSourceName(s.Url));
-                }
-            }
-            string sum = "源池 内置 " + Core.BuiltinSources.Count + " · 备用 " + Core.ExtraPool.Count;
-            sum += tried > 0 ? (" · 可用 " + ok + " 个") : " · 还没体检";
-            if (Core.SrcCloudAt != "") sum += " · 云端版 " + Core.SrcCloudAt;
-            lbPoolLine.Text = sum + "  ›";
-        }
-
+        // ---------------- 内置免费源：在线更新 / 全部列表 ----------------
         void ShowSourcePool()
         {
             Core.EnsurePools();
@@ -1498,7 +1568,6 @@ namespace AirPort
                             foreach (Core.SrcState s in Core.SrcStates) lb.Items.Add(s);
                             if (lb.Items.Count == 0)
                                 foreach (string u in Core.BuiltinSources) { Core.SrcState st = new Core.SrcState(); st.Url = u; lb.Items.Add(st); }
-                            RefreshPoolCard();
                             ShowToast(r, r.StartsWith("源已更新") ? Ui.Green : Ui.Orange);
                         });
                     }
@@ -1604,7 +1673,6 @@ namespace AirPort
             cardFetch.Visible = p2;
             cardSub.Visible = p2;
             cardSrc.Visible = p2;   // 以前漏了这句：不在获取页时这张卡还留在左上角，压着侧栏
-            if (lbPoolLine != null) lbPoolLine.Visible = p2;   // 源池只剩一行小字，也只在获取页出现
             cardBar.Visible = p3;
             lbStatus.Visible = p2; pb.Visible = p2; lbProgress.Visible = p2; lbFetchPct.Visible = p2;
             cardLog.Visible = p2;
@@ -1708,26 +1776,33 @@ namespace AirPort
                 lbProgress.BackColor = Color.White;
                 pb.BackColor = Color.White;
 
-                cardSub.SetBounds(x0, Z(272), cw, Z(120));
-                lbSubTitle.SetBounds(Z(18), Z(12), Z(320), Z(24));
-                fieldSub.SetBounds(Z(18), Z(42), cw - Z(36) - Z(152), Z(34));
-                txtSubUrl.SetBounds(Z(10), Z(9), Math.Max(Z(40), cw - Z(36) - Z(152) - Z(20)), Z(20));
-                btnCopySub.SetBounds(cw - Z(18) - Z(140), Z(42), Z(140), Z(34));
-                btnRegenSub.SetBounds(cw - Z(18) - Z(140), Z(82), Z(140), Z(28));
-                lbSubNote.SetBounds(Z(18), Z(84), Math.Max(Z(120), cw - Z(36) - Z(152)), Z(26));
+                // 手机订阅：复制按钮和「重新生成」并排一行，卡片整体压到 104，给下面的日志/报告让出高度
+                cardSub.SetBounds(x0, Z(272), cw, Z(104));
+                lbSubTitle.SetBounds(Z(18), Z(12), Z(320), Z(22));
+                fieldSub.SetBounds(Z(18), Z(38), Math.Max(Z(120), cw - Z(288)), Z(32));
+                txtSubUrl.SetBounds(Z(10), Z(8), Math.Max(Z(40), cw - Z(288) - Z(20)), Z(18));
+                btnCopySub.SetBounds(cw - Z(18) - Z(132), Z(38), Z(132), Z(32));
+                btnRegenSub.SetBounds(cw - Z(18) - Z(132) - Z(8) - Z(104), Z(38), Z(104), Z(32));
+                lbSubNote.SetBounds(Z(18), Z(74), Math.Max(Z(120), cw - Z(36)), Z(22));
 
-                cardSrc.SetBounds(x0, Z(404), cw, Z(126));
+                cardSrc.SetBounds(x0, Z(388), cw, Z(104));
                 lbSrcT.SetBounds(Z(18), Z(12), Z(220), Z(24));
                 lbSrcNote2.SetBounds(Z(18), Z(36), Math.Max(Z(120), cw - Z(36)), Z(18));
                 boxSrc.SetBounds(Z(18), Z(58), Math.Max(Z(80), cw - Z(36) - Z(96)), Z(34));
                 txtSrcEdit.SetBounds(Z(10), Z(8), Math.Max(Z(40), cw - Z(36) - Z(96) - Z(20)), Z(18));
                 btnSrcApply.SetBounds(cw - Z(18) - Z(88), Z(58), Z(88), Z(34));
-                // 源池：不占板块，作为自定义源卡片里的一行灰色脚注，点开看每个源的地址和状态
-                lbPoolLine.SetBounds(Z(18), Z(100), Math.Max(Z(120), cw - Z(36)), Z(20));
 
-                int logY = Z(542);   // 三张卡 216/120/126 + 12 间距，日志卡从 542 起
-                cardLog.SetBounds(x0, logY, cw, Math.Max(Z(96), h - pad - logY));
-                txtLog.SetBounds(Z(18), Z(12), Math.Max(Z(10), cw - Z(36)), Math.Max(Z(30), h - pad - logY - Z(24)));
+                // 日志 / 获取报告共用最后这张卡：去掉源池小字、压紧上面两张卡后，这里比原来高约 40px
+                int logY = Z(504);
+                int logH = Math.Max(Z(140), h - pad - logY);
+                cardLog.SetBounds(x0, logY, cw, logH);
+                lbLogTitle.SetBounds(Z(18), Z(12), Math.Max(Z(120), cw - Z(160)), Z(26));
+                btnLogSwitch.SetBounds(cw - Z(18) - Z(104), Z(13), Z(104), Z(24));
+                int conY = Z(48);
+                int conH = Math.Max(Z(60), logH - Z(60));
+                txtLog.SetBounds(Z(18), conY, Math.Max(Z(10), cw - Z(36)), conH);
+                panelRep.SetBounds(Z(18), conY, Math.Max(Z(10), cw - Z(36)), conH);
+                if (repView != null) repView.RefreshHeight();
             }
             else if (p3)
             {
@@ -1794,12 +1869,7 @@ namespace AirPort
             // 标题只留「范围 + 节点数」，其余状态降到下面一行小字，标题就不会被省略成「…」。
             lbListCount.AutoEllipsis = true;      // 窗口被拉到极窄时保底，正常宽度下不会触发
             lbListCount.SetBounds(Z(22), Z(7), cntW, Z(22));
-            if (lbListHint != null)
-            {
-                lbListHint.Visible = lbListHint.Text != null && lbListHint.Text.Length > 0;
-                lbListHint.TextAlign = ContentAlignment.MiddleLeft;
-                lbListHint.SetBounds(Z(22), Z(38), cw - Z(56), Z(18));
-            }
+            PlaceAgeRow(cw);
             int lh = cardList.Height;
             nodeList.SetBounds(Z(8), Z(62), cw - Z(16), Math.Max(Z(60), lh - Z(72)));
         }
@@ -1816,6 +1886,116 @@ namespace AirPort
                 b.SetBounds(x, y, bw, Z(30));
                 x += bw + 8;
             }
+        }
+    }
+
+    // ---------------- 获取完成报告：数据 + 绘制（和手机端同一套口径） ----------------
+    class FetchReportData
+    {
+        public DateTime At = DateTime.MinValue;
+        public int Seconds, SrcOk, SrcTotal, Raw, Uniq, PortOk, DelayOk, Rough, Refined, Passed, Final, Regions;
+        public int TopDelay, MaxDelay;
+        public string TopName = "";
+        public double TopSpeed, AvgSpeed, MinSpeed;
+    }
+
+    /// <summary>报告视图：标题 / 可用数 / 一轮漏斗 / 本轮最快 / 达标线。整块自己算高度，放不下由外层 Panel 滚。</summary>
+    class RepView : Control
+    {
+        public FetchReportData Data;
+
+        public RepView()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Color.White;
+        }
+
+        static int Z(float v) { return Ui.Z(v); }
+        static int RowH { get { return Ui.Z(25); } }
+
+        public void RefreshHeight()
+        {
+            if (Parent != null) Width = Math.Max(Z(120), Parent.ClientSize.Width - Z(2));
+            Height = Z(8) + Z(38) + RowH * 4 + Z(8) + Z(62) + Z(22);
+            Invalidate();
+        }
+
+        static string Mmss(int s)
+        {
+            if (s < 0) s = 0;
+            return (s / 60).ToString("00") + ":" + (s % 60).ToString("00");
+        }
+
+        static string Fit(Graphics g, string s, Font f, int maxW)
+        {
+            if (s == null) return "";
+            if (maxW <= 0) return "";
+            if (g.MeasureString(s, f).Width <= maxW) return s;
+            while (s.Length > 1 && g.MeasureString(s + "…", f).Width > maxW) s = s.Substring(0, s.Length - 1);
+            return s + "…";
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            if (Data == null) return;
+
+            int pad = Z(2), w = Width - pad * 2, y = Z(8);
+            // 卡片标题已经在日志卡头里了，这里直接从「可用 N 个」开始；用时/来源/地区压在同一行的右端
+            Ui.Text(g, "可用 " + Data.Final + " 个", Ui.F(20f, true), Ui.Txt, pad, y);
+            string meta = "用时 " + Mmss(Data.Seconds) + " · 源 " + Data.SrcOk + "/" + Data.SrcTotal + " · " + Data.Regions + " 个地区";
+            if (Data.At != DateTime.MinValue) meta += " · " + Data.At.ToString("HH:mm");
+            Ui.TextRight(g, meta, Ui.F(9f, false), Ui.Sub, Width - pad, y + Z(16));
+            y += Z(38);
+
+            string[,] rows = new string[,] {
+                { "原始解析", Data.Raw + " 条" },
+                { "去重后", Data.Uniq + " 个" },
+                { "端口可达", Data.PortOk + " 个" },
+                { "握手通过", Data.DelayOk + " 个" },
+                { "粗筛有速度", Data.Rough + " 个" },
+                { "进入精测", Data.Refined + " 个" },
+                { "达到速度线", Data.Passed + " 个" },
+                { "最终保留", Data.Final + " 个" },
+            };
+            Font fl = Ui.F(9.5f, false), fv = Ui.F(10.5f, false), fvs = Ui.F(11f, true);
+            // 漏斗两列排：左 原始→握手，右 粗筛→最终保留，一屏就能看全，不用滚
+            int half = w / 2;
+            for (int i = 0; i < 4; i++)
+            {
+                int i1 = i, i2 = i + 4;
+                bool last = i2 == rows.GetLength(0) - 1;
+                Ui.Text(g, rows[i1, 0], fl, Ui.Sub, pad, y + Z(5));
+                Ui.TextRight(g, rows[i1, 1], fv, Ui.Txt, pad + half - Z(18), y + Z(4));
+                Ui.Text(g, rows[i2, 0], fl, last ? Ui.Txt : Ui.Sub, pad + half + Z(18), y + Z(5));
+                Ui.TextRight(g, rows[i2, 1], last ? fvs : fv, last ? Ui.Accent : Ui.Txt, Width - pad, y + Z(4));
+                y += RowH;
+                using (Pen p = new Pen(Ui.Line, Math.Max(1f, Z(0.6f))))
+                    g.DrawLine(p, pad, y, Width - pad, y);
+            }
+
+            y += Z(8);
+            RectangleF best = new RectangleF(pad, y, w, Z(58));
+            Ui.FillRound(g, best, Z(12), Color.FromArgb(242, 242, 247));
+            if (Data.Final > 0 && Data.TopName.Length > 0)
+            {
+                Ui.Text(g, "本轮最快", Ui.F(8.5f, false), Ui.Sub, pad + Z(12), y + Z(6));
+                Ui.Text(g, Fit(g, Data.TopName, Ui.F(11f, true), w - Z(200)), Ui.F(11f, true), Ui.Txt, pad + Z(12), y + Z(20));
+                Ui.TextRight(g, Math.Round(Data.TopSpeed) + " KB/s · " + Data.TopDelay + " ms · 平均 " + Math.Round(Data.AvgSpeed) + " KB/s",
+                    Ui.F(9f, false), Ui.Green, Width - pad - Z(12), y + Z(22));
+            }
+            else
+            {
+                Ui.Text(g, Fit(g, "这一轮没有筛出可用节点，建议再点一次；连续为空可在设置里放宽协议或延迟上限。", Ui.F(9f, false), w - Z(24)),
+                    Ui.F(9f, false), Ui.Sub, pad + Z(12), y + Z(18));
+            }
+            y += Z(62);
+            string maxDelay = Data.MaxDelay > 0 ? Data.MaxDelay + " ms" : "不限";
+            Ui.Text(g, "达标线 " + Math.Round(Data.MinSpeed) + " KB/s · 延迟上限 " + maxDelay + " · 报告只保留到下次获取",
+                Ui.F(8.5f, false), Ui.Sub2, pad, y);
         }
     }
 }
