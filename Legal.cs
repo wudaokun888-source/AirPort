@@ -125,7 +125,7 @@ namespace AirPort
             KeyPreview = true;
             Text = gateMode ? "AirPort" : Legal.Title;
             // 任务栏/标题栏要用程序自己的图标，否则显示 WinForms 默认的红黄蓝窗格图标
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            Icon = Ui.AppIcon;
             Size = new Size(Ui.Z(gate ? 700 : 660), Ui.Z(gate ? 520 : 560));
 
             pane = new RichTextBox();

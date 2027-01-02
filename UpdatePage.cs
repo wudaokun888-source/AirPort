@@ -57,6 +57,9 @@ namespace AirPort
             DoubleBuffered = true;
             KeyPreview = true;
             Text = "检查更新";
+            // 这个窗口是独立顶层窗体，会自带一个任务栏按钮；不设 Icon 时系统给的是通用占位方块，
+            // 看起来就像还挂着旧图标。显式取程序自身那一枚，任务栏、Alt+Tab 都对得上。
+            Icon = Ui.AppIcon;
             Size = new Size(Ui.Z(W), Ui.Z(H));
             MinimumSize = new Size(Ui.Z(430), Ui.Z(330));
             Updater.DialogOpen = true;

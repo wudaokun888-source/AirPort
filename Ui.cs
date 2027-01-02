@@ -25,6 +25,23 @@ namespace AirPort
 
         public static readonly string FontCN = "Segoe UI";   // 拉丁字母走 Segoe UI，中文由系统自动回退
 
+        // ---------------- 窗口图标 ----------------
+        // 会单独出现在任务栏的窗口（检查更新、下载进度、首次免责声明）如果不显式给图标，
+        // 系统会塞一个通用方块占位，看着就是旧图标那味。这里统一取 exe 自带的那一枚。
+        static Icon appIcon;
+        public static Icon AppIcon
+        {
+            get
+            {
+                if (appIcon == null)
+                {
+                    try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+                    catch { }
+                }
+                return appIcon;
+            }
+        }
+
         // ---------------- 高 DPI 缩放 ----------------
         // 整个界面用的是手工像素坐标，所以这里统一给一个缩放系数 K：
         // 96 DPI（100%）= 1，144 DPI（150%）= 1.5 …… 字体和所有尺寸一起放大，

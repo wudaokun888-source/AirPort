@@ -1186,6 +1186,7 @@ namespace AirPort
             {
                 Updater.DialogOpen = true;
                 Text = "更新 AirPort " + version;
+                Icon = Ui.AppIcon;
                 FormBorderStyle = FormBorderStyle.FixedDialog;
                 StartPosition = FormStartPosition.CenterParent;
                 MaximizeBox = false;
