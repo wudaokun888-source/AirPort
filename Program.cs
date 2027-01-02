@@ -4221,6 +4221,20 @@ namespace AirPort
                 return WatchdogTest();
             if (args.Length > 1 && args[0] == "--dlcheck")
                 return DownloadCheck(args[1]);
+            // --updcheck [次数]：只跑「检查更新」，量一下出结果要多久（发布前自测用）
+            if (args.Length > 0 && args[0] == "--updcheck")
+            {
+                int times = args.Length > 1 ? Math.Max(1, int.Parse(args[1])) : 2;
+                for (int k = 1; k <= times; k++)
+                {
+                    DateTime u0 = DateTime.Now;
+                    string why2;
+                    string v2 = Updater.Check(out why2);
+                    Core.Log("[updcheck] 第 " + k + " 次：" + (v2.Length > 0 ? "最新 v" + v2 : "失败(" + why2 + ")")
+                        + "，耗时 " + Math.Round(DateTime.Now.Subtract(u0).TotalSeconds, 2) + " 秒");
+                }
+                return 0;
+            }
             // --liveprobe [版本号]：真跑一遍检查+下载（不安装），结果写 liveprobe.txt，供发布前自测
             if (args.Length > 0 && args[0] == "--liveprobe")
                 return LiveProbe(args.Length > 1 ? args[1] : "");

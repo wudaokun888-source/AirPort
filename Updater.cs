@@ -154,73 +154,171 @@ namespace AirPort
             return false;
         }
 
-        /// <summary>查线上最新电脑端版本号；查不到返回空串，reason 里放真实原因</summary>
+        /// <summary>查线上最新电脑端版本号；查不到返回空串，reason 里放真实原因。
+        /// 2027-01 起改成「并发竞速 + 结果缓存」：直连、镜像、走本机代理三路同时问，
+        /// 谁先回有效的版本清单就用谁，其余请求立刻掐掉。原来是一个接一个串行问、每次都等满 12 秒超时，
+        /// 而且拿到版本后还要再串行问三遍 releases.atom——这就是「检查更新要等半分钟」的根。</summary>
+        static string ckVer = "";
+        static string ckWhy = "";
+        static DateTime ckAt = DateTime.MinValue;
+        static readonly object ckGate = new object();
+
         public static string Check(out string reason)
         {
-            List<string> notes = new List<string>();
+            lock (ckGate)
+            {
+                if (ckVer.Length > 0 && (DateTime.Now - ckAt).TotalSeconds < 60)
+                {
+                    reason = ckWhy;
+                    return ckVer;
+                }
+            }
+
+            List<string> cand = new List<string>();
+            cand.Add("https://api.github.com/repos/" + Repo + "/releases?per_page=30");
+            foreach (string h in ApiMirrors)
+                if (h.Length > 0) cand.Add(h + "/https://api.github.com/repos/" + Repo + "/releases?per_page=30");
+            // 本机代理在跑时再加一路：有些网络下直连 GitHub 是死的，走自己的节点反而通
+            if (LocalProxyPort > 0) cand.Add("PROXY|https://api.github.com/repos/" + Repo + "/releases?per_page=30");
+
             string best = "";
-
-            // 1) releases 接口：直连和两个反代都问，取最高的
-            for (int i = 0; i < ApiMirrors.Length; i++)
+            string why = "";
+            RaceGet(cand, 6000, delegate(string body)
             {
-                string host = ApiMirrors[i];
-                string url = Via(host, "https://api.github.com/repos/" + Repo + "/releases?per_page=30");
-                string body = null;
-                try { body = Core.HttpGet(url, 12000); }
-                catch (WebException we)
-                {
-                    HttpWebResponse hr = we.Response as HttpWebResponse;
-                    notes.Add(HostName(host) + (hr != null && (int)hr.StatusCode == 403 ? "被限流" : "不通"));
-                    continue;
-                }
-                catch { notes.Add(HostName(host) + "不通"); continue; }
-                if (body == null || body.Length == 0) { notes.Add(HostName(host) + "无响应"); continue; }
-
-                bool any = false;
-                try
-                {
-                    JavaScriptSerializer js = new JavaScriptSerializer();
-                    object[] arr = js.DeserializeObject(body) as object[];
-                    if (arr == null) { notes.Add(HostName(host) + "返回异常"); continue; }
-                    foreach (object o in arr)
-                    {
-                        Dictionary<string, object> d = o as Dictionary<string, object>;
-                        if (d == null || !d.ContainsKey("tag_name")) continue;
-                        string tag = Convert.ToString(d["tag_name"]);
-                        if (tag == null || !tag.StartsWith("v")) continue;   // android-v* 不是电脑端
-                        string v = tag.Substring(1);
-                        if (!Regex.IsMatch(v, @"^\d+(\.\d+){0,2}$")) continue;
-                        any = true;
-                        if (best.Length == 0 || IsNewer(v, best)) best = v;
-                    }
-                }
-                catch { notes.Add(HostName(host) + "返回异常"); continue; }
-                if (!any) notes.Add(HostName(host) + "无电脑端版本");
-            }
-
-            // 2) releases.atom 没有缓存，接口全挂时靠它兜底
-            for (int i = 0; i < ApiMirrors.Length; i++)
-            {
-                string host = ApiMirrors[i];
-                string url = Via(host, "https://github.com/" + Repo + "/releases.atom");
-                string body = null;
-                try { body = Core.HttpGet(url, 12000); }
-                catch { continue; }
-                if (body == null) continue;
-                foreach (Match m in Regex.Matches(body, @"releases/tag/v(\d+(?:\.\d+){0,2})\b"))
-                {
-                    string v = m.Groups[1].Value;
-                    if (best.Length == 0 || IsNewer(v, best)) best = v;
-                }
-            }
+                string v = ParseReleases(body);
+                if (v.Length == 0) return "";
+                return v;
+            }, delegate(string v) { if (v.Length > 0 && (best.Length == 0 || IsNewer(v, best))) best = v; });
 
             if (best.Length == 0)
             {
-                reason = notes.Count == 0 ? "拿不到版本信息" : string.Join("、", notes.ToArray());
-                return "";
+                // 接口全挂时才用 atom 兜底（它没有缓存、经常直接被墙，别放在常规路径里白等）
+                List<string> atoms = new List<string>();
+                atoms.Add("https://github.com/" + Repo + "/releases.atom");
+                foreach (string h in ApiMirrors)
+                    if (h.Length > 0) atoms.Add(h + "/https://github.com/" + Repo + "/releases.atom");
+                RaceGet(atoms, 5000, delegate(string body)
+                {
+                    string top = "";
+                    foreach (Match m in Regex.Matches(body, @"releases/tag/v(\d+(?:\.\d+){0,2})\b"))
+                    {
+                        string v = m.Groups[1].Value;
+                        if (top.Length == 0 || IsNewer(v, top)) top = v;
+                    }
+                    return top;
+                }, delegate(string v) { if (v.Length > 0 && (best.Length == 0 || IsNewer(v, best))) best = v; });
+                if (best.Length == 0) why = "所有更新源都不通（直连 / 镜像 / 本机代理都试过了）";
             }
-            reason = "";
+
+            lock (ckGate)
+            {
+                if (best.Length > 0) { ckVer = best; ckWhy = ""; ckAt = DateTime.Now; reason = ""; }
+                else reason = why.Length > 0 ? why : "拿不到版本信息";
+            }
             return best;
+        }
+
+        /// <summary>把 releases 接口的 JSON 解成最高版本号，顺手把每个版本的资产名存下来，
+        /// 后面下包时就不用再单独问一次 tags 接口（那次请求也是 6 秒级的）。</summary>
+        static string ParseReleases(string body)
+        {
+            if (string.IsNullOrEmpty(body)) return "";
+            string best = "";
+            try
+            {
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                object[] arr = js.DeserializeObject(body) as object[];
+                if (arr == null) return "";
+                foreach (object o in arr)
+                {
+                    Dictionary<string, object> d = o as Dictionary<string, object>;
+                    if (d == null || !d.ContainsKey("tag_name")) continue;
+                    string tag = Convert.ToString(d["tag_name"]);
+                    if (tag == null || !tag.StartsWith("v")) continue;
+                    string v = tag.Substring(1);
+                    if (!Regex.IsMatch(v, @"^\d+(\.\d+){0,2}$")) continue;
+                    if (best.Length == 0 || IsNewer(v, best)) best = v;
+
+                    if (d.ContainsKey("assets"))
+                    {
+                        List<string> names = new List<string>();
+                        object[] as2 = d["assets"] as object[];
+                        if (as2 != null)
+                            foreach (object a in as2)
+                            {
+                                Dictionary<string, object> ad = a as Dictionary<string, object>;
+                                if (ad != null && ad.ContainsKey("name")) names.Add(Convert.ToString(ad["name"]));
+                            }
+                        lock (assetLock) { assetCache[v] = names.ToArray(); }
+                    }
+                }
+            }
+            catch { }
+            return best;
+        }
+
+        static readonly Dictionary<string, string[]> assetCache = new Dictionary<string, string[]>();
+        static readonly object assetLock = new object();
+
+        /// <summary>并发问一批地址，谁先给出有效值就采用（并立刻掐掉其余请求）。
+        /// 地址前面带 "PROXY|" 表示这一路走本机代理。</summary>
+        static void RaceGet(List<string> urls, int timeoutMs, Func<string, string> parse, Action<string> onValue)
+        {
+            if (urls == null || urls.Count == 0) return;
+            object gate = new object();
+            int pending = urls.Count;
+            bool done = false;
+            List<HttpWebRequest> inflight = new List<HttpWebRequest>();
+            ManualResetEvent settled = new ManualResetEvent(false);
+
+            foreach (string raw in urls)
+            {
+                string u = raw;
+                Thread t = new Thread(delegate()
+                {
+                    bool useProxy = u.StartsWith("PROXY|");
+                    string url = useProxy ? u.Substring(6) : u;
+                    try
+                    {
+                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                        req.UserAgent = "Mozilla/5.0 AirPort/" + Version;
+                        req.Timeout = timeoutMs;
+                        req.ReadWriteTimeout = timeoutMs;
+                        req.Proxy = useProxy ? ProxyFor(true) : null;
+                        req.KeepAlive = false;
+                        req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                        lock (gate) { if (done) return; inflight.Add(req); }
+                        string body;
+                        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                        using (Stream s = resp.GetResponseStream())
+                        using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
+                            body = sr.ReadToEnd();
+                        string val = parse(body);
+                        if (!string.IsNullOrEmpty(val))
+                        {
+                            lock (gate) { if (!done) { done = true; onValue(val); } }
+                            settled.Set();
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        int left;
+                        lock (gate) { pending--; left = pending; }
+                        if (left <= 0) settled.Set();
+                    }
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+
+            settled.WaitOne(timeoutMs + 500);
+            // 抢到就收工：把还挂着的请求全掐掉，别让它们继续占着连接
+            lock (gate)
+            {
+                done = true;
+                foreach (HttpWebRequest r in inflight) { try { r.Abort(); } catch { } }
+            }
         }
 
         /// <summary>从版本号挑出真实的资产文件名：有的版本发的是 AirPort-1.45.exe，有的叫 AirPort.exe。</summary>
@@ -257,18 +355,22 @@ namespace AirPort
         public static string ReleaseKernelHash(string version)
         {
             string path = "https://github.com/" + Repo + "/releases/download/v" + version + "/core.txt";
-            for (int i = 0; i < ApiMirrors.Length; i++)
+            string best = "";
+            RaceGet(MirrorUrls(path), 6000, delegate(string body)
             {
-                try
-                {
-                    string body = Core.HttpGet(Via(ApiMirrors[i], path), 8000);
-                    if (body == null || body.Length == 0) continue;
-                    Match m = Regex.Match(body, @"\b[0-9a-fA-F]{64}\b");
-                    if (m.Success) return m.Value.ToLowerInvariant();
-                }
-                catch { }
-            }
-            return "";
+                Match m = Regex.Match(body, @"\b[0-9a-fA-F]{64}\b");
+                return m.Success ? m.Value.ToLowerInvariant() : "";
+            }, delegate(string v) { best = v; });
+            return best;
+        }
+
+        /// <summary>同一个文件的多条取法（直连 + 各镜像 + 本机代理），给竞速用</summary>
+        static List<string> MirrorUrls(string path)
+        {
+            List<string> l = new List<string>();
+            foreach (string h in ApiMirrors) l.Add(Via(h, path));
+            if (LocalProxyPort > 0) l.Add("PROXY|" + path);
+            return l;
         }
 
         static readonly Dictionary<string, Dictionary<string, string>> hashCache = new Dictionary<string, Dictionary<string, string>>();
@@ -284,23 +386,18 @@ namespace AirPort
             }
             Dictionary<string, string> map = null;
             string path = "https://github.com/" + Repo + "/releases/download/v" + version + "/sha256.txt";
-            for (int i = 0; i < ApiMirrors.Length && map == null; i++)
+            RaceGet(MirrorUrls(path), 6000, delegate(string body)
             {
-                try
+                Dictionary<string, string> m = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string line in body.Split('\n'))
                 {
-                    string body = Core.HttpGet(Via(ApiMirrors[i], path), 8000);
-                    if (body == null || body.Length == 0) continue;
-                    Dictionary<string, string> m = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (string line in body.Split('\n'))
-                    {
-                        Match mm = Regex.Match(line.Trim(), @"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$");
-                        if (!mm.Success) continue;
-                        m[mm.Groups[2].Value] = mm.Groups[1].Value.ToLowerInvariant();
-                    }
-                    if (m.Count > 0) map = m;
+                    Match mm = Regex.Match(line.Trim(), @"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$");
+                    if (!mm.Success) continue;
+                    m[mm.Groups[2].Value] = mm.Groups[1].Value.ToLowerInvariant();
                 }
-                catch { }
-            }
+                if (m.Count > 0) { map = m; return "ok"; }
+                return "";
+            }, delegate(string v) { });
             lock (hashCache) { hashCache[version] = map; }
             if (map == null) Core.Log("线上没有 v" + version + " 的 sha256.txt，本次只做签名槽粗检");
             return map;
@@ -409,6 +506,27 @@ namespace AirPort
         static string ResolveAsset(string version, bool lite)
         {
             string dflt = lite ? ("AirPort-lite-" + version + ".exe") : ("AirPort-" + version + ".exe");
+            // 刚才检查更新时那份 releases 清单里已经带了资产名，直接用，省掉一次 6 秒级的 tags 请求
+            try
+            {
+                string[] cached;
+                lock (assetLock) { assetCache.TryGetValue(version, out cached); }
+                if (cached != null && cached.Length > 0)
+                {
+                    string bestC = "";
+                    foreach (string n in cached)
+                    {
+                        if (n == null || n.IndexOf(".exe", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        if (n.IndexOf("Setup", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        bool isLite = n.IndexOf("lite", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (isLite != lite) continue;
+                        if (n.IndexOf(version, StringComparison.Ordinal) >= 0) return n;
+                        if (bestC.Length == 0) bestC = n;
+                    }
+                    if (bestC.Length > 0) return bestC;
+                }
+            }
+            catch { }
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/" + Repo + "/releases/tags/v" + version);
@@ -445,39 +563,29 @@ namespace AirPort
             string path = "https://github.com/" + Repo + "/releases/download/v" + version + "/" + name;
             try { ServicePointManager.DefaultConnectionLimit = 64; } catch { }
 
-            if (progress != null) progress(0, "正在挑选最快的下载线路…");
-            List<Route> ranked = RankMirrors(path);
-
-            // 只留实测能跑起来的，最多三条：单条镜像被限速时，多线路并发明显更快
-            List<Route> use = new List<Route>();
-            foreach (Route r in ranked)
-            {
-                if (r.Kbps <= 0) continue;
-                use.Add(r);
-                if (use.Count >= 3) break;
-            }
-            if (use.Count == 0 && ranked.Count > 0) use.Add(ranked[0]);
-            if (use.Count == 0) { reason = "没有可用线路"; return null; }
-
+            if (progress != null) progress(0, "正在探测可用下载线路…");
+            // 镜像的「试读 96KB 测速」很不稳（同一地址这秒 0、下秒 60KB/s），拿它当门禁会白等好几轮。
+            // 这里改成并发问 Range：能返回 206 + 文件大小就是真能用，5 秒内必出结论，比测速可靠。
+            List<Route> ranked = MirrorsAll(path);
             string lastErr = "连接不上下载地址";
-
-            // 先问大小：只留真正支持 Range 的线路，否则那条线路的分段会全部失败
             long size = 0;
-            List<Route> ranged = new List<Route>();
-            foreach (Route r in use)
+            List<Route> ranged = ProbeRanges(ranked, path, cancelled, out size);
+            // 这些反代第一次去 GitHub 回源经常直接 404/超时（镜像自己回源失败），紧接着再问就活了
+            // （镜像已缓存）。失败很快（0.2 秒级），所以多试几轮几乎不花时间；成功那轮 5 秒内出结论。
+            for (int round = 1; round <= 4 && ranged.Count == 0; round++)
             {
-                if (cancelled()) { reason = "已取消"; return null; }
-                long sz = 0;
-                if (RangeSize(Via(r.Host, path), ProxyFor(r.Proxy), out sz) && sz > 2097152)
+                if (cancelled()) break;
+                if (round > 1)
                 {
-                    if (size == 0) size = sz;
-                    ranged.Add(r);
+                    Core.Log("线路探测第 " + round + " 轮（镜像回源未命中时常见，失败很快）");
+                    System.Threading.Thread.Sleep(400);
                 }
+                ranged = ProbeRanges(ranked, path, cancelled, out size);
             }
-            if (size > 0 && ranged.Count > 0) use = ranged;
-            else size = 0;
-            if (size > 0)
+            if (ranged.Count > 0)
             {
+                List<Route> use = new List<Route>();
+                foreach (Route r in ranged) { use.Add(r); if (use.Count >= 3) break; }
                 string viaAll = "";
                 foreach (Route r in use) viaAll += (viaAll.Length == 0 ? "" : " + ") + HostName(r.Host) + (r.Proxy ? "(代理)" : "");
                 Core.Log("更新下载：" + viaAll + "，多线路分段并发，共 " + Math.Round(size / 1048576.0, 1) + " MB");
@@ -485,6 +593,16 @@ namespace AirPort
                 string multi = FetchParallel(path, outFile, size, progress, cancelled, use, out lastErr);
                 if (multi != null) { CleanOld(dir, outFile); return multi; }
                 Core.Log("多线路分段下载失败: " + lastErr);
+            }
+            else
+            {
+                // 真没人支持 Range（少见）：先测速排序，后面逐条单连接硬试。
+                // GitHub 直连排在最后：本机实测它 12 秒级超时，先试它等于白等。
+                ranked = RankMirrors(path);
+                List<Route> ordered = new List<Route>();
+                foreach (Route r in ranked) if (!string.IsNullOrEmpty(r.Host)) ordered.Add(r);
+                foreach (Route r in ranked) if (string.IsNullOrEmpty(r.Host)) ordered.Add(r);
+                ranked = ordered;
             }
 
             // 兜底：逐条线路再试（分段或单连接）；每条失败都记下来，最后一次性告诉用户哪条不通
@@ -542,30 +660,30 @@ namespace AirPort
             try { if (File.Exists(f)) File.Delete(f); } catch { }
         }
 
-        /// <summary>试拉 128KB 估算速度，失败返回 0（探测要快，别在挑线路上先耗十几秒）</summary>
+        /// <summary>试拉 96KB 估算速度，失败返回 0（探测要快，别在挑线路上先耗十几秒）</summary>
         static int ProbeKbps(string url, IWebProxy proxy)
         {
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Timeout = 4000;
-                req.ReadWriteTimeout = 4000;
+                req.Timeout = 3500;
+                req.ReadWriteTimeout = 3500;
                 req.Proxy = proxy;
                 req.UserAgent = "AirPort/" + Version;
                 req.AllowAutoRedirect = true;
-                req.AddRange(0, 131071);
+                req.AddRange(0, 98303);
                 DateTime t0 = DateTime.Now;
                 long got = 0;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 using (Stream s = resp.GetResponseStream())
                 {
                     byte[] buf = new byte[32768];
-                    while (got < 131072)
+                    while (got < 98304)
                     {
                         int n = s.Read(buf, 0, buf.Length);
                         if (n <= 0) break;
                         got += n;
-                        if ((DateTime.Now - t0).TotalSeconds > 3.0) break;
+                        if ((DateTime.Now - t0).TotalSeconds > 2.5) break;
                     }
                 }
                 double sec = Math.Max((DateTime.Now - t0).TotalSeconds, 0.05);
@@ -581,8 +699,8 @@ namespace AirPort
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Timeout = 8000;
-                req.ReadWriteTimeout = 8000;
+                req.Timeout = 5000;
+                req.ReadWriteTimeout = 5000;
                 req.Proxy = proxy;
                 req.UserAgent = "AirPort/" + Version;
                 req.AllowAutoRedirect = true;
@@ -599,6 +717,76 @@ namespace AirPort
             }
             catch { }
             return false;
+        }
+
+        /// <summary>每个镜像都试「直连」和「走本机代理」两条，不做测速，只按镜像顺序排（给 Range 探测用）</summary>
+        static List<Route> MirrorsAll(string path)
+        {
+            List<Route> list = new List<Route>();
+            foreach (string host in Mirrors)
+            {
+                Route a = new Route();
+                a.Host = host; a.Proxy = false;
+                list.Add(a);
+                if (LocalProxyPort > 0)
+                {
+                    Route b = new Route();
+                    b.Host = host; b.Proxy = true;
+                    list.Add(b);
+                }
+            }
+            return list;
+        }
+
+        /// <summary>并发问一遍 Range：只留下能返回 206 且给出文件大小的线路，size 取其中最大的那个。
+        /// 整体预算 5.5 秒，慢的（含直连 GitHub 这种 12 秒级的）直接放弃，不拖累后面的下载。</summary>
+        static List<Route> ProbeRanges(List<Route> cand, string path, Func<bool> cancelled, out long size)
+        {
+            size = 0;
+            List<Route> ok = new List<Route>();
+            if (cand == null || cand.Count == 0) return ok;
+            object gate = new object();
+            long[] szs = new long[cand.Count];
+            bool[] good = new bool[cand.Count];
+            Thread[] ts = new Thread[cand.Count];
+            for (int i = 0; i < cand.Count; i++)
+            {
+                int k = i;
+                ts[k] = new Thread(delegate()
+                {
+                    try
+                    {
+                        long sz = 0;
+                        if (RangeSize(Via(cand[k].Host, path), ProxyFor(cand[k].Proxy), out sz) && sz > 2097152)
+                        {
+                            lock (gate) { szs[k] = sz; good[k] = true; }
+                        }
+                    }
+                    catch { }
+                });
+                ts[k].IsBackground = true;
+                ts[k].Start();
+            }
+            DateTime t0 = DateTime.Now;
+            foreach (Thread t in ts)
+            {
+                int left = 5500 - (int)(DateTime.Now - t0).TotalMilliseconds;
+                if (left < 200) left = 200;
+                t.Join(left);
+                if (cancelled != null && cancelled()) break;
+            }
+            List<string> seen = new List<string>();
+            for (int i = 0; i < cand.Count; i++)
+            {
+                if (!good[i]) continue;
+                if (size == 0) size = szs[i];
+                // 同一镜像的直连和代理两条只留一条，别自己跟自己抢带宽
+                if (seen.Contains(cand[i].Host)) continue;
+                seen.Add(cand[i].Host);
+                ok.Add(cand[i]);
+                Core.Log("线路可用：" + HostName(cand[i].Host) + (cand[i].Proxy ? "(代理)" : "(直连)") + " " + Math.Round(szs[i] / 1048576.0, 1) + " MB");
+            }
+            return ok;
         }
 
         /// <summary>每个镜像都试「直连」和「走本机代理」两条，按实测速度从快到慢排好</summary>
@@ -629,7 +817,7 @@ namespace AirPort
             DateTime t0 = DateTime.Now;
             foreach (Thread t in ts)
             {
-                int left = 4500 - (int)(DateTime.Now - t0).TotalMilliseconds;
+                int left = 3500 - (int)(DateTime.Now - t0).TotalMilliseconds;
                 if (left < 300) left = 300;
                 t.Join(left);
             }
@@ -639,15 +827,16 @@ namespace AirPort
             return list;
         }
 
-        /// <summary>分块并发下载：512KB 小块的队列 + 换线路重试。
-        /// 实测 ghproxy.net 这类镜像：单连接约 50KB/s、6 连接能到 600KB/s 以上，连接开太多会被 429 限流，
-        /// 所以分三轮（6 → 3 → 2 个连接）逐轮补齐没下完的块，429 只退避不放弃。</summary>
+        /// <summary>分块并发下载：256KB 小块的队列 + 换线路重试。
+        /// 2027-01 实测（本机不带代理）：ghproxy.net 单连接约 95KB/s，8 连接并发能到 460KB/s；
+        /// gh-proxy.com 单连接 170KB/s、8 连接 270KB/s；其余镜像基本全挂。
+        /// 所以并发数从 6 提到 10（两条线路同时出力），429 只退避不放弃，块再小一点让慢线路也能分到活。</summary>
         static string FetchParallel(string path, string outFile, long size, Action<int, string> progress, Func<bool> cancelled, List<Route> routes, out string reason)
         {
             reason = "";
             if (routes == null || routes.Count == 0) { reason = "没有可用线路"; return null; }
 
-            long chunkSize = Math.Max(524288L, size / 64 + 1);
+            long chunkSize = Math.Max(262144L, size / 96 + 1);
             int parts = (int)((size + chunkSize - 1) / chunkSize);
             if (parts < 1) parts = 1;
 
@@ -672,7 +861,7 @@ namespace AirPort
             lastKbTime = DateTime.MinValue;
             lastKbpsValue = 0;
 
-            int[] waves = new int[] { 6, 3, 2 };
+            int[] waves = new int[] { 10, 6, 3 };
             int usedWorkers = waves[0];
             for (int wave = 0; wave < waves.Length; wave++)
             {
@@ -721,8 +910,8 @@ namespace AirPort
                             try
                             {
                                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                                req.Timeout = 15000;
-                                req.ReadWriteTimeout = 25000;
+                                req.Timeout = 10000;
+                                req.ReadWriteTimeout = 8000;   // 卡住 8 秒就掐掉换线路，别让一条死连接拖住尾巴
                                 req.Proxy = ProxyFor(rt.Proxy);
                                 req.UserAgent = "AirPort/" + Version;
                                 req.AllowAutoRedirect = true;
